@@ -36,7 +36,7 @@ test('a selected device runs the ordered batch, pauses for review and writes one
   });
   const path = join(directory, `${batch.batchId}.md`);
   function report() {
-    const snapshot = store.getBatch(batch.batchId);
+    const snapshot = store.getBatch(batch.batchId, { includeRecoveryEvents: true });
     assert.ok(snapshot);
     writeBatchReport(snapshot, directory);
     return readFileSync(path, 'utf8');
@@ -62,6 +62,19 @@ test('a selected device runs the ordered batch, pauses for review and writes one
   assert.equal(first.job.caseId, 'first');
   assert.equal(store.batchForRun(first.job.runId), batch.batchId);
   assert.equal(store.claim(nodeId), null);
+  assert.equal(store.appendEvent(nodeId, first.job.runId, first.leaseToken, {
+    sequence: 1, kind: 'started', message: 'Started executing the case.',
+  }), true);
+  for (let sequence = 2; sequence <= 14; sequence++) {
+    assert.equal(store.appendEvent(nodeId, first.job.runId, first.leaseToken, {
+      sequence, kind: 'recovery', stepId: 'home', message: `恢复尝试 ${sequence}。`,
+    }), true);
+  }
+  assert.equal(store.appendEvent(nodeId, first.job.runId, first.leaseToken, {
+    sequence: 15, kind: 'warning', stepId: 'home', message: '视觉判断：遇到 <活动提示>。',
+  }), true);
+  assert.deepEqual(store.getRecentBatchEvents(batch.batchId).map(({ position, event }) => [position, event.sequence]),
+    Array.from({ length: 12 }, (_, index) => [0, index + 4]));
 
   store.enqueue(jobSchema.parse({
     runId: 'outside-batch', caseId: 'outside', caseVersion: 'v1', policyVersion: 'v1', deviceId: selected.id,
@@ -74,6 +87,10 @@ test('a selected device runs the ordered batch, pauses for review and writes one
   assert.ok(afterFirst.includes('| 处理进度 | 2 / 4 |'));
   assert.ok(afterFirst.includes('- 状态 · 失败'));
   assert.ok(afterFirst.includes('- 执行说明 · 首页标题不匹配。'));
+  assert.ok(afterFirst.includes('- 恢复 · home · 恢复尝试 14。'));
+  assert.ok(afterFirst.includes('- 提示 · home · 视觉判断：遇到 &lt;活动提示&gt;。'));
+  assert.ok(!afterFirst.includes('恢复尝试 3。'));
+  assert.ok(!afterFirst.includes('Started executing the case.'));
 
   const uncertain = assignmentSchema.parse(store.claim(nodeId));
   assert.equal(uncertain.deviceId, selected.id);
@@ -93,6 +110,11 @@ test('a selected device runs the ordered batch, pauses for review and writes one
   const last = assignmentSchema.parse(store.claim(nodeId));
   assert.equal(last.deviceId, selected.id);
   assert.equal(last.job.caseId, 'last');
+  assert.equal(store.appendEvent(nodeId, last.job.runId, last.leaseToken, {
+    sequence: 1, kind: 'step', stepId: 'home', message: 'Step completed.',
+  }), true);
+  assert.deepEqual(store.getRecentBatchEvents(batch.batchId).map(({ position, event }) => [position, event.sequence]),
+    [...Array.from({ length: 11 }, (_, index) => [0, index + 5]), [3, 1]]);
   assert.equal(store.complete(nodeId, last.job.runId, last.leaseToken, { verdict: 'passed', message: '首页标题可见。' }), true);
 
   const final = report();
@@ -103,7 +125,7 @@ test('a selected device runs the ordered batch, pauses for review and writes one
   assert.deepEqual(readdirSync(directory), [`${batch.batchId}.md`]);
   assert.equal(store.claim(nodeId)?.job.runId, 'outside-batch');
 
-  const snapshot = store.getBatch(batch.batchId);
+  const snapshot = store.getBatch(batch.batchId, { includeRecoveryEvents: true });
   assert.ok(snapshot);
   assert.equal(final, renderBatchReport(snapshot));
   assert.throws(() => writeBatchReport({ ...snapshot, batchId: '../outside' }, directory));

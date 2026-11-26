@@ -4,11 +4,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import {
   apiPrefix, appIdSchema, assignmentSchema, deviceReportSchema, idSchema, jobEventSchema, jobResultSchema, protocolVersion,
-  preparationRequestSchema, type Assignment, type DeviceReport, type JobResult, type Platform, type PreparationRequest,
+  preparationRequestSchema, visualAssessmentSchema, type Assignment, type DeviceReport, type JobResult, type Platform,
+  type PreparationRequest,
 } from '../shared/protocol.js';
 import { AppiumSession } from './appium.js';
 import { discoverDevices } from './discover.js';
-import { executeJob } from './execute.js';
+import { executeJob, type VisualRecoveryInput } from './execute.js';
 import { androidAppInstalled, preparationError, PreparationReceipts } from './preparation.js';
 
 const nodeId = idSchema.parse(process.env.HARNESS_NODE_ID || 'huahuo-mac');
@@ -20,6 +21,7 @@ if (!(cloud.protocol === 'https:' || validHttp) || cloud.username || cloud.passw
   throw new Error('Use HTTPS for HARNESS_CLOUD_URL, or HTTP on this Mac for development');
 }
 const baseUrl = process.env.HARNESS_APPIUM_URL || 'http://127.0.0.1:4723';
+const visionRecovery = process.env.HARNESS_VISION_RECOVERY === '1';
 const approvedApp = {
   android: appIdSchema.parse(process.env.HARNESS_ANDROID_APP_ID || 'com.hangzhouchuda.huahuoai'),
   ios: appIdSchema.parse(process.env.HARNESS_IOS_APP_ID || 'com.hangzhouchuda.huahuoai'),
@@ -66,12 +68,12 @@ class CloudError extends Error {
   constructor(public readonly status: number, action: string) { super(`Cloud ${action} returned HTTP ${status}`); }
 }
 const protocol = { nodeId, protocolVersion };
-async function post(path: string, payload: object): Promise<unknown> {
+async function post(path: string, payload: object, signal = AbortSignal.timeout(5_000)): Promise<unknown> {
   const response = await fetch(new URL(`${apiPrefix}/runner/${path}`, cloud), {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...protocol, ...payload }),
-    signal: AbortSignal.timeout(5_000), redirect: 'error',
+    signal, redirect: 'error',
   });
   if (!response.ok) throw new CloudError(response.status, path);
   return response.json();
@@ -245,6 +247,7 @@ async function prepareDevice(device: DeviceReport, request: PreparationRequest) 
 }
 
 const leaseTiming = z.object({ leaseExpiresAt: z.number().int(), serverTime: z.number().int() });
+const visualResponse = z.object({ assessment: visualAssessmentSchema });
 async function runJob(assignment: Assignment, serverTime: number, requestStarted: number) {
   const { job, deviceId } = assignment;
   const journal: Journal = { assignment, events: [], pendingStep: null };
@@ -284,6 +287,10 @@ async function runJob(assignment: Assignment, serverTime: number, requestStarted
       emit(event) { journal.events.push(event); save(journal); },
       markPending(stepId) { journal.pendingStep = stepId; save(journal); },
       includeScreenshot: process.env.HARNESS_ALLOW_SCREENSHOTS === '1',
+      assessVisual: visionRecovery ? async (input: VisualRecoveryInput, requestSignal: AbortSignal) => {
+        const response = await post('vision', { ...leaseIdentity(assignment), ...input }, requestSignal);
+        return visualResponse.parse(response).assessment;
+      } : undefined,
     });
   } catch (error) {
     const message = (error instanceof Error ? error.message : 'The execution did not finish').slice(0, 2000);

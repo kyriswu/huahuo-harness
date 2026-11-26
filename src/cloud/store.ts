@@ -6,6 +6,7 @@ type RunStatus = 'queued' | 'running' | 'completed' | 'interrupted';
 type DeviceStatus = DeviceReport['connection'] | DeviceReport['readiness'] | 'busy';
 type InterruptionReason = 'lease-expired' | 'device-unreachable';
 const preparationLifetimeMs = 5 * 60_000;
+const recentEventLimit = 12;
 
 export interface DevicePreparation {
   deviceId: string;
@@ -51,7 +52,7 @@ export interface BatchSummary {
 
 export interface BatchRecord extends BatchSummary {
   runs: RunSummary[];
-  cases: Array<{ case: Batch['cases'][number]; run: RunSummary | null }>;
+  cases: Array<{ case: Batch['cases'][number]; run: RunSummary | null; recoveryEvents?: JobEvent[] }>;
 }
 
 export interface Claim {
@@ -100,6 +101,8 @@ type BatchRow = {
 type BatchEntryRow = {
   position: number;
 } & (RunRow | { run_id: null });
+
+type EventRow = { event_json: string };
 
 export class StoreConflict extends Error {
   constructor(message: string) {
@@ -270,7 +273,7 @@ export class HarnessStore {
     });
   }
 
-  getBatch(batchId: string): BatchRecord | null {
+  getBatch(batchId: string, { includeRecoveryEvents = false } = {}): BatchRecord | null {
     return this.transact(() => {
       this.interruptExpiredRuns(this.now());
       const row = this.db.prepare('SELECT * FROM harness_batches WHERE batch_id = ?').get(batchId) as BatchRow | undefined;
@@ -282,9 +285,18 @@ export class HarnessStore {
         LEFT JOIN harness_runs run ON run.run_id = entry.run_id
         WHERE entry.batch_id = ? ORDER BY entry.position
       `).all(batchId) as BatchEntryRow[];
+      const recoveryEvents = includeRecoveryEvents ? this.db.prepare(`
+        SELECT event_json FROM harness_events WHERE run_id = ?
+          AND json_extract(event_json, '$.kind') IN ('recovery', 'warning')
+        ORDER BY sequence DESC LIMIT ?
+      `) : undefined;
       const cases = entries.map((entry) => ({
         case: batch.cases[entry.position],
         run: entry.run_id === null ? null : readSummary(entry),
+        ...(recoveryEvents && entry.run_id !== null ? {
+          recoveryEvents: (recoveryEvents.all(entry.run_id, recentEventLimit) as EventRow[])
+            .reverse().map(({ event_json }) => JSON.parse(event_json) as JobEvent),
+        } : {}),
       }));
       return {
         ...this.readBatchSummary(row, batch),
@@ -292,6 +304,15 @@ export class HarnessStore {
         cases,
       };
     });
+  }
+
+  getRecentBatchEvents(batchId: string): { position: number; event: JobEvent }[] {
+    const rows = this.db.prepare(`
+      SELECT entry.position, event.event_json FROM harness_batch_entries entry
+      JOIN harness_events event ON event.run_id = entry.run_id
+      WHERE entry.batch_id = ? ORDER BY entry.position DESC, event.sequence DESC LIMIT ?
+    `).all(batchId, recentEventLimit) as (EventRow & { position: number })[];
+    return rows.reverse().map(({ position, event_json }) => ({ position, event: JSON.parse(event_json) as JobEvent }));
   }
 
   batchForRun(runId: string): string | null {
@@ -498,6 +519,14 @@ export class HarnessStore {
     });
   }
 
+  activeJob(nodeId: string, runId: string, leaseToken: string): Job | null {
+    return this.transact(() => {
+      this.interruptExpiredRuns(this.now());
+      const row = this.ownedRun(nodeId, runId, leaseToken);
+      return row?.status === 'running' ? JSON.parse(row.job_json) as Job : null;
+    });
+  }
+
   renew(nodeId: string, runId: string, leaseToken: string): { leaseExpiresAt: number } | null {
     return this.transact(() => {
       const now = this.now();
@@ -558,7 +587,7 @@ export class HarnessStore {
       if (!row) return null;
 
       const events = this.db.prepare('SELECT event_json FROM harness_events WHERE run_id = ? ORDER BY sequence')
-        .all(runId) as { event_json: string }[];
+        .all(runId) as EventRow[];
       return { ...readSummary(row, true), events: events.map(({ event_json }) => JSON.parse(event_json) as JobEvent) };
     });
   }

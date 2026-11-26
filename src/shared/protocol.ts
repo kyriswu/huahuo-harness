@@ -122,6 +122,15 @@ export const heartbeatSchema = z.strictObject({ ...runner, devices: z.array(devi
 export const leaseSchema = z.strictObject(lease);
 export const eventRequestSchema = z.strictObject({ ...lease, event: jobEventSchema });
 export const resultRequestSchema = z.strictObject({ ...lease, result: jobResultSchema });
+export const visualRequestSchema = z.strictObject({
+  ...lease, stepId: idSchema, kind: z.enum(['unexpected-alert', 'missing-target']),
+  screenshot: jobResultSchema.shape.screenshot.unwrap(),
+  alertText: z.string().max(1200).optional(), buttons: z.array(z.string().max(150)).max(20).optional(),
+});
+export const visualAssessmentSchema = z.object({
+  decision: z.enum(['wait', 'dismiss', 'report']),
+  reason: z.string().trim().min(1).max(400), buttonLabel: z.string().max(150).optional(),
+});
 export const assignmentSchema = z.strictObject({
   job: jobSchema,
   deviceId: idSchema,
@@ -139,5 +148,6 @@ export type JobEvent = z.infer<typeof jobEventSchema>;
 export type JobResult = z.infer<typeof jobResultSchema>;
 export type Assignment = z.infer<typeof assignmentSchema>;
 export type PreparationRequest = z.infer<typeof preparationRequestSchema>;
+export type VisualAssessment = z.infer<typeof visualAssessmentSchema>;
 export type Batch = z.infer<typeof batchSchema>;
 export type BatchCase = z.infer<typeof batchCaseSchema>;

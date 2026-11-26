@@ -51,7 +51,7 @@ export const adminHtml = String.raw`<!doctype html>
     .access-row form { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; }
     .access-row label { min-width: min(260px, 100%); }
     .session-message { color: var(--muted); font-size: .9rem; margin-top: 8px; }
-    .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(330px, 400px); align-items: start; gap: 24px; }
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 24px; }
     .operations { display: grid; gap: 24px; min-width: 0; }
     .panel { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); min-width: 0; scroll-margin-top: 20px; }
     .panel-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 17px 18px; }
@@ -86,6 +86,35 @@ export const adminHtml = String.raw`<!doctype html>
     .text-button:disabled { color: var(--muted); cursor: wait; text-decoration: none; }
     .device-action { display: block; margin-top: 4px; white-space: nowrap; }
     .device-message { padding: 0 18px 14px; }
+    .chat { margin-bottom: 24px; }
+    .chat .panel-heading { align-items: center; border-bottom: 1px solid var(--line); }
+    .chat .panel-heading .button { min-height: 32px; padding-block: 5px; }
+    .chat-log { display: grid; gap: 22px; max-height: min(510px, 58vh); overflow-y: auto; padding: 20px clamp(16px, 3vw, 34px); }
+    .chat-empty { min-height: 160px; display: grid; place-content: center; gap: 8px; text-align: center; color: var(--muted); }
+    .chat-empty h3 { color: var(--ink); }
+    .chat-turn { display: grid; gap: 10px; }
+    .chat-user { justify-self: end; max-width: min(82%, 720px); background: var(--tint); padding: 10px 13px; border-radius: 10px 10px 2px 10px; }
+    .chat-agent { justify-self: start; width: min(100%, 760px); padding: 12px 14px; border: 1px solid var(--line); border-radius: 2px 10px 10px 10px; }
+    .chat-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .chat-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--muted); font-size: .83rem; margin-bottom: 6px; }
+    .chat-files, .chat-events, .chat-cases { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 5px; }
+    .chat-files li, .chat-events li, .chat-cases li { min-width: 0; overflow-wrap: anywhere; }
+    .chat-files li, .chat-events li { color: var(--muted); font-size: .86rem; }
+    .chat-cases li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: .88rem; }
+    .chat-cases .subline { flex-basis: 100%; }
+    .chat-agent .toolbar { margin-top: 8px; }
+    .chat-composer { padding: 14px clamp(16px, 3vw, 34px) 18px; border-top: 1px solid var(--line); }
+    .chat-composer textarea { min-height: 78px; max-height: 240px; font: inherit; background: var(--surface); padding: 10px 12px; }
+    .chat-controls { display: grid; grid-template-columns: max-content minmax(120px, 260px) 1fr max-content; gap: 10px; align-items: center; margin-top: 10px; }
+    .chat-controls select { padding-inline: 10px; }
+    .chat-controls .send { grid-column: 4; }
+    .chat-attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 8px 0 0; list-style: none; }
+    .chat-attachment { display: inline-flex; min-width: 0; max-width: 100%; align-items: center; gap: 6px; padding: 1px 7px 1px 9px; border: 1px solid var(--line); border-radius: 7px; font-size: .85rem; color: var(--muted); }
+    .chat-attachment span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+    .chat-attachment button { font-size: 1rem; min-width: 26px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; white-space: nowrap; clip-path: inset(50%); border: 0; }
+    #dispatch { padding: 0; }
+    #dispatch > summary { list-style-position: inside; padding: 17px 18px; }
     .dispatch-form { border: 0; padding: 0 18px 18px; margin: 0; min-width: 0; }
     fieldset { min-width: 0; padding: 0; border: 0; margin: 0; }
     label { display: grid; min-width: 0; gap: 5px; font-size: .88rem; font-weight: 650; }
@@ -134,6 +163,10 @@ export const adminHtml = String.raw`<!doctype html>
       .access-row form, .access-row label { width: 100%; }
       .grid, .operations { gap: 16px; }
       .toolbar .button { min-height: 40px; }
+      .chat { margin-bottom: 16px; }
+      .chat-controls { grid-template-columns: max-content minmax(75px, 1fr) max-content; gap: 6px; }
+      .chat-controls .send { grid-column: 3; }
+      .chat-controls .button { padding-inline: 9px; }
     }
   </style>
 </head>
@@ -141,7 +174,7 @@ export const adminHtml = String.raw`<!doctype html>
   <header>
     <div class="masthead">
       <a class="brand" href="/admin"><span class="brand-mark" aria-hidden="true"></span>花火 Harness</a>
-      <nav aria-label="控制台导航"><a href="#batches">批次</a><a href="#devices">设备</a><a href="#dispatch">下发</a></nav>
+      <nav aria-label="控制台导航"><a href="#chat">对话</a><a href="#devices">设备</a><a href="#batches">批次</a></nav>
     </div>
   </header>
   <main>
@@ -164,6 +197,32 @@ export const adminHtml = String.raw`<!doctype html>
         <button id="disconnect" class="button" type="button" hidden>断开</button>
       </div>
       <p id="access-note" class="session-message notice" role="status">使用云端配置的操作员令牌连接。令牌只在当前页面会话中使用。</p>
+    </section>
+    <section class="panel chat" id="chat" aria-labelledby="chat-title">
+      <div class="panel-heading">
+        <h2 id="chat-title">测试对话</h2>
+        <button id="chat-new" type="button" class="button" disabled>新建对话</button>
+      </div>
+      <div id="chat-log" class="chat-log" role="region" aria-label="对话记录" tabindex="0">
+        <div class="chat-empty"><h3>想测什么？</h3><p>直接描述需求，或上传用例文件。</p></div>
+      </div>
+      <p id="chat-progress" class="sr-only" role="status"></p>
+      <form id="chat-form" class="chat-composer">
+        <fieldset id="chat-fields" disabled>
+          <label class="sr-only" for="chat-text">测试要求</label>
+          <textarea id="chat-text" rows="2" maxlength="12000" placeholder="例如：打开花火，确认登录页有手机号和验证码输入框。"></textarea>
+          <ul id="chat-files" class="chat-attachments" aria-label="待上传附件" hidden></ul>
+          <input id="chat-file-input" type="file" multiple hidden>
+          <div class="chat-controls">
+            <button id="chat-attach" type="button" class="button" aria-describedby="chat-upload-help">添加附件</button>
+            <label class="sr-only" for="chat-device">对话执行设备</label>
+            <select id="chat-device"><option value="">自动选择设备</option></select>
+            <button id="chat-send" type="submit" class="button primary send">发送</button>
+          </div>
+          <p id="chat-upload-help" class="sr-only">最多 4 个文件，每个不超过 3 MB，合计不超过 8 MB。</p>
+        </fieldset>
+        <p id="chat-note" class="notice" role="status">连接控制台后开始对话。</p>
+      </form>
     </section>
     <div class="grid">
       <div class="operations">
@@ -199,8 +258,8 @@ export const adminHtml = String.raw`<!doctype html>
           <p id="run-empty" class="empty">连接后查看任务记录。</p>
         </section>
       </div>
-      <section class="panel" id="dispatch" aria-labelledby="dispatch-title">
-        <div class="panel-heading"><h2 id="dispatch-title">下发测试批次</h2></div>
+      <details class="panel" id="dispatch">
+        <summary>高级操作 · 下发结构化用例</summary>
         <form id="dispatch-form" class="dispatch-form">
           <fieldset id="dispatch-fields" disabled>
             <div class="fields">
@@ -239,7 +298,7 @@ export const adminHtml = String.raw`<!doctype html>
           </fieldset>
           <p id="dispatch-note" class="notice" role="status">连接后即可下发任务。</p>
         </form>
-      </section>
+      </details>
     </div>
   </main>
   <dialog id="run-dialog" aria-labelledby="run-dialog-title">
@@ -265,7 +324,8 @@ export const adminHtml = String.raw`<!doctype html>
       unauthorized: ['未授权', 'warning'], blocked: ['受阻', 'warning'], offline: ['离线', ''],
       queued: ['排队中', ''], running: ['执行中', 'active'], completed: ['已结束', ''],
       interrupted: ['已中断', 'warning'], passed: ['通过', 'good'], failed: ['失败', 'danger'],
-      'needs-review': ['待核对', 'warning']
+      'needs-review': ['待核对', 'warning'], 'needs-input': ['需要补充信息', 'warning'],
+      planning: ['整理中', 'active'], skipped: ['已跳过', '']
     };
     const eventKinds = { started: '开始', step: '步骤', recovery: '恢复', warning: '提示' };
     const formatter = new Intl.DateTimeFormat('zh-CN', {
@@ -274,6 +334,25 @@ export const adminHtml = String.raw`<!doctype html>
     const state = { token: '', devices: [], batches: [], runs: [], preparingDevices: new Set(), refreshInFlight: false, session: 0, detail: null, detailRequest: 0 };
     const dialog = byId('run-dialog');
     let pendingBatchId = '';
+    const chat = { id: savedConversationId(), files: [], messages: [], sending: false, pending: null, inFlight: false, revision: 0 };
+    const liveChatStatuses = new Set(['planning', 'queued', 'running', 'needs-review']);
+    const fileLimit = 3 * 1024 * 1024;
+    const attachmentLimit = 8 * 1024 * 1024;
+
+    function savedConversationId() {
+      try {
+        const id = sessionStorage.getItem('huahuo-current-conversation');
+        return /^[\w-]{1,128}$/.test(id || '') ? id : '';
+      } catch { return ''; }
+    }
+
+    function rememberConversation(id) {
+      chat.id = id;
+      try {
+        if (id) sessionStorage.setItem('huahuo-current-conversation', id);
+        else sessionStorage.removeItem('huahuo-current-conversation');
+      } catch { /* The conversation still works when session storage is unavailable. */ }
+    }
 
     function element(tag, value, className) {
       const node = document.createElement(tag);
@@ -303,7 +382,7 @@ export const adminHtml = String.raw`<!doctype html>
       return platform === 'ios' ? 'iOS' : 'Android';
     }
 
-    async function api(path, { token = state.token, body, text = false } = {}) {
+    async function api(path, { token = state.token, body, text = false, timeout = 12000 } = {}) {
       const headers = { Authorization: 'Bearer ' + token };
       if (body !== undefined) headers['Content-Type'] = 'application/json';
       const response = await fetch(apiPrefix + path, {
@@ -311,7 +390,7 @@ export const adminHtml = String.raw`<!doctype html>
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         cache: 'no-store',
-        signal: AbortSignal.timeout(12000)
+        signal: AbortSignal.timeout(timeout)
       });
       if (response.ok && text) return response.text();
       const data = await response.json().catch(() => ({}));
@@ -349,6 +428,20 @@ export const adminHtml = String.raw`<!doctype html>
         select.add(new Option(device.model + ' · ' + device.id + '（' + tag(device.status).textContent + '）', device.id));
       }
       select.value = devices.some((device) => device.id === previouslySelected) ? previouslySelected : '';
+
+      const chatSelect = byId('chat-device');
+      const chatSelected = chatSelect.value;
+      const chatDevices = state.devices.filter((device) => device.status !== 'offline');
+      chatSelect.replaceChildren(new Option('自动选择设备', ''));
+      for (const device of chatDevices) {
+        chatSelect.add(new Option(device.model + ' · ' + tag(device.status).textContent, device.id));
+      }
+      // Retain an explicit choice if the handset disconnects while a message is being composed.
+      if (chatSelected && !chatDevices.some((device) => device.id === chatSelected)) {
+        const lastKnown = state.devices.find((device) => device.id === chatSelected);
+        chatSelect.add(new Option((lastKnown?.model || '所选设备') + ' · 离线', chatSelected));
+      }
+      chatSelect.value = chatSelected;
     }
 
     function renderDevices() {
@@ -379,6 +472,212 @@ export const adminHtml = String.raw`<!doctype html>
       byId('device-count').textContent = state.token ? state.devices.filter((device) => device.status === 'ready').length + ' 台可用' : '';
       deviceOptions();
     }
+
+    function renderChatAttachments() {
+      const list = byId('chat-files');
+      list.replaceChildren(...chat.files.map((file, index) => {
+        const row = element('li', undefined, 'chat-attachment');
+        row.append(element('span', file.name), actionButton('×', '移除附件 ' + file.name, () => {
+          chat.files.splice(index, 1);
+          renderChatAttachments();
+          byId('chat-attach').focus();
+        }));
+        return row;
+      }));
+      list.hidden = !chat.files.length;
+    }
+
+    function renderChatTurn(message) {
+      const turn = element('article', undefined, 'chat-turn');
+      const user = element('section', undefined, 'chat-user');
+      user.append(element('div', ['你', localTime(message.createdAt)].join(' · '), 'chat-meta'));
+      if (message.text) user.append(element('p', message.text, 'chat-message'));
+      if (message.files?.length) {
+        const files = element('ul', undefined, 'chat-files');
+        for (const file of message.files) {
+          const row = element('li', file.name);
+          if (file.message || file.status === 'warning') row.append(element('span', file.message || '附件需要核对。', 'subline'));
+          files.append(row);
+        }
+        user.append(files);
+      }
+      const agent = element('section', undefined, 'chat-agent');
+      const meta = element('div', undefined, 'chat-meta');
+      meta.append(element('strong', 'Harness'), tag(message.status));
+      if (Number.isFinite(message.total) && Number.isFinite(message.finished)) {
+        meta.append(element('span', message.finished + ' / ' + message.total + ' 条'));
+      }
+      agent.append(meta);
+      if (message.reply) agent.append(element('p', message.reply, 'chat-message'));
+      if (message.cases?.length) {
+        const cases = element('ul', undefined, 'chat-cases');
+        cases.setAttribute('aria-label', '用例进度');
+        for (const item of message.cases) {
+          const row = element('li');
+          row.append(tag(item.status), element('span', item.title));
+          if (item.detail) row.append(element('span', item.detail, 'subline'));
+          cases.append(row);
+        }
+        agent.append(cases);
+      }
+      if (message.events?.length) {
+        const log = element('details', undefined, 'detail-block');
+        log.open = liveChatStatuses.has(message.status) || message.status === 'failed'
+          || message.events.some((event) => event.kind === 'recovery' || event.kind === 'warning');
+        log.append(element('summary', '执行动态'));
+        const events = element('ul', undefined, 'chat-events');
+        for (const event of message.events) {
+          const kind = eventKinds[event.kind] || event.kind;
+          events.append(element('li', [kind, event.stepId, event.text].filter(Boolean).join(' · ')));
+        }
+        log.append(events);
+        agent.append(log);
+      }
+      if (message.batchId) {
+        const actions = element('div', undefined, 'toolbar');
+        actions.append(actionButton('批次详情', '查看这条消息的执行批次', () => openDetail('batch', message.batchId)));
+        if (message.reportAvailable) {
+          actions.append(actionButton('下载报告', '下载这条消息的 Markdown 报告', (button) => downloadReport(message.batchId, button, 'chat-note')));
+        }
+        if (message.status === 'needs-review') {
+          actions.append(actionButton('确认恢复', '核对设备后恢复此批次', (button) => resumeBatch(message.batchId, button, 'chat-note')));
+        }
+        agent.append(actions);
+      }
+      turn.append(user, agent);
+      return turn;
+    }
+
+    function showConversation(conversation, follow = false) {
+      const messages = conversation?.messages || [];
+      if (!follow && JSON.stringify(messages) === JSON.stringify(chat.messages)) return;
+      const log = byId('chat-log');
+      const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 90;
+      chat.messages = messages;
+      log.replaceChildren(...messages.map(renderChatTurn));
+      if (!messages.length) {
+        const empty = element('div', undefined, 'chat-empty');
+        empty.append(element('h3', '想测什么？'), element('p', '直接描述需求，或上传用例文件。'));
+        log.append(empty);
+      }
+      const latest = messages.at(-1);
+      const progress = latest ? [tag(latest.status).textContent, Number.isFinite(latest.total) && Number.isFinite(latest.finished) ? '已完成 ' + latest.finished + ' / ' + latest.total + ' 条' : ''].filter(Boolean).join('，') : '';
+      if (byId('chat-progress').textContent !== progress) byId('chat-progress').textContent = progress;
+      if (follow || atBottom) log.scrollTop = log.scrollHeight;
+    }
+
+    async function refreshChat() {
+      if (!state.token || !chat.id || chat.inFlight) return;
+      const session = state.session;
+      const id = chat.id;
+      const revision = chat.revision;
+      chat.inFlight = true;
+      try {
+        const { conversation } = await api('/chat/' + encodeURIComponent(id));
+        if (session === state.session && id === chat.id && revision === chat.revision) showConversation(conversation);
+      } catch (error) {
+        if (session !== state.session || id !== chat.id || revision !== chat.revision) return;
+        if (error.status === 401) disconnect(errorMessage(error));
+        else if (error.status !== 404 && !chat.messages.length && !chat.sending) note('chat-note', errorMessage(error), 'error');
+      } finally {
+        if (session === state.session && id === chat.id) chat.inFlight = false;
+      }
+    }
+
+    async function encodeAttachment(file) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const chunks = [];
+      for (let i = 0; i < bytes.length; i += 8192) {
+        chunks.push(String.fromCharCode(...bytes.subarray(i, i + 8192)));
+      }
+      return { name: file.name, mimeType: file.type || 'application/octet-stream', content: btoa(chunks.join('')) };
+    }
+
+    byId('chat-attach').addEventListener('click', () => byId('chat-file-input').click());
+    byId('chat-file-input').addEventListener('change', (event) => {
+      const input = event.currentTarget;
+      const messages = [];
+      let total = chat.files.reduce((sum, file) => sum + file.size, 0);
+      for (const file of input.files) {
+        if (chat.files.some((existing) => existing.name === file.name && existing.size === file.size && existing.lastModified === file.lastModified)) continue;
+        if (!file.size) messages.push(file.name + ' 是空文件。');
+        else if (file.size > fileLimit) messages.push(file.name + ' 超过 3 MB。');
+        else if (chat.files.length >= 4 || total + file.size > attachmentLimit) messages.push(file.name + ' 超出附件上限。每条最多 4 个，合计 8 MB。');
+        else { chat.files.push(file); total += file.size; }
+      }
+      input.value = '';
+      renderChatAttachments();
+      note('chat-note', messages.join('\n'), messages.length ? 'error' : '');
+    });
+
+    byId('chat-new').addEventListener('click', () => {
+      if (chat.sending || !state.token) return;
+      if ((byId('chat-text').value.trim() || chat.files.length) && !window.confirm('清空当前草稿并开始新对话？')) return;
+      rememberConversation('');
+      chat.revision += 1;
+      chat.inFlight = false;
+      chat.pending = null;
+      chat.files = [];
+      byId('chat-text').value = '';
+      renderChatAttachments();
+      showConversation(null, true);
+      note('chat-note', '');
+      byId('chat-text').focus();
+    });
+
+    byId('chat-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!state.token || chat.sending) return;
+      const text = byId('chat-text').value.trim();
+      const files = [...chat.files];
+      const deviceId = byId('chat-device').value;
+      if (!text && !files.length) {
+        note('chat-note', '请输入测试要求或添加附件。', 'error');
+        byId('chat-text').focus();
+        return;
+      }
+      const previous = chat.pending;
+      const same = previous && previous.text === text && previous.deviceId === deviceId
+        && previous.files.length === files.length && previous.files.every((file, index) => file === files[index]);
+      const messageId = same ? previous.id : crypto.randomUUID();
+      chat.pending = { id: messageId, text, files, deviceId };
+      if (!chat.id) rememberConversation(crypto.randomUUID());
+      const session = state.session;
+      const id = chat.id;
+      chat.revision += 1;
+      chat.sending = true;
+      showSession(true);
+      note('chat-note', files.length ? '正在上传附件…' : '正在发送…');
+      try {
+        const attachments = await Promise.all(files.map(encodeAttachment));
+        if (session !== state.session) return;
+        const { conversation } = await api('/chat/messages', {
+          body: { conversationId: id, messageId, text, attachments, ...(deviceId ? { deviceId } : {}) }, timeout: 60000
+        });
+        if (session !== state.session || id !== chat.id) return;
+        chat.revision += 1;
+        chat.files = [];
+        chat.pending = null;
+        byId('chat-text').value = '';
+        renderChatAttachments();
+        showConversation(conversation, true);
+        note('chat-note', '');
+        refresh();
+      } catch (error) {
+        if (session !== state.session || id !== chat.id) return;
+        if (error.status === 401) disconnect(errorMessage(error));
+        else {
+          if (error.status >= 400 && error.status < 500) chat.pending = null;
+          note('chat-note', errorMessage(error), 'error');
+        }
+      } finally {
+        if (session === state.session && id === chat.id) {
+          chat.sending = false;
+          showSession(true);
+          byId('chat-text').focus();
+        }
+      }
+    });
 
     async function prepareDevice(device) {
       if (!state.token || state.preparingDevices.has(device.id) || device.preparationPending) return;
@@ -472,6 +771,9 @@ export const adminHtml = String.raw`<!doctype html>
       byId('refresh').disabled = !connected;
       byId('refresh-time').hidden = !connected;
       byId('dispatch-fields').disabled = !connected;
+      byId('chat-fields').disabled = !connected || chat.sending;
+      byId('chat-new').disabled = !connected || chat.sending;
+      byId('chat-send').textContent = chat.sending ? '发送中…' : '发送';
     }
 
     function disconnect(message = '') {
@@ -482,6 +784,15 @@ export const adminHtml = String.raw`<!doctype html>
       state.runs = [];
       state.preparingDevices.clear();
       state.refreshInFlight = false;
+      chat.revision += 1;
+      chat.sending = false;
+      chat.pending = null;
+      chat.files = [];
+      chat.inFlight = false;
+      byId('chat-text').value = '';
+      byId('chat-device').value = '';
+      renderChatAttachments();
+      showConversation(null, true);
       if (dialog.open) dialog.close();
       showSession(false);
       renderDevices();
@@ -491,6 +802,7 @@ export const adminHtml = String.raw`<!doctype html>
       note('dispatch-note', '连接后即可下发任务。');
       note('device-note', '');
       note('normalize-note', '');
+      note('chat-note', '连接控制台后开始对话。');
       byId('dispatch-button').disabled = false;
       byId('dispatch-button').textContent = '提交批次';
       byId('normalize').disabled = false;
@@ -556,7 +868,9 @@ export const adminHtml = String.raw`<!doctype html>
         showSnapshot(snapshot);
         note('access-note', '');
         note('dispatch-note', '');
-        byId('refresh').focus();
+        note('chat-note', '');
+        refreshChat();
+        byId('chat-text').focus();
       } catch (error) {
         note('access-note', errorMessage(error), 'error');
         byId('token').focus();
@@ -567,9 +881,12 @@ export const adminHtml = String.raw`<!doctype html>
     });
 
     byId('disconnect').addEventListener('click', () => disconnect());
-    byId('refresh').addEventListener('click', refresh);
+    byId('refresh').addEventListener('click', () => { refresh(); refreshChat(); });
     byId('platform').addEventListener('change', deviceOptions);
     setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+    setInterval(() => {
+      if (!document.hidden && (chat.pending || chat.messages.some((message) => liveChatStatuses.has(message.status)))) refreshChat();
+    }, 2000);
 
     byId('example').addEventListener('click', () => {
       const cases = byId('case-json');

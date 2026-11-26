@@ -24,6 +24,12 @@ interface Alert {
   buttons: string[];
 }
 
+interface AndroidAlert {
+  kind: 'app' | 'permission';
+  text: string;
+  buttons: Map<string, string[]>;
+}
+
 export class AppiumCommandError extends Error {
   readonly code: string;
 
@@ -49,6 +55,7 @@ const permissionButtonIds = [
   'permission_deny_button',
   'permission_deny_dont_ask_again_button',
 ];
+const appDialogClose = new Set(['关闭', '取消', '稍后', '稍后再说', '以后再说', 'close', 'cancel', 'not now', 'dismiss']);
 
 function loopbackUrl(value: string): string {
   const url = new URL(value);
@@ -107,6 +114,9 @@ function capabilities(options: SessionOptions): Record<string, string | number |
       'appium:automationName': 'UiAutomator2',
       'appium:appPackage': options.appId,
       'appium:autoGrantPermissions': false,
+      'appium:settings[waitForIdleTimeout]': 1000,
+      'appium:settings[waitForSelectorTimeout]': 1000,
+      'appium:uiautomator2ServerReadTimeout': 15000,
       ...(options.appActivity ? { 'appium:appActivity': options.appActivity } : {}),
       ...(options.port ? { 'appium:systemPort': options.port } : {}),
     };
@@ -179,6 +189,10 @@ export class AppiumSession {
   }
 
   async find(locator: Locator): Promise<string | null> {
+    if (locator.using === '-android uiautomator' && /^new UiSelector\(\)\.text\(("[^";\\]*")\);new UiSelector\(\)\.description\(\1\)$/.test(locator.value)) {
+      // UiAutomator2 evaluates every selector only for the plural lookup.
+      return (await this.findAll(locator))[0] ?? null;
+    }
     try {
       const element = await this.request<Record<typeof elementKey, string>>('/element', 'POST', locator);
       return element[elementKey] ?? null;
@@ -186,6 +200,11 @@ export class AppiumSession {
       if (error instanceof AppiumCommandError && error.code === 'no such element') return null;
       throw error;
     }
+  }
+
+  private async findAll(locator: Locator): Promise<string[]> {
+    const elements = await this.request<Array<Record<typeof elementKey, string>>>('/elements', 'POST', locator);
+    return elements.map((element) => element[elementKey]).filter(Boolean);
   }
 
   text(elementId: string): Promise<string> {
@@ -226,12 +245,57 @@ export class AppiumSession {
     }
   }
 
-  private async androidAlert(): Promise<{ text: string; buttons: Map<string, string[]> } | null> {
+  private async androidAppAlert(app: string): Promise<AndroidAlert | null> {
+    if (process.env.HARNESS_VISION_RECOVERY !== '1' || !/^[A-Za-z0-9_.-]+$/.test(app)) return null;
+    const [panel, duplicate] = await this.findAll({ using: 'id', value: 'android:id/parentPanel' });
+    if (!panel || duplicate || !await this.displayed(panel)) return null;
+
+    // Framework AlertDialog places its content and buttons inside sibling panels.
+    const owner = `@package='${app}'`;
+    const dialog = `//*[@resource-id='android:id/parentPanel' and ${owner}]`;
+    const section = (id: string) => `${dialog}/*[@resource-id='android:id/${id}' and ${owner}]`;
+    const buttonIds = ['button1', 'button2', 'button3'].map((id) => `@resource-id='android:id/${id}'`).join(' or ');
+    const controls = await this.findAll({
+      using: 'xpath',
+      value: `${section('buttonPanel')}//android.widget.Button[${owner} and @enabled='true' and @clickable='true' and (${buttonIds})]`,
+    });
+    const buttons = new Map<string, string[]>();
+    for (const button of controls) {
+      if (!await this.displayed(button)) continue;
+      const label = await this.text(button);
+      if (appDialogClose.has(label.toLowerCase())) buttons.set(label, [...(buttons.get(label) ?? []), button]);
+    }
+    if (!buttons.size) return null;
+
+    const text: string[] = [];
+    for (const [panelId, fieldId] of [['topPanel', 'alertTitle'], ['contentPanel', 'message']]) {
+      const [field, extra] = await this.findAll({
+        using: 'xpath', value: `${section(panelId)}//*[@resource-id='android:id/${fieldId}' and ${owner}]`,
+      });
+      if (extra) return null;
+      if (field && await this.displayed(field)) {
+        const value = await this.text(field);
+        if (value.trim()) text.push(value);
+      }
+    }
+    return text.length ? { kind: 'app', text: text.join('\n'), buttons } : null;
+  }
+
+  private async androidAlert(): Promise<AndroidAlert | null> {
     const app = await this.foregroundApp();
-    if (!app || !permissionPackages.has(app)) return null;
+    if (!app) return null;
+    if (!permissionPackages.has(app)) {
+      if (app !== this.options.appId) return null;
+      try {
+        return await this.androidAppAlert(app);
+      } catch (error) {
+        if (error instanceof AppiumCommandError && ['stale element reference', 'no such element'].includes(error.code)) return null;
+        throw error;
+      }
+    }
     const message = await this.find({ using: 'id', value: `${app}:id/permission_message` });
     const buttons = new Map<string, string[]>();
-    if (!message || !await this.displayed(message)) return { text: '', buttons };
+    if (!message || !await this.displayed(message)) return { kind: 'permission', text: '', buttons };
     const text = await this.text(message);
     for (const resourceId of permissionButtonIds) {
       const button = await this.find({ using: 'id', value: `${app}:id/${resourceId}` });
@@ -239,7 +303,7 @@ export class AppiumSession {
       const label = await this.text(button);
       if (label) buttons.set(label, [...(buttons.get(label) ?? []), button]);
     }
-    return { text, buttons };
+    return { kind: 'permission', text, buttons };
   }
 
   async alert(): Promise<Alert | null> {
@@ -261,8 +325,9 @@ export class AppiumSession {
     if (this.options.platform === 'android') {
       const alert = await this.androidAlert();
       const buttons = alert?.buttons.get(buttonLabel);
-      if (!buttons || buttons.length !== 1 || (expectedText !== undefined && alert?.text !== expectedText)) {
-        throw new AppiumCommandError('unexpected alert', 'Expected Android permission alert is no longer visible');
+      if (!alert || !buttons || buttons.length !== 1 || (expectedText !== undefined && alert.text !== expectedText)
+        || (alert.kind === 'app' && (expectedText === undefined || await this.foregroundApp() !== this.options.appId))) {
+        throw new AppiumCommandError('unexpected alert', 'Expected Android alert is no longer visible');
       }
       await this.click(buttons[0]);
       return;

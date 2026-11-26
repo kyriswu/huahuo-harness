@@ -6,12 +6,14 @@ import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import {
   apiPrefix, batchSchema, claimRequestSchema, eventRequestSchema, heartbeatSchema, idSchema,
-  leaseSchema, normalizeBatchSchema, resultRequestSchema,
+  leaseSchema, normalizeBatchSchema, resultRequestSchema, visualRequestSchema,
 } from '../shared/protocol.js';
 import { adminHtml } from './admin.js';
+import { chatRequestSchema, HarnessChat } from './chat.js';
 import { normalizeCases } from './normalize.js';
 import { renderBatchReport, writeBatchReport } from './report.js';
 import { HarnessStore, StoreConflict } from './store.js';
+import { assessDeviceScreen } from './vision.js';
 
 let store: HarnessStore | undefined;
 function statePath(config: string | undefined, fallback: string) {
@@ -133,8 +135,19 @@ export const batchWorkflow = createWorkflow({
   id: 'prepare-huahuo-batch', inputSchema: batchSchema, outputSchema: batchSchema,
 }).then(prepareBatch).commit();
 
+let chat: HarnessChat | undefined;
+function getChat() {
+  return chat ??= new HarnessChat(statePath(process.env.HARNESS_CHAT_DB_PATH, '.harness/chat.sqlite'), getStore(), async (batch) => {
+    const run = await batchWorkflow.createRun();
+    const result = await run.start({ inputData: batch });
+    if (result.status !== 'success') throw new Error('Could not prepare batch');
+    getStore().enqueueBatch(result.result);
+    refreshBatchReport(batch.batchId);
+  });
+}
+
 function refreshBatchReport(batchId: string) {
-  const batch = getStore().getBatch(batchId);
+  const batch = getStore().getBatch(batchId, { includeRecoveryEvents: true });
   if (batch) writeBatchReport(batch, statePath(process.env.HARNESS_REPORT_DIR, '.harness/reports'));
   return batch;
 }
@@ -151,6 +164,9 @@ export const harnessRoutes = [
     } }),
   }),
   get('/devices', () => json({ devices: getStore().listDevices() })),
+  get('/chat/:id', (id) => z.uuid().safeParse(id).success
+    ? json({ conversation: getChat().read(id) }) : json({ error: 'Invalid conversation ID' }, 400)),
+  post('/chat/messages', 'operator', chatRequestSchema, (input) => json({ conversation: getChat().accept(input) }, 202), 11_500_000),
   post('/devices/:id/prepare', 'operator', z.strictObject({}), (_, deviceId) => {
     if (!idSchema.safeParse(deviceId).success) return json({ error: 'Invalid device ID' }, 400);
     const preparation = getStore().requestDevicePreparation(process.env.HARNESS_NODE_ID || 'huahuo-mac', deviceId);
@@ -206,6 +222,12 @@ export const harnessRoutes = [
   }),
   post('/runner/events', 'runner', eventRequestSchema, ({ nodeId, runId, leaseToken, event }) =>
     getStore().appendEvent(nodeId, runId, leaseToken, event) ? json({ ok: true }) : json({ error: 'Event did not match run' }, 409)),
+  post('/runner/vision', 'runner', visualRequestSchema, async (input) => {
+    const job = getStore().activeJob(input.nodeId, input.runId, input.leaseToken);
+    const step = job?.steps.find(({ id }) => id === input.stepId);
+    if (!step) return json({ error: 'Visual request did not match an active step lease' }, 409);
+    return json({ assessment: await assessDeviceScreen(input, step) });
+  }, 6_000_000),
   post('/runner/result', 'runner', resultRequestSchema, ({ nodeId, runId, leaseToken, result }) => {
     if (process.env.HARNESS_ALLOW_SCREENSHOTS !== '1') delete result.screenshot;
     if (!getStore().complete(nodeId, runId, leaseToken, result)) return json({ error: 'Result did not match run' }, 409);

@@ -64,7 +64,7 @@ export function renderBatchReport(batch: BatchRecord): string {
   ];
 
   for (const [index, entry] of batch.cases.entries()) {
-    const { case: source, run } = entry;
+    const { case: source, run, recoveryEvents } = entry;
     lines.push(`## ${index + 1}. ${inline(source.title ?? source.caseId)}`, '', `- 状态 · ${caseStatus(entry)}`);
     lines.push(`- 用例 · ${inline(source.caseId)}（用例版本 ${inline(source.caseVersion)}，策略版本 ${inline(source.policyVersion)}）`);
     if (source.beforeRunIssue) lines.push(`- 未映射原因 · ${inline(source.beforeRunIssue)}`);
@@ -76,6 +76,11 @@ export function renderBatchReport(batch: BatchRecord): string {
       }
       if (run.result?.stepId) lines.push(`- 对应步骤 · ${inline(run.result.stepId)}`);
       if (run.result?.message) lines.push(`- 执行说明 · ${inline(run.result.message)}`);
+    }
+    for (const { kind, stepId, message } of recoveryEvents ?? []) {
+      const label = kind === 'recovery' ? '恢复' : '提示';
+      const step = stepId ? `${inline(stepId)} · ` : '';
+      lines.push(`- ${label} · ${step}${inline(message)}`);
     }
     lines.push('');
     if (source.sourceText) {

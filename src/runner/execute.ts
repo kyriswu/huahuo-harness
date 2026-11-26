@@ -1,14 +1,30 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { jobResultSchema, type Job, type JobEvent, type JobResult, type JobStep, type Locator } from '../shared/protocol.js';
+import { jobResultSchema, type Job, type JobEvent, type JobResult, type JobStep, type Locator, type VisualAssessment } from '../shared/protocol.js';
 import { AppiumCommandError, type AppiumSession } from './appium.js';
 
 const POLL_INTERVAL_MS = 200;
+const VISION_REQUEST_TIMEOUT_MS = 12_000;
+const nativePromptApps = new Set([
+  'com.android.permissioncontroller', 'com.google.android.permissioncontroller',
+  'com.android.packageinstaller', 'com.google.android.packageinstaller', 'com.apple.springboard',
+]);
+const safeDismissLabels = new Set(['关闭', '取消', '稍后', '稍后再说', '以后再说', 'not now', 'close', 'dismiss', 'cancel']);
+
+type Alert = { text: string; buttons: string[] };
+export interface VisualRecoveryInput {
+  stepId: string;
+  kind: 'unexpected-alert' | 'missing-target';
+  screenshot: string;
+  alertText?: string;
+  buttons?: string[];
+}
 
 interface ExecutionOptions {
   signal: AbortSignal;
   emit: (event: JobEvent) => void;
   markPending: (stepId: string | null) => void;
   includeScreenshot: boolean;
+  assessVisual?: (input: VisualRecoveryInput, signal: AbortSignal) => Promise<VisualAssessment>;
 }
 
 interface StepExecution {
@@ -17,6 +33,7 @@ interface StepExecution {
   attemptsRemaining: number;
   waitedForBanner: boolean;
   reactivated: boolean;
+  visualAssessed: boolean;
 }
 
 class ExecutionIssue extends Error {
@@ -72,6 +89,80 @@ export async function executeJob(
     return true;
   }
 
+  async function hasVisualScope(alert?: Alert): Promise<boolean> {
+    const foreground = await command(() => session.foregroundApp());
+    if (foreground === job.appId) return true;
+    if (!alert?.text || !alert.buttons.length || !foreground || !nativePromptApps.has(foreground)) return false;
+    if (await command(() => session.appState()) !== 4) return false;
+    const current = await command(() => session.alert());
+    return current?.text === alert.text && current.buttons.length > 0;
+  }
+
+  async function assessVision(state: StepExecution, kind: VisualRecoveryInput['kind'], alert?: Alert) {
+    const assess = options.assessVisual;
+    if (!assess || state.visualAssessed || state.attemptsRemaining === 0) return undefined;
+    state.visualAssessed = true;
+    try {
+      if (!await hasVisualScope(alert)) return undefined;
+      const evidence = jobResultSchema.shape.screenshot.safeParse(await command(() => session.screenshot()));
+      const screenshot = evidence.success ? evidence.data : undefined;
+      if (!screenshot) {
+        emit('warning', '本次截图不可用于视觉判断，保留原检查。');
+        return undefined;
+      }
+      if (!await hasVisualScope(alert)) return undefined;
+      const signal = AbortSignal.any([options.signal, AbortSignal.timeout(VISION_REQUEST_TIMEOUT_MS)]);
+      emit('recovery', kind === 'unexpected-alert' ? '遇到未配置的弹窗，正在请求视觉判断。' : '当前页面没有找到目标，正在请求视觉判断。');
+      const assessment = await command(() => assess({
+        stepId: state.step.id,
+        kind,
+        screenshot,
+        ...(alert ? { alertText: alert.text.slice(0, 1_000), buttons: alert.buttons.filter((label) => label.length <= 120).slice(0, 12) } : {}),
+      }, signal));
+      const reason = assessment.reason.replace(/\s+/g, ' ').trim().slice(0, 400);
+      if (reason) emit(assessment.decision === 'report' ? 'warning' : 'recovery', `视觉判断：${reason}`);
+      return assessment;
+    } catch {
+      options.signal.throwIfAborted();
+      emit('warning', '视觉判断暂不可用，保留原检查。');
+      return undefined;
+    }
+  }
+
+  function allowVisualCheck(state: StepExecution, message: string): number | undefined {
+    const deadline = performance.now() + Math.min(2_000, Math.max(state.step.timeoutMs, 500));
+    state.deadline = Math.max(state.deadline, deadline);
+    return useRecoveryAttempt(state, message) ? deadline : undefined;
+  }
+
+  async function recoverUnknownAlert(state: StepExecution, alert: Alert): Promise<boolean> {
+    if (performance.now() >= state.deadline) return false;
+    const assessment = await assessVision(state, 'unexpected-alert', alert);
+    if (!assessment) return false;
+    const current = await command(() => session.alert());
+    if (!current) return allowVisualCheck(state, '弹窗已消失，重新检查当前步骤。') !== undefined;
+    if (current.text !== alert.text) return false;
+    if (assessment.decision === 'wait') {
+      const deadline = allowVisualCheck(state, '短暂等待弹窗消失后重新检查。');
+      if (deadline === undefined) return false;
+      while (true) {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) return false;
+        await sleep(state, Math.min(remaining, POLL_INTERVAL_MS));
+        const observed = await command(() => session.alert());
+        if (!observed) return true;
+        if (observed.text !== alert.text) return false;
+      }
+    }
+    const label = assessment.buttonLabel;
+    if (assessment.decision !== 'dismiss' || pendingStep !== null || !label
+      || !safeDismissLabels.has(label.toLowerCase()) || alert.buttons.filter((button) => button === label).length !== 1
+      || current.buttons.filter((button) => button === label).length !== 1 || !await hasVisualScope(current)) return false;
+    if (!allowVisualCheck(state, `关闭临时弹窗（${label}），重新核对目标。`)) return false;
+    await command(() => session.clickAlert(label, alert.text));
+    return true;
+  }
+
   async function ensureForeground(state: StepExecution): Promise<void> {
     while (true) {
       const alert = await command(() => session.alert());
@@ -81,6 +172,7 @@ export async function executeJob(
           .map((rule) => rule.buttonLabel));
         const [button] = buttons;
         if (buttons.size !== 1 || !button || !alert.buttons.includes(button)) {
+          if (await recoverUnknownAlert(state, alert)) continue;
           throw new ExecutionIssue('blocked', 'An alert did not match a unique rule and exact button for this step.');
         }
         if (!useRecoveryAttempt(state, 'Handling the expected alert for this step.')) {
@@ -133,13 +225,20 @@ export async function executeJob(
   }
 
   async function waitForTarget(state: StepExecution, locator: Locator, expectedText?: string): Promise<string | null> {
-    while (performance.now() < state.deadline) {
-      const { element, matches } = await observe(state, locator, expectedText);
-      if (matches) return element;
-      if (element) await sleep(state, POLL_INTERVAL_MS);
-      else await waitBeforeRelocating(state);
+    while (true) {
+      let element: string | null = null;
+      while (performance.now() < state.deadline) {
+        const result = await observe(state, locator, expectedText);
+        element = result.element;
+        if (result.matches) return element;
+        if (element) await sleep(state, POLL_INTERVAL_MS);
+        else await waitBeforeRelocating(state);
+      }
+      if (element) return null;
+      const assessment = await assessVision(state, 'missing-target');
+      if (assessment?.decision !== 'wait' || !allowVisualCheck(state, '短暂等待页面恢复后，按原定位重新检查。')) return null;
+      await sleep(state, Math.min(job.recovery.bannerWaitMs || POLL_INTERVAL_MS, 500));
     }
-    return null;
   }
 
   function missingTarget(state: StepExecution, message: string): ExecutionIssue {
@@ -212,6 +311,7 @@ export async function executeJob(
         attemptsRemaining: job.recovery.maxAttempts,
         waitedForBanner: false,
         reactivated: false,
+        visualAssessed: false,
       };
       if (step.action === 'tap') {
         await tap(state, step);
@@ -233,7 +333,9 @@ export async function executeJob(
       ? error.message
       : options.signal.aborted
         ? 'Execution was cancelled or the device lease was lost.'
-        : 'A device command or local execution operation failed.';
+        : error instanceof Error && (error.name === 'TimeoutError' || /timeout|timed out/i.test(error.message))
+          ? '设备命令超时，无法核对当前步骤。'
+          : 'A device command or local execution operation failed.';
     const result: JobResult = pendingStep !== null
       ? { verdict: 'needs-review', stepId: pendingStep, message: `The result of a non-repeat-safe tap is unconfirmed. ${detail}` }
       : {
