@@ -1,0 +1,10 @@
+node_modules/
+.npm-cache/
+.mastra/
+.appium/
+.env
+.env.*
+!.env.example
+.harness/
+*.sqlite*
+*.log

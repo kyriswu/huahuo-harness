@@ -1,0 +1,34 @@
+{
+  "name": "huahuo-harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "scripts": {
+    "dev": "node scripts/cloud.mjs dev",
+    "setup": "node scripts/setup.mjs",
+    "local": "node --env-file=.env scripts/local.mjs",
+    "build": "node scripts/cloud.mjs build",
+    "start": "node scripts/cloud.mjs start",
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "runner": "node --env-file-if-exists=.env --import tsx src/runner/index.ts",
+    "appium": "node scripts/appium.mjs",
+    "appium:setup": "node scripts/appium.mjs setup"
+  },
+  "dependencies": {
+    "@mastra/core": "1.86.0",
+    "mastra": "1.40.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "appium": "4.0.1",
+    "appium-uiautomator2-driver": "10.4.0",
+    "appium-xcuitest-driver": "13.8.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2"
+  }
+}
