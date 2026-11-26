@@ -84,6 +84,8 @@ export const adminHtml = String.raw`<!doctype html>
     .text-button { border: 0; background: none; padding: 4px 0; cursor: pointer; color: var(--accent-deep); font-weight: 650; text-underline-offset: 3px; }
     .text-button:hover { text-decoration: underline; }
     .text-button:disabled { color: var(--muted); cursor: wait; text-decoration: none; }
+    .device-action { display: block; margin-top: 4px; white-space: nowrap; }
+    .device-message { padding: 0 18px 14px; }
     .dispatch-form { border: 0; padding: 0 18px 18px; margin: 0; min-width: 0; }
     fieldset { min-width: 0; padding: 0; border: 0; margin: 0; }
     label { display: grid; min-width: 0; gap: 5px; font-size: .88rem; font-weight: 650; }
@@ -184,6 +186,7 @@ export const adminHtml = String.raw`<!doctype html>
             </table>
           </div>
           <p id="device-empty" class="empty">连接后查看执行器上报的设备。</p>
+          <p id="device-note" class="notice device-message" role="status" hidden></p>
         </section>
         <section class="panel" id="runs" aria-labelledby="runs-title">
           <div class="panel-heading"><h2 id="runs-title">任务记录</h2><span id="run-count" class="panel-count"></span></div>
@@ -268,7 +271,7 @@ export const adminHtml = String.raw`<!doctype html>
     const formatter = new Intl.DateTimeFormat('zh-CN', {
       month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
     });
-    const state = { token: '', devices: [], batches: [], runs: [], refreshInFlight: false, session: 0, detail: null, detailRequest: 0 };
+    const state = { token: '', devices: [], batches: [], runs: [], preparingDevices: new Set(), refreshInFlight: false, session: 0, detail: null, detailRequest: 0 };
     const dialog = byId('run-dialog');
     let pendingBatchId = '';
 
@@ -357,6 +360,15 @@ export const adminHtml = String.raw`<!doctype html>
         cell(row, device.nodeId, 'identifier');
         const status = cell(row, tag(device.status));
         if (device.detail) status.append(element('span', device.detail, 'subline'));
+        const pending = device.preparationPending || state.preparingDevices.has(device.id);
+        const canPrepare = device.canPrepare === true && !device.businessReviewPending && ['unverified', 'blocked'].includes(device.readiness);
+        if (pending || canPrepare) {
+          const label = pending ? '准备中…' : (device.readiness === 'blocked' ? '重试准备' : '准备设备');
+          const button = actionButton(label, label + ' ' + device.model + ' · ' + device.id, () => prepareDevice(device));
+          button.classList.add('device-action');
+          button.disabled = Boolean(pending);
+          status.append(button);
+        }
         cell(row, localTime(device.lastSeenAt), 'stamp');
         return row;
       });
@@ -366,6 +378,34 @@ export const adminHtml = String.raw`<!doctype html>
       byId('device-empty').textContent = state.token ? '暂无设备上报。启动 Mac 执行器并连接测试手机。' : '连接后查看执行器上报的设备。';
       byId('device-count').textContent = state.token ? state.devices.filter((device) => device.status === 'ready').length + ' 台可用' : '';
       deviceOptions();
+    }
+
+    async function prepareDevice(device) {
+      if (!state.token || state.preparingDevices.has(device.id) || device.preparationPending) return;
+      const prompt = device.platform === 'android'
+        ? '准备此设备可能安装 Appium 辅助 APK。如手机弹出确认窗口，请按提示确认。现在开始？'
+        : '准备此设备需要建立一次 Appium 测试连接。请保持手机解锁，并确认手机上的信任提示。现在开始？';
+      if (!window.confirm(prompt)) return;
+      const session = state.session;
+      state.preparingDevices.add(device.id);
+      renderDevices();
+      note('device-note', '');
+      try {
+        await api('/devices/' + encodeURIComponent(device.id) + '/prepare', { body: {} });
+        if (session !== state.session) return;
+        state.devices = state.devices.map((item) => item.id === device.id ? { ...item, preparationPending: true } : item);
+        note('device-note', '准备请求已发送，请留意 ' + device.model + ' 上的确认提示。', 'success');
+        refresh();
+      } catch (error) {
+        if (session !== state.session) return;
+        if (error.status === 401) disconnect(errorMessage(error));
+        else note('device-note', errorMessage(error), 'error');
+      } finally {
+        if (session === state.session) {
+          state.preparingDevices.delete(device.id);
+          renderDevices();
+        }
+      }
     }
 
     function renderRuns() {
@@ -440,6 +480,7 @@ export const adminHtml = String.raw`<!doctype html>
       state.devices = [];
       state.batches = [];
       state.runs = [];
+      state.preparingDevices.clear();
       state.refreshInFlight = false;
       if (dialog.open) dialog.close();
       showSession(false);
@@ -448,6 +489,7 @@ export const adminHtml = String.raw`<!doctype html>
       renderRuns();
       note('access-note', message || '使用云端配置的操作员令牌连接。令牌只在当前页面会话中使用。', message ? 'error' : '');
       note('dispatch-note', '连接后即可下发任务。');
+      note('device-note', '');
       note('normalize-note', '');
       byId('dispatch-button').disabled = false;
       byId('dispatch-button').textContent = '提交批次';

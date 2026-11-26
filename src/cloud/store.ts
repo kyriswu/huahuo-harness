@@ -5,12 +5,21 @@ import type { Batch, DeviceReport, Job, JobEvent, JobResult, Platform } from '..
 type RunStatus = 'queued' | 'running' | 'completed' | 'interrupted';
 type DeviceStatus = DeviceReport['connection'] | DeviceReport['readiness'] | 'busy';
 type InterruptionReason = 'lease-expired' | 'device-unreachable';
+const preparationLifetimeMs = 5 * 60_000;
+
+export interface DevicePreparation {
+  deviceId: string;
+  requestId: string;
+}
 
 export interface DeviceState extends DeviceReport {
   nodeId: string;
   lastSeenAt: number;
   quarantined: boolean;
   status: Exclude<DeviceStatus, 'connected'>;
+  preparationPending?: boolean;
+  businessReviewPending?: boolean;
+  canPrepare?: boolean;
 }
 
 export interface RunSummary {
@@ -76,6 +85,9 @@ type DeviceRow = {
   readiness: DeviceReport['readiness'];
   quarantine: number;
   busy: number;
+  running: number;
+  review_pending: number;
+  preparation_pending: number;
 };
 
 type BatchRow = {
@@ -148,6 +160,13 @@ export class HarnessStore {
         quarantine INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (node_id, device_id)
       );
+      CREATE TABLE IF NOT EXISTS harness_device_preparations (
+        node_id TEXT NOT NULL,
+        device_id TEXT NOT NULL,
+        request_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (node_id, device_id)
+      );
       CREATE TABLE IF NOT EXISTS harness_runs (
         queue_position INTEGER PRIMARY KEY,
         run_id TEXT NOT NULL UNIQUE,
@@ -192,6 +211,10 @@ export class HarnessStore {
         SELECT entry.batch_id, entry.position
         FROM harness_batch_entries entry JOIN harness_runs run ON run.run_id = entry.run_id
         WHERE run.status IN ('queued', 'running') OR entry.review_state = 'required';
+      CREATE VIEW IF NOT EXISTS harness_device_review_holds AS
+        SELECT run.node_id, run.assigned_device_id AS device_id
+        FROM harness_batch_entries entry JOIN harness_runs run ON run.run_id = entry.run_id
+        WHERE entry.review_state = 'required';
     `);
   }
 
@@ -295,11 +318,45 @@ export class HarnessStore {
     return runIds.filter((runId) => query.get(runId, nodeId) !== undefined);
   }
 
-  heartbeat(nodeId: string, reports: DeviceReport[]): void {
+  requestDevicePreparation(nodeId: string, deviceId: string): DevicePreparation | null {
+    return this.transact(() => {
+      const now = this.now();
+      this.interruptExpiredRuns(now);
+      const device = this.db.prepare(`
+        SELECT device.connection, device.last_seen_at, EXISTS (
+          SELECT 1 FROM harness_runs run WHERE run.status = 'running'
+            AND run.node_id = device.node_id AND run.assigned_device_id = device.device_id
+        ) AS running, EXISTS (
+          SELECT 1 FROM harness_device_review_holds review
+          WHERE review.node_id = device.node_id AND review.device_id = device.device_id
+        ) AS review_pending
+        FROM harness_devices device WHERE device.node_id = ? AND device.device_id = ?
+      `).get(nodeId, deviceId) as Pick<DeviceRow, 'connection' | 'last_seen_at' | 'running' | 'review_pending'> | undefined;
+      if (!device) return null;
+      if (device.connection !== 'connected' || device.last_seen_at <= now - this.heartbeatMs) {
+        throw new StoreConflict('Device is not currently connected');
+      }
+      if (device.running) throw new StoreConflict('Device is running a task');
+      if (device.review_pending) throw new StoreConflict('Device is awaiting business review');
+
+      const existing = this.db.prepare(`
+        SELECT request_id FROM harness_device_preparations WHERE node_id = ? AND device_id = ?
+      `).get(nodeId, deviceId) as { request_id: string } | undefined;
+      if (existing) return { deviceId, requestId: existing.request_id };
+
+      const requestId = randomUUID();
+      this.db.prepare(`
+        INSERT INTO harness_device_preparations (node_id, device_id, request_id, expires_at) VALUES (?, ?, ?, ?)
+      `).run(nodeId, deviceId, requestId, now + preparationLifetimeMs);
+      return { deviceId, requestId };
+    });
+  }
+
+  heartbeat(nodeId: string, reports: DeviceReport[], preparedRequests: DevicePreparation[] = []): DevicePreparation[] {
     const reportedIds = new Set(reports.map(({ id }) => id));
     if (reportedIds.size !== reports.length) throw new StoreConflict('Duplicate device in heartbeat');
 
-    this.transact(() => {
+    return this.transact(() => {
       const now = this.now();
       this.interruptExpiredRuns(now);
       const known = this.db.prepare('SELECT device_id FROM harness_devices WHERE node_id = ?').all(nodeId) as { device_id: string }[];
@@ -335,6 +392,16 @@ export class HarnessStore {
         upsertDevice.run(nodeId, report.id, report.platform, report.connection, report.readiness, JSON.stringify(report), now);
       }
       this.interruptExpiredRuns(now);
+
+      const acknowledge = this.db.prepare(`
+        DELETE FROM harness_device_preparations WHERE node_id = ? AND device_id = ? AND request_id = ?
+      `);
+      for (const { deviceId, requestId } of preparedRequests) acknowledge.run(nodeId, deviceId, requestId);
+
+      return this.db.prepare(`
+        SELECT device_id AS deviceId, request_id AS requestId FROM harness_device_preparations
+        WHERE node_id = ? ORDER BY expires_at, device_id
+      `).all(nodeId).map(({ deviceId, requestId }) => ({ deviceId: deviceId as string, requestId: requestId as string }));
     });
   }
 
@@ -346,11 +413,17 @@ export class HarnessStore {
         SELECT device.*, EXISTS (
           SELECT 1 FROM harness_runs run
           WHERE run.status = 'running' AND run.node_id = device.node_id AND run.assigned_device_id = device.device_id
-        ) OR EXISTS (
+        ) AS running, EXISTS (
           SELECT 1 FROM harness_batches batch
           JOIN harness_pending_batch_entries pending ON pending.batch_id = batch.batch_id
           WHERE batch.device_id = device.device_id AND batch.started_at IS NOT NULL
-        ) AS busy
+        ) AS busy, EXISTS (
+          SELECT 1 FROM harness_device_review_holds review
+          WHERE review.node_id = device.node_id AND review.device_id = device.device_id
+        ) AS review_pending, EXISTS (
+          SELECT 1 FROM harness_device_preparations preparation
+          WHERE preparation.node_id = device.node_id AND preparation.device_id = device.device_id
+        ) AS preparation_pending
         FROM harness_devices device ORDER BY device.node_id, device.device_id
       `).all() as DeviceRow[];
 
@@ -358,6 +431,8 @@ export class HarnessStore {
         const report = JSON.parse(row.report_json) as DeviceReport;
         const connection = row.last_seen_at <= now - this.heartbeatMs ? 'offline' : row.connection;
         const readiness = row.quarantine && row.readiness === 'ready' ? 'unverified' : row.readiness;
+        const busy = row.running || row.busy || row.preparation_pending;
+        const canPrepare = connection === 'connected' && !row.running && !row.review_pending && !row.preparation_pending;
         return {
           ...report,
           connection,
@@ -365,7 +440,10 @@ export class HarnessStore {
           nodeId: row.node_id,
           lastSeenAt: row.last_seen_at,
           quarantined: row.quarantine !== 0,
-          status: connection === 'connected' ? (row.busy ? 'busy' : readiness) : connection,
+          status: connection === 'connected' ? (busy ? 'busy' : readiness) : connection,
+          ...(row.preparation_pending ? { preparationPending: true } : {}),
+          ...(row.review_pending ? { businessReviewPending: true } : {}),
+          ...(canPrepare ? { canPrepare: true } : {}),
         };
       });
     });
@@ -382,6 +460,10 @@ export class HarnessStore {
         WHERE run.status = 'queued' AND device.node_id = ? AND device.last_seen_at > ?
           AND device.connection = 'connected' AND device.readiness = 'ready' AND device.quarantine = 0
           AND (run.requested_device_id IS NULL OR run.requested_device_id = device.device_id)
+          AND NOT EXISTS (
+            SELECT 1 FROM harness_device_preparations preparation
+            WHERE preparation.node_id = device.node_id AND preparation.device_id = device.device_id
+          )
           AND NOT EXISTS (
             SELECT 1 FROM harness_runs active
             WHERE active.status = 'running' AND active.node_id = device.node_id AND active.assigned_device_id = device.device_id
@@ -576,5 +658,15 @@ export class HarnessStore {
       UPDATE harness_devices SET quarantine = 1
       WHERE connection = 'connected' AND last_seen_at <= ? AND quarantine <> 1
     `).run(freshAfter);
+    this.db.prepare(`
+      DELETE FROM harness_device_preparations AS preparation WHERE expires_at <= ? OR NOT EXISTS (
+        SELECT 1 FROM harness_devices device
+        WHERE device.node_id = preparation.node_id AND device.device_id = preparation.device_id
+          AND device.connection = 'connected' AND device.last_seen_at > ?
+      ) OR EXISTS (
+        SELECT 1 FROM harness_device_review_holds review
+        WHERE review.node_id = preparation.node_id AND review.device_id = preparation.device_id
+      )
+    `).run(now, freshAfter);
   }
 }

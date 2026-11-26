@@ -4,11 +4,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import {
   apiPrefix, appIdSchema, assignmentSchema, deviceReportSchema, idSchema, jobEventSchema, jobResultSchema, protocolVersion,
-  type Assignment, type DeviceReport, type JobResult, type Platform,
+  preparationRequestSchema, type Assignment, type DeviceReport, type JobResult, type Platform, type PreparationRequest,
 } from '../shared/protocol.js';
 import { AppiumSession } from './appium.js';
 import { discoverDevices } from './discover.js';
 import { executeJob } from './execute.js';
+import { androidAppInstalled, preparationError, PreparationReceipts } from './preparation.js';
 
 const nodeId = idSchema.parse(process.env.HARNESS_NODE_ID || 'huahuo-mac');
 const token = process.env.HARNESS_RUNNER_TOKEN;
@@ -140,18 +141,24 @@ async function reportProgress() {
 }
 
 const inventory = new Map<string, DeviceReport>();
-const probe = new Map<string, number>();
+const androidTransports = new Map<string, string>();
+const preparationReceipts = new PreparationReceipts(resolve(stateDir, 'device-preparations.json'));
+let requestedPreparations: PreparationRequest[] = [];
+let preparationInProgress: Promise<void> | undefined;
 let active: { deviceId: string; promise: Promise<void> } | undefined;
 let lastHeartbeat = 0;
-const heartbeatResponse = z.object({ acknowledged: z.array(idSchema).default([]) });
+const heartbeatResponse = z.object({ acknowledged: z.array(idSchema).default([]), preparations: z.array(preparationRequestSchema).default([]) });
 async function heartbeat() {
   const devices = [...inventory.values()];
-  const response = heartbeatResponse.parse(await post('heartbeat', { devices, heldRuns: [...reviewHolds.values()] }));
+  const response = heartbeatResponse.parse(await post('heartbeat', {
+    devices, heldRuns: [...reviewHolds.values()], preparedRequests: preparationReceipts.completed(),
+  }));
+  requestedPreparations = response.preparations;
+  preparationReceipts.reconcile(requestedPreparations);
   lastHeartbeat = performance.now();
   for (const [id, runId] of reviewHolds) {
     if (!response.acknowledged.includes(runId)) continue;
     reviewHolds.delete(id);
-    probe.delete(id);
     const device = inventory.get(id);
     if (device) inventory.set(id, { ...device, readiness: 'unverified', detail: undefined });
     saveHolds();
@@ -159,7 +166,8 @@ async function heartbeat() {
 }
 function sessionOptions(platform: Platform, deviceId: string) {
   return {
-    baseUrl, platform, deviceId, appId: approvedApp[platform],
+    baseUrl, platform, deviceId: platform === 'android' ? (androidTransports.get(deviceId) ?? deviceId) : deviceId,
+    appId: approvedApp[platform],
     appActivity: process.env.HARNESS_ANDROID_ACTIVITY,
     wdaConfigFile: process.env.HARNESS_WDA_XCCONFIG,
     wdaBundleId: process.env.HARNESS_WDA_BUNDLE_ID,
@@ -172,20 +180,25 @@ async function refreshDevices() {
   for (const [id, previous] of inventory) {
     if (unavailablePlatforms.includes(previous.platform)) {
       inventory.set(id, { ...previous, readiness: 'blocked', detail: 'Device discovery unavailable' });
-      probe.delete(id);
+      androidTransports.delete(id);
     } else if (!current.has(id)) {
       inventory.delete(id);
-      probe.delete(id);
+      androidTransports.delete(id);
     }
   }
   for (const device of devices) {
-    if (allowDeviceIds.size > 0 && !allowDeviceIds.has(device.id)) continue;
+    const { transportId, ...report } = device;
+    if (allowDeviceIds.size > 0 && !allowDeviceIds.has(device.id) && !(transportId && allowDeviceIds.has(transportId))) continue;
+    if (report.platform === 'android') androidTransports.set(report.id, transportId ?? report.id);
     const previous = inventory.get(device.id);
     const sameConnection = previous?.connection === device.connection && previous.detail !== 'Device discovery unavailable';
+    const failedPreparation = preparationReceipts.outcomes.get(device.id);
     const parsed = deviceReportSchema.safeParse({
-      ...device,
-      readiness: reviewHolds.has(device.id) ? 'blocked' : sameConnection ? previous.readiness : 'unverified',
-      detail: reviewHolds.has(device.id) ? 'Awaiting operator review in Admin' : sameConnection ? previous.detail : undefined,
+      ...report,
+      readiness: reviewHolds.has(device.id) ? 'blocked' : sameConnection ? previous.readiness
+        : failedPreparation?.readiness === 'blocked' ? 'blocked' : 'unverified',
+      detail: reviewHolds.has(device.id) ? 'Awaiting operator review in Admin' : sameConnection ? previous.detail
+        : failedPreparation?.readiness === 'blocked' ? failedPreparation.detail : undefined,
     });
     if (parsed.success) inventory.set(device.id, parsed.data);
   }
@@ -193,29 +206,42 @@ async function refreshDevices() {
     for (const [id, device] of inventory) {
       if (device.readiness === 'ready' && id !== active?.deviceId) {
         inventory.set(id, { ...device, readiness: 'unverified' });
-        probe.delete(id);
       }
     }
   }
   await heartbeat();
 }
 
-async function validateDevice(device: DeviceReport) {
+async function prepareDevice(device: DeviceReport, request: PreparationRequest) {
+  if (!preparationReceipts.begin(request)) return;
+  const options = sessionOptions(device.platform, device.id);
   let session: AppiumSession | undefined;
   let ready = false;
   let detail: string | undefined;
   try {
-    session = await AppiumSession.start({ ...sessionOptions(device.platform, device.id), signal: shutdown.signal, autoLaunch: false });
-    ready = await session.isAppInstalled();
-    if (!ready) detail = 'Approved HuaHuo test app is not installed';
+    inventory.set(device.id, { ...device, readiness: 'unverified', detail: '正在准备设备。' });
+    await heartbeat();
+    if (!requestedPreparations.some(({ requestId }) => requestId === request.requestId)) {
+      throw new Error('准备请求已失效，请确认设备在线后重试。');
+    }
+    if (device.platform === 'android' && !await androidAppInstalled(options.deviceId, options.appId, shutdown.signal)) {
+      detail = `手机尚未安装已配置的花火测试包（${options.appId}）。安装花火后重试准备。`;
+    } else if (device.platform === 'android' && /\s/.test(options.deviceId)) {
+      detail = '当前无线连接名含空格，Appium 无法选中它。请重新连接无线调试后重试。';
+    } else {
+      session = await AppiumSession.start({ ...options, signal: shutdown.signal, autoLaunch: false });
+      ready = await session.isAppInstalled();
+      if (!ready) detail = `手机尚未安装已配置的花火测试包（${options.appId}）。`;
+    }
   } catch (error) {
-    detail = `Appium probe failed: ${error instanceof Error ? error.message : 'unknown error'}`.slice(0, 500);
+    detail = preparationError(error);
   } finally {
     await session?.close().catch(() => { ready = false; detail = 'Appium probe session did not close'; });
   }
-  inventory.set(device.id, { ...device, readiness: ready ? 'ready' : 'blocked', detail });
-  probe.set(device.id, performance.now());
-  await heartbeat();
+  const outcome = { readiness: ready ? 'ready' : 'blocked', detail } as const;
+  const current = inventory.get(device.id);
+  if (current?.connection === 'connected') inventory.set(device.id, { ...current, ...outcome });
+  preparationReceipts.finish(request, outcome);
 }
 
 const leaseTiming = z.object({ leaseExpiresAt: z.number().int(), serverTime: z.number().int() });
@@ -244,12 +270,14 @@ async function runJob(assignment: Assignment, serverTime: number, requestStarted
   }, 250);
 
   let session: AppiumSession | undefined;
+  let startingSession = false;
   let result: JobResult;
   try {
     if (job.appId !== approvedApp[job.platform] || inventory.get(deviceId)?.readiness !== 'ready') {
       throw new Error('The assignment does not match a ready device and the approved HuaHuo app');
     }
     if (performance.now() >= leaseDeadline) throw new Error('The assignment expired before execution');
+    startingSession = true;
     session = await AppiumSession.start({ ...sessionOptions(job.platform, deviceId), signal });
     result = await executeJob(session, job, {
       signal,
@@ -262,6 +290,12 @@ async function runJob(assignment: Assignment, serverTime: number, requestStarted
     result = journal.pendingStep
       ? { verdict: 'needs-review', stepId: journal.pendingStep, message }
       : { verdict: 'blocked', message };
+    const device = inventory.get(deviceId);
+    if (startingSession && !session && !signal.aborted && device) {
+      inventory.set(deviceId, { ...device, readiness: 'blocked', detail: preparationError(error) });
+      // Publish before releasing this run so the batch cannot start another installation.
+      await heartbeat().catch(() => undefined);
+    }
   } finally {
     await session?.close().catch(() => {
       leaseEnd.abort(new Error('Appium session did not close'));
@@ -272,14 +306,12 @@ async function runJob(assignment: Assignment, serverTime: number, requestStarted
   if (leaseEnd.signal.aborted) {
     const device = inventory.get(deviceId);
     if (device) inventory.set(deviceId, { ...device, readiness: 'unverified' });
-    probe.delete(deviceId);
   }
   if (result.verdict === 'needs-review') {
     const device = inventory.get(deviceId);
     if (device) inventory.set(deviceId, { ...device, readiness: 'blocked', detail: 'Awaiting operator review in Admin' });
     reviewHolds.set(deviceId, job.runId);
     saveHolds();
-    probe.set(deviceId, Number.POSITIVE_INFINITY);
   }
   journal.result = jobResultSchema.parse(result);
   save(journal);
@@ -295,25 +327,26 @@ while (!shutdown.signal.aborted) {
       await refreshDevices();
       lastScan = performance.now();
     }
-    if (!active) {
-      const check = [...inventory.values()].find((device) => device.connection === 'connected'
-        && !reviewHolds.has(device.id)
-        && device.readiness !== 'ready' && device.detail !== 'Device discovery unavailable'
-        && performance.now() - (probe.get(device.id) ?? -Infinity) > 15_000);
-      // Publish the transition before proving readiness again, including after a revoked lease.
-      if (check) {
-        inventory.set(check.id, { ...check, readiness: 'unverified' });
-        await heartbeat();
-        await validateDevice(check);
-      }
-      const started = performance.now();
-      const { assignment, serverTime } = claimResponse.parse(await post('claim', {}));
-      if (assignment) {
-        const promise = runJob(assignment, serverTime, started).catch((error) => {
-          console.error('Could not persist execution state', error instanceof Error ? error.message : error);
-          shutdown.abort(new Error('Execution state could not be persisted'));
-        }).finally(() => { active = undefined; });
-        active = { deviceId: assignment.deviceId, promise };
+    if (!active && !preparationInProgress) {
+      const request = requestedPreparations.find(({ deviceId }) => inventory.get(deviceId)?.connection === 'connected'
+        && inventory.get(deviceId)?.detail !== 'Device discovery unavailable' && !reviewHolds.has(deviceId));
+      const device = request && inventory.get(request.deviceId);
+      if (request && device) {
+        preparationInProgress = prepareDevice(device, request).catch((error) => {
+          console.error('Could not persist device preparation', error instanceof Error ? error.message : error);
+          shutdown.abort(new Error('Device preparation could not be persisted'));
+        }).finally(() => { preparationInProgress = undefined; });
+        lastScan = -Infinity;
+      } else {
+        const started = performance.now();
+        const { assignment, serverTime } = claimResponse.parse(await post('claim', {}));
+        if (assignment) {
+          const promise = runJob(assignment, serverTime, started).catch((error) => {
+            console.error('Could not persist execution state', error instanceof Error ? error.message : error);
+            shutdown.abort(new Error('Execution state could not be persisted'));
+          }).finally(() => { active = undefined; });
+          active = { deviceId: assignment.deviceId, promise };
+        }
       }
     }
   } catch (error) {
@@ -322,4 +355,5 @@ while (!shutdown.signal.aborted) {
   await delay(1_500, undefined, { signal: shutdown.signal }).catch(() => undefined);
 }
 await active?.promise;
+await preparationInProgress;
 await reportProgress().catch(() => undefined);

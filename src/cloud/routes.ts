@@ -151,6 +151,11 @@ export const harnessRoutes = [
     } }),
   }),
   get('/devices', () => json({ devices: getStore().listDevices() })),
+  post('/devices/:id/prepare', 'operator', z.strictObject({}), (_, deviceId) => {
+    if (!idSchema.safeParse(deviceId).success) return json({ error: 'Invalid device ID' }, 400);
+    const preparation = getStore().requestDevicePreparation(process.env.HARNESS_NODE_ID || 'huahuo-mac', deviceId);
+    return preparation ? json({ preparation }, 202) : json({ error: 'Device not found' }, 404);
+  }, 1_024),
   get('/runs', () => json({ runs: getStore().listRuns() })),
   get('/runs/:id', (runId) => {
     if (!idSchema.safeParse(runId).success) return json({ error: 'Invalid run ID' }, 400);
@@ -189,9 +194,9 @@ export const harnessRoutes = [
     if (!getStore().resolveBatch(batchId)) return json({ error: 'Batch is not waiting for review' }, 409);
     return json({ batch: refreshBatchReport(batchId) });
   }),
-  post('/runner/heartbeat', 'runner', heartbeatSchema, ({ nodeId, devices, heldRuns }) => {
-    getStore().heartbeat(nodeId, devices);
-    return json({ ok: true, acknowledged: getStore().acknowledgedReviews(nodeId, heldRuns) });
+  post('/runner/heartbeat', 'runner', heartbeatSchema, ({ nodeId, devices, heldRuns, preparedRequests }) => {
+    const preparations = getStore().heartbeat(nodeId, devices, preparedRequests);
+    return json({ ok: true, acknowledged: getStore().acknowledgedReviews(nodeId, heldRuns), preparations });
   }),
   post('/runner/claim', 'runner', claimRequestSchema, ({ nodeId }) =>
     json({ assignment: getStore().claim(nodeId), serverTime: Date.now() })),

@@ -9,9 +9,11 @@
 1. 进入项目目录，执行 `npm ci` 安装锁定依赖，执行 `npm run setup` 生成私有的 `.env`。
 2. 用 `npm run appium:setup` 检查平台驱动。Android 打开 USB 调试并允许这台 Mac。iPhone 在 Xcode 配对、信任并开启开发者模式，按团队现有签名配置 WebDriverAgent。两端都预装花火测试包。
 3. 启动 `npm run local`。打开 `http://127.0.0.1:4111/admin`，以 `.env` 里的 `HARNESS_OPERATOR_TOKEN` 登录。
-4. 设备从「待验证」进入「可用」后，选定一台真机，粘贴原始清单或用例 JSON，检查整理结果，再提交批次。
+4. 在设备列表点击「准备设备」。首次准备安卓设备时，Appium 可能需要安装辅助 APK。允许手机上的安装提示并等设备进入「可用」，再选定真机、粘贴清单并提交批次。
 
 `.env` 可用 `HARNESS_DEVICE_IDS` 限定允许执行的测试机。Android 模拟器需要显式设置 `HARNESS_ANDROID_EMULATOR_ID` 为目标 ADB 序列号。Appium 固定监听 `127.0.0.1`。iOS 可用 `HARNESS_WDA_XCCONFIG` 和 `HARNESS_WDA_BUNDLE_ID` 指向已有的签名配置。
+
+后台扫描只读取设备清单。准备 Android 前会先核对测试包是否已安装。准备失败后保留原因，等在 Admin 点「重试准备」再试一次。
 
 ## 用例和报告
 

@@ -8,6 +8,7 @@ export type Platform = 'android' | 'ios';
 
 export interface DeviceRecord {
   id: string;
+  transportId?: string;
   platform: Platform;
   model: string;
   osVersion?: string;
@@ -31,33 +32,53 @@ function androidConnection(state: string): DeviceRecord['connection'] {
   return 'offline';
 }
 
-async function discoverAndroid(): Promise<DeviceRecord[]> {
-  const optedInEmulator = process.env.HARNESS_ANDROID_EMULATOR_ID;
-  if (optedInEmulator && !/^emulator-\d+$/.test(optedInEmulator)) {
+const connectionPriority = { connected: 2, unauthorized: 1, offline: 0 };
+
+export function parseAdbDevices(listing: string, emulatorId?: string): DeviceRecord[] {
+  if (emulatorId && !/^emulator-\d+$/.test(emulatorId)) {
     throw new Error('HARNESS_ANDROID_EMULATOR_ID must be an exact emulator serial');
   }
-  const listing = await run('adb', ['devices', '-l']);
   const [heading, ...lines] = listing.trim().split(/\r?\n/);
   if (heading !== 'List of devices attached') throw new Error('Unexpected ADB device list');
 
-  const devices: DeviceRecord[] = [];
+  const devices = new Map<string, DeviceRecord>();
   for (const line of lines) {
-    const [id, state, ...properties] = line.trim().split(/\s+/);
-    if (!id || !state || (/^emulator-\d+$/.test(id) && id !== optedInEmulator)) continue;
-    const modelTag = properties.find((property) => property.startsWith('model:'));
-    devices.push({
+    // An ADB TLS mDNS collision can add a literal ` (2)` to the service name.
+    const parsed = /^(adb-\S+(?: \(\d+\))?\._adb-tls-connect\._tcp\.?|\S+)\s+(\S+)(?:\s+(.*))?$/.exec(line.trim());
+    if (!parsed) continue;
+    const [, serial, state, details] = parsed;
+    const id = serial.replace(/^(adb-\S+) \(\d+\)(\._adb-tls-connect\._tcp\.?)$/, '$1$2');
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(id)) continue;
+    if (/^emulator-\d+$/.test(id) && id !== emulatorId) continue;
+    const modelTag = details?.split(/\s+/).find((property) => property.startsWith('model:'));
+    const device: DeviceRecord = {
       id,
       platform: 'android',
       model: modelTag?.slice('model:'.length).replaceAll('_', ' ') || 'Unknown Android device',
       connection: androidConnection(state),
-    });
+      ...(serial === id ? {} : { transportId: serial }),
+    };
+    const previous = devices.get(id);
+    const priority = connectionPriority[device.connection];
+    const previousSerial = previous?.transportId ?? id;
+    if (!previous || priority > connectionPriority[previous.connection] || (
+      priority === connectionPriority[previous.connection]
+      && (serial === id || (previousSerial !== id && serial < previousSerial))
+    )) {
+      devices.set(id, device);
+    }
   }
+  return [...devices.values()];
+}
 
+async function discoverAndroid(): Promise<DeviceRecord[]> {
+  const listing = await run('adb', ['devices', '-l']);
+  const devices = parseAdbDevices(listing, process.env.HARNESS_ANDROID_EMULATOR_ID);
   return Promise.all(devices.map(async (device) => {
     if (device.connection !== 'connected') return device;
     try {
       const osVersion = (await run('adb', [
-        '-s', device.id, 'shell', 'getprop', 'ro.build.version.release',
+        '-s', device.transportId ?? device.id, 'shell', 'getprop', 'ro.build.version.release',
       ])).trim();
       return osVersion ? { ...device, osVersion } : device;
     } catch {

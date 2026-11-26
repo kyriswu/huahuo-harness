@@ -114,8 +114,10 @@ export const jobResultSchema = z.strictObject({
 const runner = { nodeId: idSchema, protocolVersion: z.literal(protocolVersion) };
 const lease = { ...runner, runId: idSchema, leaseToken: z.uuid() };
 export const claimRequestSchema = z.strictObject(runner);
+export const preparationRequestSchema = z.strictObject({ deviceId: idSchema, requestId: z.uuid() });
 export const heartbeatSchema = z.strictObject({ ...runner, devices: z.array(deviceReportSchema).max(32),
   heldRuns: z.array(idSchema).max(32).default([]),
+  preparedRequests: z.array(preparationRequestSchema).max(32).default([]),
 });
 export const leaseSchema = z.strictObject(lease);
 export const eventRequestSchema = z.strictObject({ ...lease, event: jobEventSchema });
@@ -136,5 +138,6 @@ export type DeviceReport = z.infer<typeof deviceReportSchema>;
 export type JobEvent = z.infer<typeof jobEventSchema>;
 export type JobResult = z.infer<typeof jobResultSchema>;
 export type Assignment = z.infer<typeof assignmentSchema>;
+export type PreparationRequest = z.infer<typeof preparationRequestSchema>;
 export type Batch = z.infer<typeof batchSchema>;
 export type BatchCase = z.infer<typeof batchCaseSchema>;
