@@ -14,20 +14,62 @@ docker compose up --build -d
 
 Compose 使用命名卷保存 `/data/cloud.sqlite`、`/data/chat.sqlite` 和 `/data/reports`。重建容器会继续使用同一个卷。应用进程以 UID 1000 运行，`/healthz` 验证凭证配置、SQLite 初始化和报告目录写权限。
 
-连接真机时，在 Mac 上按下节准备依赖和 Appium，分别启动 `npm run appium` 和 `npm run runner`。执行器主动连接容器的 HTTP 端口。
+连接安卓真机时，按下节准备 Mac 并将执行器指向容器端口。
+
+## 新 Mac 接入安卓真机
+
+这条路径适用于 Android 11 或更新版本的无线调试。先把 Mac 和手机连到同一个可互通的 Wi-Fi，并在手机上安装本轮要测的花火 APK。
+
+### 1. 准备 Mac
+
+在 Harness 仓库根目录执行下面两行，也可以让有本机终端权限的 AI 执行。脚本复用合适的 Node.js、JDK 和 Android SDK，自动补齐缺少的工具和项目锁定的 Appium 依赖。系统权限或 Android SDK 许可出现时，在本机确认。
+
+```sh
+bash scripts/setup-mac-android.sh
+source .harness/mac-android.env
+```
+
+如果 macOS 提示要访问局域网，在「系统设置 → 隐私与安全性 → 本地网络」允许实际运行 ADB 的终端或 AI 应用。 [Apple 本地网络权限](https://support.apple.com/zh-cn/guide/mac-help/mchla4f49138/mac)
+
+### 2. 打开手机无线调试并配对
+
+在「关于手机」里通常可连续点击「版本号」七次开启开发者选项。进「开发者选项」开启「无线调试」，选择「使用配对码配对设备」。不同品牌菜单名称会有差异，可以把品牌、型号和 Android 版本发给 AI 查。
+
+- 用配对弹窗里的 IP 与端口执行 `adb pair IP:配对端口`，在终端提示处输入手机显示的六位码。
+- 配对后运行 `adb devices -l`。如果设备没有自动出现，用「无线调试」主页面显示的 IP 与端口执行 `adb connect IP:连接端口`，再查一次。配对端口和连接端口通常不同，设备状态应显示 `device`。
+- 切换 Wi-Fi 或重新打开无线调试后，先看手机上的新地址。连接超时时，检查两台设备的网络是否互通以及 Mac 的局域网权限。 [Android 无线调试](https://developer.android.com/tools/adb#wireless-android11-command-line) · [开发者选项](https://developer.android.com/studio/debug/dev-options)
+
+### 3. 启动执行器并跑一条用例
+
+连接团队 Admin 时，在 Mac 私有的 `.env` 配置团队提供的 `HARNESS_CLOUD_URL`、`HARNESS_NODE_ID` 和 `HARNESS_RUNNER_TOKEN`。节点 ID 和令牌须与云端配置匹配。换机时，先停止旧 Mac 上使用同一节点 ID 的执行器。测试包的包名或启动 Activity 变化时，通过实机安装包核对 `HARNESS_ANDROID_APP_ID` 和 `HARNESS_ANDROID_ACTIVITY`。
+
+分别开启两个终端，在 Harness 仓库根目录执行。每个新终端先加载工具路径。
+
+```sh
+source .harness/mac-android.env
+npm run appium
+```
+
+```sh
+source .harness/mac-android.env
+npm run runner
+```
+
+在 Admin 的「设备」页找到这台真机，点「准备设备」。首次准备可能安装 Appium 辅助 APK，如手机弹出安装提示，请确认。显示「可用」后，让手机停在花火的验证码登录页。在「测试对话」选中该设备，发送下面的只读检查，并在对话或批次报告里看实际结果。
+
+> 断言可见 accessibility id=验证码登录
+
+### 可以直接问 AI
+
+> 请帮我在这台 Mac 上接入花火 Harness 安卓真机。Mac 的芯片和 macOS 版本是【填写】，手机品牌、型号和 Android 版本是【填写】。请在当前 Harness 仓库先运行 `bash scripts/setup-mac-android.sh`，补齐缺少的基础工具。按我的手机型号告诉我怎么开开发者选项和无线调试，区分配对端口和连接端口。需要管理员权限、SDK 许可或手机确认时告诉我。连上后启动 Appium 和执行器，确认 Admin 里设备可用，跑一条只读登录页检查并看报告。
 
 ## 在 Mac 上直接运行
 
-使用 Node.js 24.15 或 26 及以上和 npm 10 及以上。依赖锁定在 `package-lock.json`。
+使用 Node.js 24.15 或更新版本，以及 npm 10 或更新版本。开发时可以用 `npm run setup` 创建本机 `.env`，再加载 `source .harness/mac-android.env` 并运行 `npm run local` 一次启动 Admin、Appium 和执行器。生产或团队 Admin 使用上节分开启动的方式。
 
-1. 进入项目目录，执行 `npm ci` 安装锁定依赖，执行 `npm run setup` 生成私有的 `.env`。
-2. 用 `npm run appium:setup` 检查平台驱动。Android 打开 USB 调试并允许这台 Mac。iPhone 在 Xcode 配对、信任并开启开发者模式，按团队现有签名配置 WebDriverAgent。两端都预装花火测试包。
-3. 启动 `npm run local`。打开 `http://127.0.0.1:4111/admin`，以 `.env` 里的 `HARNESS_OPERATOR_TOKEN` 登录。
-4. 在设备列表点击「准备设备」。首次准备安卓设备时，Appium 可能需要安装辅助 APK。允许手机上的安装提示并等设备进入「可用」，再用「测试对话」发送文字或附件。
+`.env` 可用 `HARNESS_DEVICE_IDS` 限定允许执行的测试机。Android 模拟器须指定 `HARNESS_ANDROID_EMULATOR_ID`。Appium 固定监听 `127.0.0.1`。测试 iPhone 时，在 Xcode 中配对、信任设备并开启开发者模式，按团队现有签名配置 WebDriverAgent；可用 `HARNESS_WDA_XCCONFIG` 和 `HARNESS_WDA_BUNDLE_ID` 指定配置。
 
-`.env` 可用 `HARNESS_DEVICE_IDS` 限定允许执行的测试机。Android 模拟器需要显式设置 `HARNESS_ANDROID_EMULATOR_ID` 为目标 ADB 序列号。Appium 固定监听 `127.0.0.1`。iOS 可用 `HARNESS_WDA_XCCONFIG` 和 `HARNESS_WDA_BUNDLE_ID` 指向已有的签名配置。
-
-后台扫描只读取设备清单。准备 Android 前会先核对测试包是否已安装。准备失败后保留原因，等在 Admin 点「重试准备」再试一次。
+后台扫描只读取设备清单。准备 Android 前会核对花火测试包是否已安装。准备失败后会保留原因，可以在 Admin 点「重试准备」。
 
 ## 用例和报告
 
