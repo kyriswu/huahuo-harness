@@ -14,7 +14,18 @@ docker compose up --build -d
 
 Compose 使用命名卷保存 `/data/cloud.sqlite`、`/data/chat.sqlite` 和 `/data/reports`。重建容器会继续使用同一个卷。应用进程以 UID 1000 运行，`/healthz` 验证凭证配置、SQLite 初始化和报告目录写权限。
 
-连接安卓真机时，按下节准备 Mac 并将执行器指向容器端口。
+连接真机时，按设备平台准备 Mac 并将执行器指向容器端口。
+
+## 云端和 Mac 各准备什么
+
+用例、调度、模型和报告都在云端。只在 Admin 下发任务的同事用浏览器即可。连接真机的 Mac 跑 Node.js、Appium 和 Runner，在私有 `.env` 中填入云端地址 `HARNESS_CLOUD_URL`、执行器令牌 `HARNESS_RUNNER_TOKEN` 和节点 ID `HARNESS_NODE_ID`。
+
+| 要测试的设备 | Mac 上安装的设备工具 | 手机或签名准备 |
+| --- | --- | --- |
+| Android | JDK、Android Platform-Tools（ADB）、Android Build Tools | 开发者选项与无线调试，或 USB 调试 |
+| iPhone | 与目标 iOS 兼容的完整 Xcode，项目锁定的 XCUITest 驱动 | 配对并信任 Mac、开发者模式、团队 WebDriverAgent 签名 |
+
+只选择当前要测的平台。iPhone 流程不依赖 JDK、ADB 或 Android SDK。项目锁定的 Appium npm 依赖可由两个准备脚本复用。
 
 ## 新 Mac 接入安卓真机
 
@@ -63,11 +74,39 @@ npm run runner
 
 > 请帮我在这台 Mac 上接入花火 Harness 安卓真机。Mac 的芯片和 macOS 版本是【填写】，手机品牌、型号和 Android 版本是【填写】。请在当前 Harness 仓库先运行 `bash scripts/setup-mac-android.sh`，补齐缺少的基础工具。按我的手机型号告诉我怎么开开发者选项和无线调试，区分配对端口和连接端口。需要管理员权限、SDK 许可或手机确认时告诉我。连上后启动 Appium 和执行器，确认 Admin 里设备可用，跑一条只读登录页检查并看报告。
 
+## 新 Mac 接入 iPhone
+
+### 1. 准备 Xcode 和执行器
+
+使用支持目标 iOS 版本的完整 Xcode。首次打开时按 Xcode 提示完成初始化。在 Harness 仓库根目录运行下面的命令，也可以让有本机终端权限的 AI 运行。准备脚本检查 Xcode 和 `devicectl`，补齐缺少的 Node.js、npm 和项目 Appium 依赖。版本兼容性以目标设备能在 Xcode 中使用为准。
+
+```sh
+bash scripts/setup-mac-ios.sh
+source .harness/mac-ios.env
+xcrun devicectl list devices
+```
+
+### 2. 配对并打开开发者模式
+
+首次可以用 USB 线连接 iPhone，在手机上解锁并确认「信任此电脑」。打开 Xcode 的设备管理页面确认配对。支持无线首次配对的 Xcode 与 iOS 组合也可从 Device Hub 的「配对附近设备」按提示操作。配对后使用无线时，让两台设备在同一可互通的 Wi-Fi，并确认拔线后 `xcrun devicectl list devices` 仍可看到手机。无线不可用时可继续用 USB。 [Apple 设备配对说明](https://developer.apple.com/documentation/xcode/managing-your-simulated-and-physical-devices-in-device-hub)
+
+在 iPhone 的「设置 → 隐私与安全性 → 开发者模式」开启并按提示重启、确认。如果找不到该选项，先启动 Xcode 配对。若设备显示「开发者 → 启用 UI 自动化」，按测试需要开启。Mac 提示局域网访问时，允许实际使用的终端、Xcode 或 AI 应用。 [Apple 开发者模式](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) · [XCUITest 真机准备](https://appium.github.io/appium-xcuitest-driver/latest/getting-started/device-setup/#real-devices)
+
+### 3. 准备签名并试跑
+
+在 iPhone 上安装本轮测试的花火构建。Mac 使用团队已有的 WebDriverAgent 签名。在私有 `.env` 配置云端地址、节点 ID 和执行器令牌。设置 `HARNESS_IOS_APP_ID` 为实际测试包的 Bundle ID，并与云端一致。团队提供单独的 WDA 签名配置时，`HARNESS_WDA_XCCONFIG` 指向本机签名文件，`HARNESS_WDA_BUNDLE_ID` 填团队指定的 WDA 标识。证书与密钥由团队在 Mac 上按既有流程准备。 [XCUITest 签名配置](https://appium.github.io/appium-xcuitest-driver/latest/reference/capabilities/#webdriveragent)
+
+在两个终端分别加载 `source .harness/mac-ios.env`，然后各自运行 `npm run appium` 和 `npm run runner`。在 Admin 选中 iPhone 并点「准备设备」。首次准备可能构建并安装 WDA。设备可用后，选中该 iPhone，用实际登录页的可见标题跑一条只读检查，例如 `检查「验证码登录」可见`，再查看批次报告。
+
+### 可以直接问 AI
+
+> 请帮我在这台 Mac 上接入花火 Harness 的 iPhone 真机。Mac 芯片和 macOS 是【填写】，Xcode 版本是【填写】，iPhone 型号和 iOS 版本是【填写】。请在当前 Harness 仓库运行 `bash scripts/setup-mac-ios.sh` 补齐共用工具。按我的版本告诉我如何用 Xcode 配对、开启开发者模式和确认无线可用。复用团队已有的签名配置，需要我在 Mac 或手机确认时告诉我。启动 Appium 和执行器后，帮我在 Admin 准备设备，跑一条只读登录页检查并看报告。
+
 ## 在 Mac 上直接运行
 
-使用 Node.js 24.15 或更新版本，以及 npm 10 或更新版本。开发时可以用 `npm run setup` 创建本机 `.env`，再加载 `source .harness/mac-android.env` 并运行 `npm run local` 一次启动 Admin、Appium 和执行器。生产或团队 Admin 使用上节分开启动的方式。
+使用 Node.js 24.15 或更新版本，以及 npm 10 或更新版本。开发时可以用 `npm run setup` 创建本机 `.env`，再加载所选平台生成的环境文件并运行 `npm run local` 一次启动 Admin、Appium 和执行器。生产或团队 Admin 使用上节分开启动的方式。
 
-`.env` 可用 `HARNESS_DEVICE_IDS` 限定允许执行的测试机。Android 模拟器须指定 `HARNESS_ANDROID_EMULATOR_ID`。Appium 固定监听 `127.0.0.1`。测试 iPhone 时，在 Xcode 中配对、信任设备并开启开发者模式，按团队现有签名配置 WebDriverAgent；可用 `HARNESS_WDA_XCCONFIG` 和 `HARNESS_WDA_BUNDLE_ID` 指定配置。
+`.env` 可用 `HARNESS_DEVICE_IDS` 限定允许执行的测试机。Android 模拟器须指定 `HARNESS_ANDROID_EMULATOR_ID`。Appium 固定监听 `127.0.0.1`。测试 iPhone 的配对和签名流程见上一节。
 
 后台扫描只读取设备清单。准备 Android 前会核对花火测试包是否已安装。准备失败后会保留原因，可以在 Admin 点「重试准备」。
 

@@ -1,4 +1,4 @@
-import { androidOnboardingHtml, androidOnboardingStyles } from './android-onboarding.js';
+import { deviceOnboardingHtml, deviceOnboardingStyles } from './device-onboarding.js';
 
 export const adminHtml = String.raw`<!doctype html>
 <html lang="zh-CN">
@@ -7,7 +7,7 @@ export const adminHtml = String.raw`<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>花火 Harness · 测试控制台</title>
   <style>
-${androidOnboardingStyles}
+${deviceOnboardingStyles}
     :root {
       color-scheme: light;
       --bg: #f4f7f6;
@@ -248,7 +248,7 @@ ${androidOnboardingStyles}
             </table>
           </div>
           <p id="device-empty" class="empty">连接后查看执行器上报的设备。</p>
-${androidOnboardingHtml}
+${deviceOnboardingHtml}
           <p id="device-note" class="notice device-message" role="status" hidden></p>
         </section>
         <section class="panel" id="runs" aria-labelledby="runs-title">
