@@ -1,0 +1,25 @@
+services:
+  cloud:
+    image: ${HARNESS_IMAGE:-huahuo-harness-cloud:local}
+    build:
+      context: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${HARNESS_HOST_PORT:-4111}:4111"
+    environment:
+      HARNESS_OPERATOR_TOKEN: ${HARNESS_OPERATOR_TOKEN:?Set HARNESS_OPERATOR_TOKEN}
+      HARNESS_RUNNER_TOKEN: ${HARNESS_RUNNER_TOKEN:?Set HARNESS_RUNNER_TOKEN}
+      HARNESS_NODE_ID: ${HARNESS_NODE_ID:-huahuo-mac}
+      HARNESS_ANDROID_APP_ID: ${HARNESS_ANDROID_APP_ID:-com.hangzhouchuda.huahuoai}
+      HARNESS_IOS_APP_ID: ${HARNESS_IOS_APP_ID:-com.hangzhouchuda.huahuoai}
+      HARNESS_ALLOW_SCREENSHOTS: ${HARNESS_ALLOW_SCREENSHOTS:-0}
+      HARNESS_PLANNER_MODEL: ${HARNESS_PLANNER_MODEL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      HARNESS_VISION_MODEL: ${HARNESS_VISION_MODEL:-}
+      HARNESS_VISION_RECOVERY: ${HARNESS_VISION_RECOVERY:-0}
+    volumes:
+      - harness-data:/data
+
+volumes:
+  harness-data:

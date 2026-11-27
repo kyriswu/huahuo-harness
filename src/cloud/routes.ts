@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { accessSync, constants, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { registerApiRoute, type ApiRoute } from '@mastra/core/server';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
@@ -153,6 +153,25 @@ function refreshBatchReport(batchId: string) {
 }
 
 export const harnessRoutes = [
+  registerApiRoute('/healthz', {
+    method: 'GET', requiresAuth: false,
+    handler() {
+      const { HARNESS_OPERATOR_TOKEN: operator, HARNESS_RUNNER_TOKEN: runner } = process.env;
+      if (!operator || operator.length < 32 || !runner || runner.length < 32 || operator === runner) {
+        return json({ status: 'unavailable' }, 503);
+      }
+      try {
+        getChat();
+        const reportDir = statePath(process.env.HARNESS_REPORT_DIR, '.harness/reports');
+        mkdirSync(reportDir, { recursive: true, mode: 0o700 });
+        accessSync(reportDir, constants.W_OK);
+        return json({ status: 'ok' });
+      } catch (error) {
+        console.error('Harness storage unavailable', error instanceof Error ? error.name : typeof error);
+        return json({ status: 'unavailable' }, 503);
+      }
+    },
+  }),
   registerApiRoute('/admin', {
     method: 'GET', requiresAuth: false,
     handler: () => new Response(adminHtml, { headers: {

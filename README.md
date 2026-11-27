@@ -2,7 +2,21 @@
 
 独立 Admin 管理设备、用例批次和报告。专用 Mac 用 Appium 操作测试机，领取的步骤和恢复规则都有版本。一个批次绑定一台设备，按清单顺序执行。每个用例有结果后，更新同一份 Markdown。
 
-## 本机运行
+## 用 Docker 开发
+
+首次运行时执行 `npm run setup` 生成本机私有的 `.env`，然后启动云端服务。
+
+```sh
+docker compose up --build -d
+```
+
+打开 `http://127.0.0.1:4111/admin`，使用 `.env` 里的操作端令牌登录。如果本机端口已占用，可用 `HARNESS_HOST_PORT=4112 docker compose up --build -d`，并把 Mac 执行器的 `HARNESS_CLOUD_URL` 指向新端口。
+
+Compose 使用命名卷保存 `/data/cloud.sqlite`、`/data/chat.sqlite` 和 `/data/reports`。重建容器会继续使用同一个卷。应用进程以 UID 1000 运行，`/healthz` 验证凭证配置、SQLite 初始化和报告目录写权限。
+
+连接真机时，在 Mac 上按下节准备依赖和 Appium，分别启动 `npm run appium` 和 `npm run runner`。执行器主动连接容器的 HTTP 端口。
+
+## 在 Mac 上直接运行
 
 使用 Node.js 24.15 或 26 及以上和 npm 10 及以上。依赖锁定在 `package-lock.json`。
 
@@ -27,13 +41,22 @@ Admin 支持 Markdown 标题、编号列表、普通段落和结构化 JSON。�
 
 常规失败会写进报告后继续跑下一条。已配置的权限弹窗按当前用例选择指定按钮。通知遮挡会在有限等待后重新定位，切出花火则尝试拉回前台并检查页面。操作结果不明时批次暂停，核对业务状态后在 Admin 点「确认恢复」。它从下一条继续，保留本条的待核对结果。
 
-报告可在 Admin 打开或下载。运行中和完成后的 Markdown 文件使用同一个路径 `.harness/reports/<batchId>.md`。SQLite 里的运行记录和报告可分别保存。截图上传默认关闭，需要时在云端和执行器分别设置 `HARNESS_ALLOW_SCREENSHOTS=1`。
+报告可在 Admin 打开或下载。同一批次始终写入同一份 Markdown。直接在 Mac 上运行时默认写入 `.harness/reports/<batchId>.md`，容器内写入 `/data/reports/<batchId>.md`。SQLite 里的运行记录和报告可分别保存。截图上传默认关闭，需要时在云端和执行器分别设置 `HARNESS_ALLOW_SCREENSHOTS=1`。
 
-## 云端与 Mac 分开部署
+## 发布到 Kubernetes
 
-云端项目执行 `npm ci`、`npm run build`、`npm start`，通过现有 HTTPS 反向代理暴露 `/admin` 和 `/api/harness/v1/`。用独立强随机值配置操作端和执行端凭证，设置持久卷上的 `HARNESS_DB_PATH`、`HARNESS_CHAT_DB_PATH` 和 `HARNESS_REPORT_DIR`，保持 Mastra 监听受保护的地址。Mastra 构建和任务队列都可以自托管。
+使用仓库根目录的 `Dockerfile` 构建和发布镜像，镜像架构应包含集群节点的平台。把 [Kubernetes 清单](deploy/kubernetes/harness.yaml) 的 `image` 改为已发布的版本或摘要。清单启动一个 Pod，使用集群默认的 StorageClass 申请 1 GiB 持久卷，并提供 ClusterIP 服务。
 
-专用 Mac 保留 Appium 和执行器。`HARNESS_CLOUD_URL` 指向管理员后台的 HTTPS 地址，`HARNESS_RUNNER_TOKEN` 与云端执行端凭证一致。分别运行 `npm run appium` 和 `npm run runner`。这两条进程可由现有的 Mac 进程管理工具常驻。云端日常发布用例、选择器和恢复规则，Mac 按需维护驱动和签名。
+单 Pod 独占 SQLite 数据目录，发布时采用 `Recreate`。选择支持文件锁的块存储类，存储驱动应支持 `fsGroup: 1000`。备份时将 SQLite 数据和报告目录一起纳入现有的持久卷备份流程。
+
+把 `HARNESS_NAMESPACE` 设置为目标命名空间，并在该命名空间提供名为 `huahuo-harness-env` 的 Secret，包含两个独立的 32 字符以上凭证 `HARNESS_OPERATOR_TOKEN` 和 `HARNESS_RUNNER_TOKEN`。可按需配置 `HARNESS_NODE_ID`、测试 App ID 以及现有的 OpenAI 模型变量。
+
+```sh
+kubectl -n "$HARNESS_NAMESPACE" apply -f deploy/kubernetes/harness.yaml
+kubectl -n "$HARNESS_NAMESPACE" rollout status deployment/huahuo-harness
+```
+
+给 Mac 执行器配置集群现有的 HTTPS 入口，转发 `/admin` 和 `/api/harness/v1/` 到服务端口 4111，并允许至少 12 MiB 的 HTTP 请求体以支持附件上传。Mac 的 `HARNESS_CLOUD_URL` 指向入口地址，`HARNESS_RUNNER_TOKEN` 和节点 ID 与云端配置一致。Mac 上分别启动 Appium 和执行器，手机连到 Mac。
 
 ## 验证
 
