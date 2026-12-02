@@ -47,6 +47,16 @@ test('the fleet exposes scoped evidence and acknowledges only the review shown',
   }
   const overview = await (await call('/devices')).text();
   assert.ok(!overview.includes(result.screenshot));
+  const { run: flow } = await (await call('/runs/:id', { query: '?view=flow' })).json();
+  assert.equal(flow.result.screenshot, undefined);
+  assert.equal(flow.result.screenshotScope, 'viewport');
+  assert.equal(flow.events[0].stepId, 'open');
+  assert.deepEqual(flow.handoffs, []);
+  assert.equal(flow.reviewPending, true);
+  assert.equal(flow.observations, undefined);
+  assert.equal(flow.timing, undefined);
+  assert.equal((await (await call('/runs/:id')).json()).run.result.screenshot, result.screenshot);
+  assert.equal((await call('/runs/:id', { query: '?view=flow', authorized: false })).status, 401);
   const review = JSON.parse(overview).devices[0].pendingReview;
   const { updatedAt } = review;
   assert.deepEqual(review, {runId: id, batchId: 'inline', caseTitle: '隐私政策打开与返回', stepId: 'open', stepLabel: '点按「隐私政策」',

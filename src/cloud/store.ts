@@ -2135,8 +2135,9 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     });
   }
 
-  runHandoffs(runId: string): HandoffState[] {
-    return (this.db.prepare('SELECT * FROM harness_handoffs WHERE run_id=? ORDER BY rowid').all(runId) as HandoffRow[]).map(readHandoff);
+  runHandoffs(runId: string, { operatorView = false } = {}): HandoffState[] {
+    const rows = this.db.prepare('SELECT * FROM harness_handoffs WHERE run_id=? ORDER BY rowid').all(runId) as HandoffRow[];
+    return operatorView ? rows.map(row => this.operatorHandoff(row)) : rows.map(readHandoff);
   }
 
   private readObservationContext(requestId: string): FieldContext | null {
@@ -2666,10 +2667,11 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     return rows.reverse().map(row => JSON.parse(row.event_json) as JobEvent);
   }
 
-  getRun(runId: string): RunRecord | null {
+  getRun(runId: string, { includeScreenshot = true } = {}): RunRecord | null {
     return this.transact(() => {
       this.expireWork(this.now());
-      const row = this.runRow(runId);
+      const row = includeScreenshot ? this.runRow(runId) :
+        this.db.prepare(`SELECT ${summaryRunColumns} FROM harness_runs run WHERE run.run_id=?`).get(runId) as SummaryRunRow | undefined;
       if (!row) return null;
 
       const events = this.db.prepare('SELECT event_json FROM harness_events WHERE run_id = ? ORDER BY sequence')

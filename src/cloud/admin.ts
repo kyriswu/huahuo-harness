@@ -1,3 +1,6 @@
+import { locatorDisplayText } from './chat-case-document.js';
+import { flowDialogHtml, flowScript, flowStyles } from './run-flow-view.js';
+import { flowSteps } from './run-flow-model.js';
 import { maxChatCaseDocumentChars } from './chat-case-document.js';
 import { deviceOnboardingHtml, deviceOnboardingStyles, firstSetupHtml } from './device-onboarding.js';
 import { diagnosticSignals, diagnosticStages } from './diagnostic-labels.js';
@@ -62,6 +65,7 @@ export const adminHtml = String.raw`<!doctype html>
   <link rel="icon" type="image/png" href="${brandLogo}">
   <style>
 ${deviceOnboardingStyles}
+${flowStyles}
     :root {
       color-scheme: light;
       --canvas: #f6f5f2;
@@ -830,6 +834,7 @@ ${buildVersionFields('batch')}
       </form>
     </dialog>
   </main>
+  ${flowDialogHtml}
   <dialog id="run-dialog" aria-labelledby="run-dialog-title">
     <div class="dialog-heading">
       <div><h2 id="run-dialog-title">任务详情</h2><p id="run-dialog-id" class="subline identifier"></p></div>
@@ -1439,6 +1444,9 @@ ${buildVersionFields('batch')}
           row.append(line);
         }
         task.append(element('span', caption.join(' · '), 'work-caption'));
+        const flowRunId = review?.runId || device.runId;
+        if (batch && (!review || review.batchId === batch.batchId)) task.append(actionButton('执行流程图', '查看 ' + device.name + ' 当前任务的执行流程图', () => openFleetBatchFlow(batch, flowRunId)));
+        else if (flowRunId) task.append(actionButton('执行流程图', '查看 ' + device.name + ' 当前任务的执行流程图', () => openFlow(flowRunId, null, review?.caseTitle || device.caseId)));
       } else if (device.status !== 'offline') task.append(tag(device.status));
       if (review) next.append(renderPendingReview(device));
       if (device.status === 'offline' || device.status === 'unauthorized') {
@@ -3199,6 +3207,7 @@ ${buildVersionFields('batch')}
       void refreshFilteredNode();
       void refreshBatchList();
       if (activeBatchPage) void loadBatchPage();
+      if (flowDialog.open) void refreshFlow();
       if (state.refreshInFlight) return;
       const session = state.session;
       const deviceRequest = ++deviceSnapshotRequest;
@@ -3847,6 +3856,7 @@ ${buildVersionFields('batch')}
       for (const field of run.timing || []) detailField(fields, field.label, field.value);
       panel.replaceChildren(fields);
 
+      panel.append(actionButton('执行流程图', '查看用例执行流程图', () => openFlow(run.job.runId, null, run.job.caseId)));
       if (run.batchId) panel.append(batchLink('查看所属批次', run.batchId));
       const business = run.job.businessContext;
       if (business) {
@@ -3941,6 +3951,7 @@ ${buildVersionFields('batch')}
         actions.replaceChildren(batchLink(page.report ? '批次详情' : '查看报告', batch.batchId, !page.report),
           actionButton('下载 Markdown', '下载此批次的 Markdown 报告', (btn) => downloadReport(batch.batchId, btn, 'batch-page-note')),
           actionButton('回归测试', '从这个批次发起回归测试', () => openRegression(batch)));
+        if (batch.cases?.length) actions.prepend(actionButton('执行流程图', '查看批次执行流程图', () => openFlow(null, batch)));
         if (batch.status === 'needs-review') actions.append(actionButton('确认恢复', '核对后恢复本批次', (btn) => resumeBatch(batch.batchId, btn, 'batch-page-note')));
         renderBatchDetail(batch, page.report);
         if (batch.parentBatchId || batch.children?.length) {
@@ -4014,6 +4025,9 @@ ${buildVersionFields('batch')}
       for (const modal of document.querySelectorAll('dialog[open]')) modal.close();
       showPage(true);
     });
+    const flowLocatorText = ${locatorDisplayText.toString()};
+    const flowSteps = ${flowSteps.toString()};
+    ${flowScript}
     restoreSession();
   </script>
 </body>

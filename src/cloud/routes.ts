@@ -770,11 +770,14 @@ export const harnessRoutes = [
     const runs = getStore().listRuns();
     return json({ runs, summary: summarizeExecutions(runs) });
   }),
-  get('/runs/:id', (runId) => {
+  get('/runs/:id', (runId, request) => {
     if (!idSchema.safeParse(runId).success) return json({ error: 'Invalid run ID' }, 400);
     const store = getStore();
-    const run = store.getRun(runId);
-    return run ? json({ run: { ...run, batchId: run.batchId ?? null, timing: runTimingFields(run), handoffs: store.runHandoffs(runId), observations: store.runInputs(runId) } }) : json({ error: 'Run not found' }, 404);
+    const flow = new URL(request.url).searchParams.get('view') === 'flow';
+    const run = store.getRun(runId, { includeScreenshot: !flow });
+    if (!run) return json({ error: 'Run not found' }, 404);
+    return json({ run: { ...run, batchId: run.batchId ?? null, handoffs: store.runHandoffs(runId, { operatorView: flow }),
+      ...(!flow && { timing: runTimingFields(run), observations: store.runInputs(runId) }) } });
   }),
   get('/runs/:id/step-observations', (runId, request) => {
     const step = idSchema.safeParse(new URL(request.url).searchParams.get('step'));
