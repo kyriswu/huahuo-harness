@@ -9,6 +9,23 @@ if (process.env.GITHUB_EVENT_NAME !== 'workflow_dispatch' && /^[a-f0-9]{40}$/.te
   const diff = spawnSync('git', ['diff', '--name-only', '-z', base, 'HEAD'], {encoding:'utf8'});
   if (diff.status === 0) files = diff.stdout.split('\0').filter(Boolean);
 }
+// Reuse unchanged checks only from a revision whose full CI already succeeded.
+let baselinePassed = false;
+if (files && process.env.GH_TOKEN && process.env.GITHUB_REPOSITORY === 'kyriswu/huahuo-harness') {
+  try {
+    const response = await fetch('https://api.github.com/repos/kyriswu/huahuo-harness/actions/workflows/ci.yml/runs?per_page=100', {
+      headers: {Authorization:'Bearer ' + process.env.GH_TOKEN, Accept:'application/vnd.github+json'},
+      redirect:'error', signal:AbortSignal.timeout(15000),
+    });
+    if (response.ok) {
+      const {workflow_runs: runs} = await response.json();
+      const baseline = runs.filter(run => run.head_sha === base && run.event === 'push')
+        .sort((a, b) => b.id - a.id)[0];
+      baselinePassed = baseline?.status === 'completed' && baseline.conclusion === 'success';
+    }
+  } catch { /* An unavailable baseline requires all checks. */ }
+}
+if (!baselinePassed) files = undefined;
 if (!files) Object.assign(checks, {cloud:true, runner:true, desktop:true});
 else for (const file of files) {
   if (/^(docs\/|.*\.md$)/.test(file)) continue;
