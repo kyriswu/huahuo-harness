@@ -187,7 +187,9 @@ func pollProof(ctx context.Context, observe func() (*Element, error)) (*Element,
 // read context can authorize accepting that frame.
 func pollProofWhile(readCtx, pollCtx context.Context, observe func() (*Element, error)) (*Element, error) {
 	for {
+		started := time.Now()
 		result, err := observe()
+		readTime := time.Since(started)
 		if err != nil && !errors.Is(err, ErrUIUnavailable) && err != errTextMismatch {
 			return nil, err
 		}
@@ -200,12 +202,16 @@ func pollProofWhile(readCtx, pollCtx context.Context, observe func() (*Element, 
 		if result != nil {
 			return result, nil
 		}
-		// Do not start a new read after the observation window closed. A
-		// completed read of an empty, in-scope tree is evidence of absence;
-		// a deadline during a read (handled above) is not.
+		// When the last read completed, reserve that much time for another
+		// one. A partial read at the deadline would discard a usable result
+		// and trigger recovery. Use the read deadline since a recovery read
+		// can have its own budget past the end of polling.
 		const interval = 250 * time.Millisecond
 		deadline, bounded := pollCtx.Deadline()
-		if bounded && time.Until(deadline) <= interval {
+		readDeadline, readBounded := readCtx.Deadline()
+		complete := err == nil || err == errTextMismatch
+		tooLateToRead := complete && readBounded && time.Until(readDeadline) <= interval+readTime
+		if bounded && (time.Until(deadline) <= interval || tooLateToRead) {
 			<-pollCtx.Done()
 		} else {
 			_ = wait(pollCtx, interval)
@@ -491,7 +497,9 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 		})
 	}
 	reportOverlay := e.explicitHandoffReporter(j, step.ID)
+	var sampledLayout *HandoffLayout
 	observed := func(recheck bool) (bool, error) {
+		sampledLayout = nil
 		if deadlineReached() {
 			return false, nil
 		}
@@ -511,7 +519,7 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 				return pickerPending(c, visible, recheck)
 			})
 		} else {
-			done, err = explicitHandoffObserved(probe, session, j, step, reportOverlay)
+			done, sampledLayout, err = observeHandoffFrame(probe, session, j, step, reportOverlay)
 			if mayReturn && !done && errors.Is(err, ErrUIUnavailable) {
 				if fg := verifyForeground(probe, session, j.Assignment.Job.AppID); errors.Is(fg, ErrAppNotForeground) {
 					err = fg
@@ -640,6 +648,9 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 			delay := 15 * time.Second
 			if nextIdleRead.IsZero() {
 				delay = time.Second
+			} else if sampledLayout != nil {
+				// The same phone read covers both completion and monitoring.
+				delay = 5 * time.Second
 			}
 			nextIdleRead = time.Now().Add(delay)
 		}
@@ -752,12 +763,14 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 				h, err := apply("open")
 				return err == nil && h.State == "waiting" && h.RecheckRevision == j.HandoffViewRevision && (h.Reply == nil || h.Reply.Decision != "blocked"), err
 			}
+			// Visual review can take time. Subsequent monitoring needs a fresh tree.
+			sampledLayout = nil
 			if err := e.reviewHandoff(ctx, session, j, step, &guidance, verifyRequest); err != nil {
 				return err
 			}
 		}
 		if (samplePhone || freshRecheck || newReply) && !away && status.State == "waiting" && step.Action == "handoff" && j.HandoffChallenge == "" {
-			if err := progress.check(ctx, e, session, j, step, time.Now(), freshRecheck || newReply, func(recovering bool, at time.Time) error {
+			if err := progress.check(ctx, e, session, j, step, sampledLayout, time.Now(), freshRecheck || newReply, func(recovering bool, at time.Time) error {
 				if recovering || unreadableSince.IsZero() {
 					return markRead(recovering, at)
 				}

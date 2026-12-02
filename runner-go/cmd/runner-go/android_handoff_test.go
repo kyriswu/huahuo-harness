@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,5 +142,70 @@ func TestAndroidHandoffRunsBeforeLaterComplexSelectorStartsItsHelper(t *testing.
 	}
 	if err := phone.Close(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAndroidHandoffFrameUsesOneTreeAndRejectsObscuredProof(t *testing.T) {
+	const app, serial = "com.example.tasks", "TEST1234"
+	hash := android.AndroidHardwareHash(serial)
+	locator := protocol.Locator{Using: "id", Value: "done"}
+	for _, tc := range []struct {
+		name, overlay          string
+		lockAfter, switchAfter bool
+		want                   error
+	}{
+		{name: "unobscured"},
+		{name: "permission over target", overlay: `<node package="com.android.permissioncontroller" text="Allow?" bounds="[0,10][100,90]"/>`, want: runner.ErrSeparateObservation},
+		{name: "app dialog over target", overlay: `<node package="com.example.tasks" resource-id="android:id/parentPanel" bounds="[0,0][100,100]"/>`, want: runner.ErrSeparateObservation},
+		{name: "lock during read", lockAfter: true, want: runner.ErrUIUnavailable},
+		{name: "switch apps during read", switchAfter: true, want: runner.ErrSeparateObservation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dumps atomic.Int32
+			raw := android.New(android.Options{ADBPath: "adb-fixture", Run: func(_ context.Context, _ int, _ string, args ...string) ([]byte, error) {
+				switch cmd := strings.Join(args, " "); cmd {
+				case "devices -l":
+					return []byte("List of devices attached\n" + serial + " device usb:1 transport_id:41\n"), nil
+				case "-t 41 shell getprop ro.serialno":
+					return []byte(serial + "\n"), nil
+				case "-t 41 shell dumpsys activity activities":
+					foreground := app
+					if tc.switchAfter && dumps.Load() > 0 {
+						foreground = "com.example.other"
+					}
+					return []byte("topResumedActivity=ActivityRecord{av u0 " + foreground + "/.MainActivity t1}\n"), nil
+				case "-t 41 shell dumpsys power":
+					return []byte("Display Power: state=ON\n"), nil
+				case "-t 41 shell dumpsys trust":
+					return []byte("User (current): deviceLocked=0\n"), nil
+				case "-t 41 shell dumpsys window policy":
+					if tc.lockAfter && dumps.Load() > 0 {
+						return []byte("KeyguardServiceDelegate\n  showing=true\n"), nil
+					}
+					return []byte("KeyguardServiceDelegate\n  showing=false\n"), nil
+				case "-t 41 exec-out uiautomator dump --compressed /dev/stdout":
+					dumps.Add(1)
+					return []byte(`<hierarchy><node package="com.example.tasks" resource-id="done" text="完成" bounds="[0,20][100,40]"/>` + tc.overlay + "</hierarchy>"), nil
+				default:
+					return nil, fmt.Errorf("unexpected adb command %q", cmd)
+				}
+			}})
+			s, err := raw.Bind(t.Context(), serial, hash)
+			if err != nil {
+				t.Fatal(err)
+			}
+			phone := &androidSession{Session: s, appID: app}
+			elements, layout, err := phone.ReadHandoffFrame(t.Context(), locator, nil, "case")
+			if !errors.Is(err, tc.want) || dumps.Load() != 1 {
+				t.Fatalf("dumps=%d, error=%v, want %v", dumps.Load(), err, tc.want)
+			}
+			if tc.want == nil {
+				if len(elements) != 1 || elements[0].Text != "完成" || layout == nil || len(layout.Marks) == 0 {
+					t.Fatalf("elements=%+v, layout=%+v", elements, layout)
+				}
+			} else if len(elements) != 0 || layout != nil {
+				t.Fatal("obscured frame was accepted as proof")
+			}
+		})
 	}
 }

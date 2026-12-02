@@ -255,6 +255,45 @@ func (p scopedEvidencePhone) ReadAssertion(ctx context.Context, l protocol.Locat
 	return p.Find(ctx, l)
 }
 
+func TestAssertionPollLeavesRoomForACompleteRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const readTime = 3500 * time.Millisecond
+		const window = 12 * time.Second
+		started := time.Now()
+		read, cancel := context.WithTimeout(t.Context(), window)
+		defer cancel()
+		reads := 0
+		_, err := pollProof(read, func() (*Element, error) {
+			reads++
+			return nil, wait(read, readTime)
+		})
+		if err != errMissing || reads != 3 || time.Since(started) != window {
+			t.Fatalf("err=%v reads=%d elapsed=%v", err, reads, time.Since(started))
+		}
+	})
+}
+
+func TestAssertionPollKeepsAnIndependentReadDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := time.Now()
+		window, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		read, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		reads := 0
+		match, err := pollProofWhile(read, window, func() (*Element, error) {
+			reads++
+			if err := wait(read, 600*time.Millisecond); err != nil || reads == 1 {
+				return nil, err
+			}
+			return &Element{Ref: "ready", Visible: true}, nil
+		})
+		if err != nil || match == nil || reads != 2 || time.Since(started) != 1450*time.Millisecond {
+			t.Fatalf("match=%+v err=%v reads=%d elapsed=%v", match, err, reads, time.Since(started))
+		}
+	})
+}
+
 func TestSlowPageReadFinishesWithinLocalRecovery(t *testing.T) {
 	for _, platform := range []string{protocol.Android, protocol.IOS} {
 		for _, scenario := range []struct {

@@ -57,10 +57,14 @@ func readHandoffLayout(ctx context.Context, s Session, j *Journal) *HandoffLayou
 		return nil
 	}
 	layout, err := reader.HandoffLayout(ctx, job.Recovery.NavigationLabels, job.RunID)
-	if err != nil || layout == nil || len(layout.Marks) < 2 && !layout.Loading {
+	if err != nil || layout == nil || !inApp() {
 		return nil
 	}
-	if !inApp() {
+	return normalizeHandoffLayout(layout)
+}
+
+func normalizeHandoffLayout(layout *HandoffLayout) *HandoffLayout {
+	if layout == nil || len(layout.Marks) < 2 && !layout.Loading {
 		return nil
 	}
 	slices.Sort(layout.Marks)
@@ -194,7 +198,7 @@ func (e Executor) reviewFollowingAssertions(ctx context.Context, s Session, j *J
 	return nil
 }
 
-func (p *handoffProgress) check(ctx context.Context, e Executor, s Session, j *Journal, step protocol.Step, now time.Time, recheck bool, mark func(bool, time.Time) error, stillOpen func() bool) error {
+func (p *handoffProgress) check(ctx context.Context, e Executor, s Session, j *Journal, step protocol.Step, layout *HandoffLayout, now time.Time, recheck bool, mark func(bool, time.Time) error, stillOpen func() bool) error {
 	if recheck {
 		p.requested = true
 	}
@@ -209,7 +213,9 @@ func (p *handoffProgress) check(ctx context.Context, e Executor, s Session, j *J
 		defer stop()
 		return readHandoffLayout(probe, s, j)
 	}
-	layout := read()
+	if layout == nil {
+		layout = read()
+	}
 	if len(j.HandoffOrigin) == 0 && layout != nil && len(layout.Marks) >= 2 && !p.requested {
 		j.HandoffOrigin = layout.Marks
 		return e.append(j, "recovery", step.ID, "已读取人工操作开始时的页面，等待本步完成标志。", false)

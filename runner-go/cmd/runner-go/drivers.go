@@ -234,35 +234,39 @@ func (session androidSession) StateMarkerFrame(ctx context.Context, targets []pr
 
 // ReadAssertion keeps the hierarchy local to this call, including every retry.
 func (session androidSession) ReadAssertion(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
-	locator := android.Locator{Using: target.Using, Value: target.Value}
+	elements, _, err := session.readAssertionFrame(ctx, android.Locator{Using: target.Using, Value: target.Value})
+	return elements, err
+}
+
+func (session androidSession) readAssertionFrame(ctx context.Context, locator android.Locator) ([]runner.Element, []android.Node, error) {
 	if android.NeedsExtendedUI(locator) {
-		return nil, runner.ErrSeparateObservation
+		return nil, nil, runner.ErrSeparateObservation
 	}
 	nodes, err := session.Hierarchy(ctx, session.appID)
 	if err != nil {
-		return nil, mapAndroidReadError(err)
+		return nil, nil, mapAndroidReadError(err)
 	}
 	for _, n := range nodes {
 		if n.Visible && (android.PermissionController(n.PackageName) || n.ResourceID == "android:id/parentPanel") {
-			return nil, runner.ErrSeparateObservation
+			return nil, nil, runner.ErrSeparateObservation
 		}
 	}
 	locked, err := session.IsLocked(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if locked {
-		return nil, runner.ErrUIUnavailable
+		return nil, nil, runner.ErrUIUnavailable
 	}
 	matches, err := android.Match(nodes, session.appID, locator)
 	if err != nil {
-		return nil, mapAndroidReadError(err)
+		return nil, nil, mapAndroidReadError(err)
 	}
 	result := make([]runner.Element, 0, len(matches))
 	for _, n := range matches {
 		result = append(result, runner.Element{Text: n.Text, Visible: n.Visible})
 	}
-	return result, nil
+	return result, nodes, nil
 }
 
 func (session androidSession) Find(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {

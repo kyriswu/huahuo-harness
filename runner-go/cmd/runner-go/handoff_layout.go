@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"io"
 	"regexp"
 	"strings"
 
 	"huahuo.dev/harness/runner/platform/android"
+	"huahuo.dev/harness/runner/protocol"
 	"huahuo.dev/harness/runner/runner"
 )
 
@@ -24,6 +26,39 @@ func (s *androidSession) HandoffLayout(ctx context.Context, approved []string, s
 		return nil, nil
 	}
 	return androidHandoffLayout(nodes, s.appID, approved, salt), nil
+}
+
+// Use the same scoped tree for the handoff target and its monitoring summary.
+func (s *androidSession) ReadHandoffFrame(ctx context.Context, target protocol.Locator, approved []string, salt string) ([]runner.Element, *runner.HandoffLayout, error) {
+	locator := android.Locator{Using: target.Using, Value: target.Value}
+	if android.NeedsExtendedUI(locator) {
+		return nil, nil, runner.ErrSeparateObservation
+	}
+	locked, err := s.IsLocked(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if locked {
+		return nil, nil, runner.ErrSeparateObservation
+	}
+	elements, nodes, err := s.readAssertionFrame(ctx, locator)
+	if errors.Is(err, runner.ErrAppNotForeground) {
+		// The handoff can explicitly wait for a target inside a system dialog.
+		return nil, nil, runner.ErrSeparateObservation
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(elements) > 0 {
+		app, err := s.Foreground(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if app != s.appID {
+			return nil, nil, runner.ErrSeparateObservation
+		}
+	}
+	return elements, androidHandoffLayout(nodes, s.appID, approved, salt), ctx.Err()
 }
 
 func androidHandoffLayout(nodes []android.Node, app string, approved []string, salt string) *runner.HandoffLayout {

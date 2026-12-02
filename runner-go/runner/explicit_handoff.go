@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -83,6 +84,29 @@ func (e Executor) explicitHandoffReporter(j *Journal, stepID string) func(string
 		}
 		return e.append(j, "recovery", stepID, hint, false)
 	}
+}
+
+type handoffFrameReader interface {
+	ReadHandoffFrame(context.Context, protocol.Locator, []string, string) ([]Element, *HandoffLayout, error)
+}
+
+func observeHandoffFrame(ctx context.Context, session Session, j *Journal, step protocol.Step, report func(string) error) (bool, *HandoffLayout, error) {
+	if reader, ok := session.(handoffFrameReader); ok && step.Action == "handoff" && !step.VerifyAction {
+		job := j.Assignment.Job
+		elements, layout, err := reader.ReadHandoffFrame(ctx, step.Target, job.Recovery.NavigationLabels, job.RunID)
+		if err == nil {
+			target, _ := matchingElement(elements, step.ExpectedText, true)
+			if report != nil {
+				err = report("")
+			}
+			return target != nil, normalizeHandoffLayout(layout), err
+		}
+		if !errors.Is(err, ErrSeparateObservation) {
+			return false, nil, err
+		}
+	}
+	done, err := explicitHandoffObserved(ctx, session, j, step, report)
+	return done, nil, err
 }
 
 // App trees can expose the home page while the phone is locked or a modal is
