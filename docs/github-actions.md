@@ -2,7 +2,7 @@
 
 仓库使用 main 和 test 分支名称，与 huahuo-server 的 Actions 版本和检查流程保持一致。
 
-PR 及 main、test 分支推送触发 Harness CI。后台执行锁文件安装、类型检查、测试和构建。Go 执行器在 Linux、桌面端在 macOS 执行竞态测试。汇总检查名为 Harness CI。
+PR 及 main、test 分支推送触发 Harness CI，按变更路径执行对应检查。后台或发布脚本改动只运行后台检查；共享 Go Runner 改动同时运行 Linux 和 macOS 检查；工作流变更、无法确认改动范围及手动运行执行全部检查。后台执行锁文件安装、类型检查、测试和构建。Go 执行器在 Linux、桌面端在 macOS 执行竞态测试。汇总检查名为 Harness CI。
 
 测试环境发布从 main 手动触发 Test Harness release。它要求同一 main 提交的 push CI 成功，构建 ARM64 镜像，以提交 SHA 命名并按镜像摘要部署。
 
