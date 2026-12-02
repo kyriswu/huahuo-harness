@@ -55,6 +55,7 @@ jobs:
           docker push "$image"
           digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
           test -n "$digest"
+          digest="${digest/huahuoai-docker-hub-registry.cn-beijing.cr.aliyuncs.com/huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com}"
           printf 'HARNESS_RELEASE_IMAGE=%s\n' "$digest" >> "$GITHUB_ENV"
       - name: Deploy through existing test release server
         run: node scripts/release/cloud-deploy.mjs
