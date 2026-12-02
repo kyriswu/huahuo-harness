@@ -593,3 +593,46 @@ test('a visual pairing request uses the approved device and expectation and only
   assert.deepEqual(open(), { ...first, created: false });
   assert.equal(store.getRun(task.runId)?.humanRequests, 1);
 });
+
+test('operator can resolve only the current capable handoff; late phone proof cannot overwrite that choice', t => {
+  for (const decision of ['attested','skipped','stopped'] as const) {
+    const {store} = fixture(t);
+    const task = job('decision-' + decision);
+    store.enqueue(task);
+    const claim = store.claim(nodeId,[hardwareHash],[],false,true)!;
+    const open = (supported:boolean) => store.handoff(nodeId,task.runId,claim.leaseToken,step.id,'open',undefined,undefined,undefined,supported)!.handoff;
+    const id = open(false).requestId;
+    assert.equal(store.replyToHandoffOutcome(id,{decision},'admin')?.accepted,false);
+    open(true);
+    assert.equal(store.listHandoffs()[0].operatorControls,true);
+    assert.equal(store.replyToHandoffOutcome(id,{decision},'feishu')?.accepted,false);
+    assert.equal(store.replyToHandoffOutcome(id,{decision},'admin')?.accepted,true);
+    assert.equal(store.replyToHandoffOutcome(id,{decision:'skipped'},'admin')?.accepted,false);
+    const phone = store.handoff(nodeId,task.runId,claim.leaseToken,step.id,'observe',undefined,undefined,{requestId:id,observedAt:1000},true)!.handoff;
+    assert.equal(phone.reply?.decision,decision);
+    assert.equal(phone.state,decision === 'stopped' ? 'blocked' : 'completed');
+    if (decision === 'stopped') {
+      const late = {verdict:'failed' as const,stepId:step.id,message:'Late page mismatch'};
+      assert.equal(store.complete(nodeId,task.runId,claim.leaseToken,late),true);
+      assert.equal(store.getRun(task.runId)?.result?.message,'测试员已终止本条用例。');
+      continue;
+    }
+    const receipt = {sequence:1,kind:'step' as const,stepId:step.id,message:'人工决定',
+      completionSource:decision === 'skipped' ? 'operator-skipped' as const : 'operator-confirmed' as const};
+    assert.equal(store.appendEvent(nodeId,task.runId,claim.leaseToken,receipt),true);
+    assert.equal(store.complete(nodeId,task.runId,claim.leaseToken,{verdict:'passed',message:'Done'}),true);
+    assert.equal(store.getRun(task.runId)?.result?.verdict,decision === 'skipped' ? 'inconclusive' : 'passed');
+  }
+});
+
+test('a skipped step preserves the diagnostic from an unresolved later step', t => {
+  const {store} = fixture(t);
+  const task = job('after-skip', [step,{id:'next',action:'assertVisible',target}]);
+  store.enqueue(task);
+  const claim = store.claim(nodeId,[hardwareHash],[],false,true)!;
+  const request = store.handoff(nodeId,task.runId,claim.leaseToken,step.id,'open',undefined,undefined,undefined,true)!.handoff;
+  assert.equal(store.replyToHandoffOutcome(request.requestId,{decision:'skipped'},'admin')?.accepted,true);
+  const result = {verdict:'inconclusive' as const,stepId:'next',message:'下一步页面未读到。'};
+  assert.equal(store.complete(nodeId,task.runId,claim.leaseToken,result),true);
+  assert.deepEqual(store.getRun(task.runId)?.result,result);
+});

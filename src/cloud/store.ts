@@ -288,7 +288,7 @@ const handoffTables = `
         challenge TEXT,
         previous_request_id TEXT UNIQUE,
         last_progress_at INTEGER, last_reminder_at INTEGER,
-        reminder_count INTEGER NOT NULL DEFAULT 0, recheck_revision INTEGER NOT NULL DEFAULT 0
+        reminder_count INTEGER NOT NULL DEFAULT 0, recheck_revision INTEGER NOT NULL DEFAULT 0, operator_controls INTEGER NOT NULL DEFAULT 0
       );
       CREATE UNIQUE INDEX IF NOT EXISTS harness_handoff_waiting ON harness_handoffs (run_id) WHERE state = 'waiting';
       CREATE INDEX IF NOT EXISTS harness_handoff_deadlines ON harness_handoffs (expires_at) WHERE state = 'waiting';
@@ -306,6 +306,7 @@ type HandoffRow = {
   last_reminder_at: number | null;
   reminder_count: number;
   recheck_revision: number;
+  operator_controls: number;
   state: HandoffState['state'];
   opened_at: number | null;
   resolved_at: number | null;
@@ -576,7 +577,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       const handoffColumns = this.db.prepare('PRAGMA table_info(harness_handoffs)').all();
       for (const [name, definition] of [
         ['opened_at', 'INTEGER'], ['last_progress_at', 'INTEGER'], ['last_reminder_at', 'INTEGER'],
-        ['reminder_count', 'INTEGER NOT NULL DEFAULT 0'], ['recheck_revision', 'INTEGER NOT NULL DEFAULT 0'],
+        ['reminder_count', 'INTEGER NOT NULL DEFAULT 0'], ['recheck_revision', 'INTEGER NOT NULL DEFAULT 0'], ['operator_controls', 'INTEGER NOT NULL DEFAULT 0'],
       ]) {
         if (!handoffColumns.some(c => c.name === name)) this.db.exec(`ALTER TABLE harness_handoffs ADD COLUMN ${name} ${definition}`);
       }
@@ -1962,7 +1963,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
   }
 
   handoff(nodeId: string, runId: string, leaseToken: string, stepId: string, mode: HandoffMode, challenge?: HumanChallenge, previousRequestId?: string,
-    observation?: { requestId: string; observedAt: number }): {
+    observation?: { requestId: string; observedAt: number }, operatorControls = false): {
     handoff: HandoffState; created: boolean;
   } | null {
     return this.transact(() => {
@@ -1974,11 +1975,21 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (previousRequestId && !challenge) return null;
       const existing = this.db.prepare('SELECT * FROM harness_handoffs WHERE run_id=? AND step_id=? AND previous_request_id IS ?')
         .get(runId, stepId, previousRequestId ?? null) as HandoffRow | undefined;
+      // A tester and a phone observation can resolve the same request concurrently.
+      // Return the committed decision to a retry, including after a Runner restart.
+      if (existing && !challenge && !existing.challenge && existing.state !== 'waiting' && existing.reply_json
+        && (!observation || observation.requestId === existing.request_id)) {
+        const closed = readHandoff(existing);
+        if (['skipped','attested','stopped'].includes(closed.reply!.decision)) return {handoff:closed, created:false};
+      }
       if (observation && (mode !== 'observe' || !matchesHandoffObservation(existing, observation, now)
         || existing.hardware_hash !== run.assigned_hardware_hash)) return null;
       if (existing) {
         const handoff = readHandoff(existing);
         if (handoff.challenge !== challenge) return null;
+        if (!challenge && mode === 'open' && handoff.state === 'waiting' && !!existing.operator_controls !== operatorControls) {
+          this.db.prepare('UPDATE harness_handoffs SET operator_controls=? WHERE request_id=?').run(Number(operatorControls), handoff.requestId);
+        }
         if (challenge === 'manual-verification' && mode === 'observe' &&
           (handoff.reply?.decision !== 'confirmed' || observation || !['waiting', 'completed'].includes(handoff.state))) return null;
         if (observation && handoff.state === 'expired' && handoff.reply?.decision !== 'blocked') {
@@ -2077,10 +2088,10 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         expiresAt: previous?.expires_at ?? now + (step.action === 'handoff' ? step.waitMs : job.humanWaitMs ?? handoffWaitMs),
       };
       this.db.prepare(`
-        INSERT INTO harness_handoffs (request_id, run_id, case_id, step_id, hardware_hash, prompt, state, expires_at, resolved_at, challenge, previous_request_id, last_progress_at, opened_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO harness_handoffs (request_id, run_id, case_id, step_id, hardware_hash, prompt, state, expires_at, resolved_at, challenge, previous_request_id, last_progress_at, opened_at, operator_controls)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(handoff.requestId, runId, job.caseId, stepId, handoff.deviceId, handoff.prompt, handoff.state, handoff.expiresAt,
-        mode === 'observe' ? now : null, challenge ?? null, previousRequestId ?? null, now, mode === 'open' ? now : null);
+        mode === 'observe' ? now : null, challenge ?? null, previousRequestId ?? null, now, mode === 'open' ? now : null, Number(operatorControls && !challenge));
       if (mode === 'open') {
         this.db.prepare('UPDATE harness_runs SET human_requests=human_requests+1 WHERE run_id=?').run(runId);
       }
@@ -2158,7 +2169,8 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       const createdAt = this.now();
       this.db.prepare('INSERT INTO harness_handoff_observations(request_id,turn_id,note,guidance,created_at) VALUES(?,?,?,?,?)')
         .run(requestId, turnId, note, guidance, createdAt);
-      this.db.prepare('UPDATE harness_handoffs SET last_progress_at=? WHERE request_id=?').run(createdAt, requestId);
+      this.db.prepare('UPDATE harness_handoffs SET last_progress_at=?, recheck_revision=recheck_revision+operator_controls WHERE request_id=?').run(createdAt, requestId);
+      if (thread.request.operatorControls) thread.request.recheckRevision = (thread.request.recheckRevision ?? 0) + 1;
       thread.observations.push({ turnId, note, guidance, createdAt });
       return thread;
     });
@@ -2186,6 +2198,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     const handoff = readHandoff(row);
     if (handoff.state === 'waiting' && handoff.expiresAt > this.now() && handoff.reply?.decision !== 'blocked') {
       if (!handoff.challenge) {
+        if (row.operator_controls) handoff.operatorControls = true;
         const latest = this.db.prepare(`SELECT json_extract(event_json,'$.message') AS hint FROM harness_events
           WHERE run_id=? AND json_extract(event_json,'$.stepId')=? AND json_extract(event_json,'$.kind')='recovery'
           AND (json_extract(event_json,'$.message') IN (?,?,?,?,?,?,?) OR json_extract(event_json,'$.message') LIKE ? OR json_extract(event_json,'$.message') LIKE ?) ORDER BY sequence DESC LIMIT 1`)
@@ -2229,6 +2242,16 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (!existing) return null;
       const handoff = readHandoff(existing);
       if (handoff.state !== 'waiting' || handoff.expiresAt <= now || handoff.reply) return { handoff, accepted: false };
+      if (reply.decision === 'attested' || reply.decision === 'skipped' || reply.decision === 'stopped') {
+        const run = this.runRow(handoff.runId);
+        if (source !== 'admin' || !existing.operator_controls || handoff.challenge || run?.status !== 'running'
+          || !this.isCurrentStep(JSON.parse(run.job_json) as Job, handoff.stepId)) return {handoff, accepted:false};
+        const response = {...reply, source};
+        const state = reply.decision === 'stopped' ? 'blocked' : 'completed';
+        this.db.prepare('UPDATE harness_handoffs SET reply_json=?,state=?,resolved_at=? WHERE request_id=?')
+          .run(JSON.stringify(response), state, now, requestId);
+        return {handoff:{...handoff, reply:response, state}, accepted:true};
+      }
       const manual = handoff.challenge === 'manual-verification';
       if ((reply.decision === 'confirmed' && (!manual || source !== 'admin')) || (manual && reply.decision === 'recheck')) {
         return { handoff, accepted: false };
@@ -2273,7 +2296,11 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         const index = job.steps.findIndex(step => step.id === event.stepId);
         const step = job.steps[index];
         if (!step || !this.isCurrentStep(job, step.id)) return false;
-        if (event.completionSource === 'operator-confirmed') {
+        if (step.action === 'handoff' && (event.completionSource === 'operator-confirmed' || event.completionSource === 'operator-skipped')) {
+          if (!this.db.prepare(`SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND state='completed'
+            AND challenge IS NULL AND json_extract(reply_json,'$.source')='admin' AND json_extract(reply_json,'$.decision')=?`)
+            .get(runId,step.id,event.completionSource === 'operator-skipped' ? 'skipped' : 'attested')) return false;
+        } else if (event.completionSource === 'operator-confirmed') {
           if (step.action !== 'tap' || !step.manualVerification || !this.db.prepare(`
             SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND state='completed'
               AND challenge='manual-verification' AND json_extract(reply_json,'$.decision')='confirmed'`).get(runId, step.id)) return false;
@@ -2475,7 +2502,13 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           probeIssue = '窗口读取未核实到请求的实际传输方式，请检查连接与 Runner 版本后再试。';
         }
       }
-      const effectiveResult: JobResult = probeIssue ? { ...result, verdict: 'blocked', stepId: 'read-window', message: probeIssue } : unverifiedTap ? {
+      const operatorDecision = job.steps.some(step => step.action === 'handoff') && this.db.prepare(`
+        SELECT step_id, json_extract(reply_json,'$.decision') AS decision FROM harness_handoffs WHERE run_id=?
+          AND challenge IS NULL AND (json_extract(reply_json,'$.decision')='stopped'
+            OR (json_extract(reply_json,'$.decision')='skipped' AND ?='passed'))
+          ORDER BY (json_extract(reply_json,'$.decision')='stopped') DESC, rowid LIMIT 1`).get(runId,result.verdict);
+      const effectiveResult: JobResult = operatorDecision ? {...result, verdict:'inconclusive', stepId:String(operatorDecision.step_id),
+        message:operatorDecision.decision === 'stopped' ? '测试员已终止本条用例。' : '测试员选择跳过，本步未核实。'} : probeIssue ? { ...result, verdict: 'blocked', stepId: 'read-window', message: probeIssue } : unverifiedTap ? {
         ...result, verdict: 'blocked', stepId: unverifiedTap.id,
         message: '已收到点击回执，但该步骤未配置点击后的验证条件，业务结果未核实。',
       } : result.verdict === 'passed' ? result : this.classifyObservation(job, result, row.status);
@@ -2501,7 +2534,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           (h.state<>'completed' OR NOT EXISTS (SELECT 1 FROM harness_events e WHERE e.run_id=h.run_id
             AND json_extract(e.event_json,'$.kind')='step' AND json_extract(e.event_json,'$.stepId')=h.step_id))
         LIMIT 1`).get(runId)) return false;
-      if (result.verdict === 'passed' && this.db.prepare(`
+      if (result.verdict === 'passed' && !(operatorDecision && operatorDecision.decision === 'stopped') && this.db.prepare(`
         SELECT 1 FROM json_each(?, '$.steps') AS step
         WHERE json_extract(step.value, '$.action') = 'handoff' AND NOT EXISTS (
           SELECT 1 FROM harness_handoffs WHERE run_id = ? AND step_id = json_extract(step.value, '$.id') AND state = 'completed'

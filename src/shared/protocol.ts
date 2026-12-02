@@ -370,7 +370,7 @@ export const jobEventSchema = z.strictObject({
   diagnostic: runnerDiagnosticSchema.optional(),
   transport: z.enum(['wired', 'wifi']).optional(),
   appProcess: z.enum(['same', 'restarted', 'crashed', 'unknown']).optional(),
-  completionSource: z.enum(['observed-state', 'observed-transition', 'operator-confirmed']).optional(),
+  completionSource: z.enum(['observed-state', 'observed-transition', 'operator-confirmed', 'operator-skipped']).optional(),
   handoffRead: z.strictObject({ requestId: z.uuid(), phase: z.enum(['recovering', 'waiting']),
     at: z.number().int().nonnegative().max(8_640_000_000_000_000) }).optional(),
   recoveryReceipt: z.strictObject({ round: visualRound, outcome: z.literal('verified') }).optional(),
@@ -440,7 +440,7 @@ export const handoffRequestSchema = z.strictObject({
   observation: handoffObservationSchema.optional(),
 }).refine(request => !request.observation || request.mode === 'observe', { message: 'A completion receipt requires observe mode.' });
 export const handoffReplySchema = z.strictObject({
-  decision: z.enum(['recheck', 'blocked', 'confirmed']), note: z.string().trim().min(1).max(400).optional(),
+  decision: z.enum(['recheck', 'blocked', 'confirmed', 'attested', 'skipped', 'stopped']), note: z.string().trim().min(1).max(400).optional(),
 });
 const handoffReplySourceSchema = z.enum(['admin', 'feishu']);
 export const handoffStateSchema = z.strictObject({
@@ -454,7 +454,7 @@ export const handoffStateSchema = z.strictObject({
   state: z.enum(['waiting', 'completed', 'expired', 'blocked']),
   expiresAt: z.number().int().positive(),
   recheckRevision: z.number().int().nonnegative().optional(), reminderCount: z.number().int().nonnegative().optional(),
-  monitoring: z.boolean().optional(), lastReminderAt: z.number().int().nonnegative().optional(), guidance: z.string().max(600).optional(),
+  operatorControls: z.literal(true).optional(), monitoring: z.boolean().optional(), lastReminderAt: z.number().int().nonnegative().optional(), guidance: z.string().max(600).optional(),
   reply: handoffReplySchema.extend({ source: handoffReplySourceSchema }).optional(),
 });
 export const reconnectRequestSchema = z.strictObject({ ...lease, hardwareHash: hardwareHashSchema });

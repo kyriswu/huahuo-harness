@@ -167,3 +167,38 @@ func TestExplicitHandoffAcceptsOnlySignedVisibleDialogEvidence(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitHandoffOperatorDecision(t *testing.T) {
+	for _, tc := range []struct {
+		choice, result, source string
+		count                  int
+	}{
+		{"attested", "passed", "operator-confirmed", 2}, {"skipped", "inconclusive", "operator-skipped", 2}, {"stopped", "inconclusive", "", 0},
+	} {
+		t.Run(tc.choice, func(t *testing.T) {
+			human := step("expected-marker", "handoff")
+			human.WaitMs = 60000
+			j := journal(human, step("next", "assertVisible"))
+			p := &explicitHandoffPhone{recoverySession: recoverySession{foreground: fixtureApp}}
+			p.state = map[string]string{"next": "other visible marker"}
+			e := Executor{Store: recoveryStore(t), Handoff: func(_ context.Context, _ string, mode string) (protocol.Handoff, int64, error) {
+				h, now := challengeReceipt(&j, mode)
+				h.State = "completed"
+				if tc.choice == "stopped" {
+					h.State = "blocked"
+				}
+				h.Reply = &protocol.HandoffReply{Source: "admin", Decision: tc.choice}
+				return h, now, nil
+			}}
+			result, err := e.Execute(t.Context(), p, &j)
+			if err != nil || result == nil || result.Verdict != tc.result || j.Checkpoint != tc.count || len(p.taps) != 0 {
+				t.Fatalf("result=%+v err=%v checkpoint=%d taps=%v", result, err, j.Checkpoint, p.taps)
+			}
+			for _, ev := range j.Events {
+				if ev.StepID == human.ID && ev.Kind == "step" && ev.CompletionSource != tc.source {
+					t.Fatal(ev)
+				}
+			}
+		})
+	}
+}

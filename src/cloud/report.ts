@@ -155,7 +155,10 @@ export function caseReportEvidence(entry: BatchRecord['cases'][number]) {
     const details = [];
     if (step.action === 'handoff') {
       details.push({ label: '原定人工操作', value: step.prompt });
-      if (step.verifyAction) {
+      if (event.completionSource === 'operator-skipped' || event.completionSource === 'operator-confirmed') {
+        if (step.verifyAction) unverifiedAction = true;
+        details.push({label:'处理方式', value:event.completionSource === 'operator-skipped' ? '测试员跳过了本步，未核实。' : '测试员确认本步完成，Runner 未独立核实。'});
+      } else if (step.verifyAction) {
         const observed = event.completionSource === 'observed-transition';
         if (!observed) unverifiedAction = true;
         details.push({ label: '本次操作', value: observed ? '已核实用例约定的起点和完成状态。' : '仅核实了完成状态，本次操作经过未能核实。' });
@@ -228,8 +231,8 @@ export function renderBatchReport(batch: BatchRecord): string {
       const status = { locked: '手机已锁屏', unlocked: '手机已解锁', connected: '设备连接可用', disconnected: '设备连接中断' }[value];
       lines.push(`- 手机状态 · ${dateFormat.format(at)} · ${status}`);
     }
-    for (const { sequence, kind, stepId, message, diagnostic } of recoveryEvents ?? []) {
-      const label = kind === 'recovery' ? '恢复' : kind === 'preparation' ? '版本准备' : kind === 'step' ? '步骤完成' : '提示';
+    for (const { sequence, kind, stepId, message, diagnostic, completionSource } of recoveryEvents ?? []) {
+      const label = completionSource === 'operator-skipped' ? '步骤跳过' : kind === 'recovery' ? '恢复' : kind === 'preparation' ? '版本准备' : kind === 'step' ? '步骤完成' : '提示';
       const step = stepId ? `${inline(stepId)} · ` : '';
       lines.push(`- ${label} · ${step}${inline(message)}`);
       for (const field of evidence.receipts[sequence] ?? []) lines.push(`  - ${field.label} · ${inline(field.value)}`);

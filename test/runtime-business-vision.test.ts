@@ -135,3 +135,60 @@ test('ambiguous repeated observations can wait or request review without clickin
   assert.equal((await assessHandoffScreen(frame,handoff,undefined,[],{...runtime,earlierSuggestions:[{cue:'check-device'}]})).decision,'wait');
   assert.equal(review.mock.calls[1].arguments[0]?.kind,'human-wait');
 });
+
+test('one conflicting observation gets one independent review before any recovery action', async t => {
+  const env = {HARNESS_VISION_RECOVERY:'1', HARNESS_VISION_MODEL:'openai/fixture', OPENAI_API_KEY:'fixture'};
+  for (const [key,value] of Object.entries(env)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  const supervisor = createCaseSupervisor({model:'openai/fixture', dbPath:':memory:'});
+  setCaseSupervisor(supervisor);
+  t.after(() => { setCaseSupervisor(); supervisor.close(); });
+  const req = visualRequestSchema.parse({protocolVersion:1,nodeId:'mac',runId:'case',stepId:'read-model',
+    leaseToken:'392da001-1d1b-4bae-8667-206f0c8b9409',kind:'missing-target',round:1,
+    screenshot:'iVBORw0KGgo=', navigationLabels:['设备列表']});
+  const step = jobStepSchema.parse({id:req.stepId, action:'assertVisible', target:{using:'id',value:'hardware-info'}});
+  const runtime = {signal:AbortSignal.timeout(4000),readNotes:async()=>({workingMemory:'',observations:''}),observationDigest:'a'.repeat(64)};
+  const business = {goal:'读取指定硬件 03 的型号',passCondition:'显示 03 的型号',rules:[]};
+  let primary:object = {decision:'report',reason:'没有型号',label:null,goalMismatch:true};
+  let review:object = {decision:'navigate',label:'设备列表',reason:'详情是另一台设备，回到列表核对。'};
+  const calls:string[] = [];
+  t.mock.method(Agent.prototype,'generate',async function(this:Agent, messages:{content:{text?:string;image?:string}[]}[],options:{activeTools?:string[]}) {
+    calls.push(this.id);
+    if (this.id !== 'huahuo-step-reviewer') return {object:primary};
+    assert.deepEqual(options.activeTools, []);
+    assert.ok(messages[0].content.some(part => part.image === 'data:image/png;base64,' + req.screenshot));
+    assert.ok(messages[0].content.some(part => part.text?.includes(business.goal)));
+    return {object:review};
+  });
+  const assess = () => assessDeviceScreen(req,step,undefined,['设备列表'],business,runtime);
+  assert.equal((await assess()).targetText,'设备列表');
+  assert.deepEqual(calls,['huahuo-visual-recovery','huahuo-step-reviewer']);
+  review = {decision:'navigate',label:'提交',reason:'没有看到原对象。'};
+  assert.equal((await assess()).disposition,'needs-review');
+  const before = calls.length;
+  primary = {decision:'wait',reason:'页面还在加载',label:null,goalMismatch:false};
+  assert.equal((await assess()).decision,'wait');
+  primary = {decision:'navigate',label:'提交',reason:'重试',goalMismatch:true};
+  assert.equal((await assess()).decision,'report');
+  assert.deepEqual(calls.slice(before),['huahuo-visual-recovery','huahuo-visual-recovery']);
+
+  const manual = jobStepSchema.parse({id:'manual',action:'handoff',prompt:'请核对设备标识',completionDescription:business.passCondition,target:step.target});
+  assert.ok(manual.action === 'handoff');
+  const frame = handoffVisionRequestSchema.parse({protocolVersion:1, nodeId:'mac',runId:'case',stepId:'manual',
+    leaseToken:req.leaseToken,deviceId:'a'.repeat(64),requestId:req.leaseToken,capturedAt:Date.now(),screenScope:'target-app-safe',
+    screenshot:req.screenshot});
+  primary = {decision:'wait',cue:null,pageIndex:null,goalMismatch:true};
+  review = {decision:'navigate',label:'设备列表',reason:'目标编号不符。'};
+  const correction = await assessHandoffScreen(frame,manual,business,['设备列表'],runtime);
+  assert.ok(correction.decision === 'navigate' && correction.targetText === '设备列表');
+  review = {decision:'navigate',label:'提交',reason:'不能继续核实。'};
+  assert.equal((await assessHandoffScreen(frame,manual,business,['设备列表'],runtime)).decision,'guide');
+  const count = calls.length;
+  primary = {decision:'wait',cue:null,pageIndex:null,goalMismatch:false};
+  assert.equal((await assessHandoffScreen(frame,manual,business,['设备列表'],runtime)).decision,'wait');
+  assert.equal((await assessHandoffScreen(frame,{...manual,prompt:'请在手机输入验证码'},business,[],runtime)).decision,'wait');
+  assert.deepEqual(calls.slice(count),['huahuo-handoff-vision']);
+});

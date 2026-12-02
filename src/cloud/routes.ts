@@ -948,9 +948,9 @@ export const harnessRoutes = [
       if (grant === 'device-unavailable') return json({error: 'Device route changed'}, 425);
       return grant ? json({...grant, serverTime: Date.now()}) : json({error: 'Offer no longer current'}, 409);
     }),
-  post('/runner/handoff', 'runner', handoffRequestSchema, async ({ nodeId, runId, leaseToken, stepId, mode, challenge, previousRequestId, supportsRecheck, observation }) => {
+  post('/runner/handoff', 'runner', handoffRequestSchema, async ({ nodeId, runId, leaseToken, stepId, mode, challenge, previousRequestId, supportsRecheck, observation }, _, request) => {
     const store = getStore();
-    const update = store.handoff(nodeId, runId, leaseToken, stepId, mode, challenge, previousRequestId, observation);
+    const update = store.handoff(nodeId, runId, leaseToken, stepId, mode, challenge, previousRequestId, observation, request.headers.get('X-Harness-Handoff-Decisions') === '1');
     // The phone can reconnect or receive new operator evidence between the
     // model response and opening the request. Its recommendation then expires.
     if (!update && challenge === 'pairing-button' && mode === 'open' && store.activeJob(nodeId, runId, leaseToken)) {
@@ -962,7 +962,7 @@ export const harnessRoutes = [
       await rememberCaseEvent({ runId, stepId, eventId: handoff.requestId + '-' + mode,
         kind: update.created ? 'human-requested' : 'human-cleared' });
     }
-    if (mode === 'observe' && handoff.state === 'completed') {
+    if (mode === 'observe' && handoff.state === 'completed' && !['skipped','attested'].includes(handoff.reply?.decision ?? '')) {
       const job = store.activeJob(nodeId, runId, leaseToken);
       const step = job?.steps.find((item) => item.id === stepId && item.action === 'handoff');
       if (job && step?.action === 'handoff' && !step.verifyAction) {
@@ -1023,6 +1023,7 @@ export const harnessRoutes = [
     if (event.kind === 'step' && event.stepId) {
       const saved = store.stepReceiptForMemory(runId, event.sequence);
       const step = saved?.job.steps.find(s => s.id === event.stepId);
+      if (step?.action === 'handoff' && (saved?.source === 'operator-skipped' || saved?.source === 'operator-confirmed')) return json({ok:true});
       if (saved && step && (step.action !== 'tap' || step.after)) {
         if (step.action === 'handoff' && step.verifyAction) {
           if (saved.source !== 'observed-transition') return json({ ok: true });
@@ -1079,7 +1080,7 @@ export const harnessRoutes = [
       // repeated rechecks without closing the request.
       const recheck = 'recheckRevision' in thread.request ? thread.request.recheckRevision : 0;
       if ((recheck ?? 0) !== recheckRevision || capturedAt < thread.request.expiresAt - thread.step.waitMs) return;
-      return { job, step: thread.step, feedbackVersion: JSON.stringify([thread.observations.length, thread.request.reply?.decision ?? null, store.runObservationVersion(runId)]) };
+      return { job, step: thread.step, fieldNotes: thread.observations.slice(-3).map(item => item.note), feedbackVersion: JSON.stringify([thread.observations.length, thread.request.reply?.decision ?? null, store.runObservationVersion(runId)]) };
     };
     const stale = () => json({ error: '人工待办或手机现场已变化，请重新观察。' }, 409);
     const wait = () => json({ assessment: { decision: 'wait', reason: handoffVisionGuidance.wait } });
@@ -1098,7 +1099,7 @@ export const harnessRoutes = [
     let assessment: Awaited<ReturnType<typeof assessHandoffScreen>>;
     try {
       assessment = await assessHandoffScreen(input, step, job.businessContext, pages, {
-        signal, observationDigest:digest, operatorObservations: store.runInputs(runId, 5).map(row => row.note),
+        signal, observationDigest:digest, operatorObservations: [...store.runInputs(runId, 5).map(row => row.note), ...current.fieldNotes],
         nearbySteps: store.nearbyStepEvidence(job, step.id),
         earlierSuggestions: memory.handoffSuggestions(requestId, job.recovery.navigationLabels ?? []), readNotes: async () => {
           const notes = await getCaseAgentMemory().context(runId, job.steps.map(s => s.id));

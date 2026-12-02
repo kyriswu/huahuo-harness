@@ -103,6 +103,9 @@ func (c *Client) request(ctx context.Context, operation string, in any, transpor
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
+	if operation == "handoff" {
+		req.Header.Set("X-Harness-Handoff-Decisions", "1")
+	}
 	if claim, ok := in.(protocol.Claim); operation == "accept-claim" || ok && claim.SupportsHandoff {
 		req.Header.Set("X-Harness-Long-Handoff", "1")
 	}

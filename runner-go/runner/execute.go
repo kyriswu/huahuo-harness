@@ -62,6 +62,9 @@ type Executor struct {
 
 var ErrAppNotForeground = errors.New("the target app is no longer in the foreground")
 var errHandoffExpired = errors.New("人工等待已到期，未在原期限内核实完成条件")
+var errOperatorSkipped = errors.New("测试员选择跳过，本步未核实。")
+var errOperatorAttested = errors.New("测试员确认本步已经完成，Runner 未独立核实。")
+var errOperatorStopped = errors.New("测试员已终止本条用例。")
 var errHandoffDeclined = errors.New("操作员反馈无法处理原步骤，人工等待已结束。")
 var errNavigationUnverified = errors.New("未能核实指定页面是否已打开。这条用例已结束，未再次点击。")
 var errMissing = errors.New("the expected UI state could not be verified")
@@ -392,6 +395,16 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 			}
 			if err := e.Store.Save(j); err != nil {
 				return h, err
+			}
+		}
+		if step.Action == "handoff" && j.HandoffChallenge == "" && h.Reply != nil && h.Reply.Source == "admin" {
+			switch {
+			case h.State == "blocked" && h.Reply.Decision == "stopped":
+				return h, errOperatorStopped
+			case h.State == "completed" && h.Reply.Decision == "skipped":
+				return h, errOperatorSkipped
+			case h.State == "completed" && h.Reply.Decision == "attested":
+				return h, errOperatorAttested
 			}
 		}
 		return h, nil
@@ -1017,6 +1030,19 @@ func (e Executor) Execute(ctx context.Context, session Session, j *Journal) (*pr
 				phase = "prepare"
 			}
 		}
+		if errors.Is(err, errOperatorStopped) {
+			return &protocol.Result{Verdict: "inconclusive", StepID: step.ID, Message: errOperatorStopped.Error()}, nil
+		}
+		if errors.Is(err, errOperatorSkipped) || errors.Is(err, errOperatorAttested) {
+			source := "operator-confirmed"
+			if errors.Is(err, errOperatorSkipped) {
+				source = "operator-skipped"
+			}
+			if appendErr := e.appendEvent(j, protocol.Event{Kind: "step", StepID: step.ID, Message: err.Error(), CompletionSource: source}, true); appendErr != nil {
+				return nil, appendErr
+			}
+			continue
+		}
 		alreadyOpen := err == errNavigationAlreadyOpen
 		if err != nil && !alreadyOpen {
 			if ctx.Err() == nil && !errors.Is(err, ErrDeviceDisconnected) {
@@ -1152,6 +1178,11 @@ func completedCaseResult(j *Journal) *protocol.Result {
 			restarted = true
 		}
 	}
+	for _, event := range j.Events {
+		if event.CompletionSource == "operator-skipped" {
+			return &protocol.Result{Verdict: "inconclusive", StepID: event.StepID, Message: errOperatorSkipped.Error()}
+		}
+	}
 	// Include completed checkpoints after a restart. An unrelated later
 	// assertion cannot supply missing evidence for a particular tap.
 	for _, step := range j.Assignment.Job.Steps {
@@ -1160,6 +1191,11 @@ func completedCaseResult(j *Journal) *protocol.Result {
 				return event.Kind == "step" && event.StepID == step.ID && event.CompletionSource == "observed-transition"
 			})
 			if !verified {
+				for _, event := range j.Events {
+					if event.StepID == step.ID && event.CompletionSource == "operator-confirmed" {
+						return &protocol.Result{Verdict: "inconclusive", StepID: step.ID, Message: "测试员确认本步完成，用例要求的本次操作经过仍缺少设备证据。"}
+					}
+				}
 				return &protocol.Result{Verdict: "inconclusive", StepID: step.ID, Message: handoffStateOnly}
 			}
 		}

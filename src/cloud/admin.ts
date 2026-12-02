@@ -1074,7 +1074,8 @@ ${buildVersionFields('batch')}
       if (replied?.decision !== 'blocked' && !handoffOverdue(request)) {
         const actions = element('div', undefined, 'toolbar');
         appendHandoffActions(actions, request, device.name + ' 的步骤 ' + request.stepId);
-        (request.challenge === 'manual-verification' && !locked && !replied ? box : extra).append(actions);
+        const observing = device.stepMonitoring?.stepId === request.stepId || request.monitoring || request.guidance;
+        ((!locked && !replied && (request.challenge === 'manual-verification' || request.operatorControls && observing)) ? box : extra).append(actions);
       }
       if (device.replyError) box.append(element('p', device.replyError, 'notice error'));
       return box;
@@ -2727,7 +2728,11 @@ ${buildVersionFields('batch')}
       if (request.challenge === 'manual-verification') {
         if (!request.reply) add('确认并继续', 'confirmed');
       } else add('重新检查', 'recheck');
-      if (!request.reply) add('无法处理', 'blocked');
+      if (request.operatorControls && !request.reply) {
+        add('人工确认本步完成', 'attested');
+        add('跳过本步', 'skipped');
+        add('终止本条用例', 'stopped');
+      } else if (!request.reply) add('无法处理', 'blocked');
     }
 
     function handoffOverdue(request) {
@@ -2735,6 +2740,9 @@ ${buildVersionFields('batch')}
     }
 
     function handoffStatus(request) {
+      if (request.reply?.decision === 'attested') return '测试员已确认本步完成。';
+      if (request.reply?.decision === 'skipped') return '测试员已跳过本步，本步未核实。';
+      if (request.reply?.decision === 'stopped') return '测试员已终止本条用例。';
       if (handoffOverdue(request)) return '这条接管请求已超时，回复入口已关闭。';
       if (request.state === 'waiting') return request.reply?.decision === 'confirmed' ? '已收到确认，等待 Runner 继续。' : request.reply ? '已收到回复，等待执行器核对' : '待人工处理';
       if (request.state === 'blocked') return '这条接管请求已标记为受阻。';

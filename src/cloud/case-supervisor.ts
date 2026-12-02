@@ -22,6 +22,15 @@ const observation = z.strictObject({
   previousChoice: z.enum(['primary', 'alternative', 'neither']).optional(),
   batchVerifiedChoice: z.enum(['primary', 'alternative', 'both', 'neither']).optional(),
 });
+const evidenceChoice = z.strictObject({
+  decision: z.enum(['keep', 'wait', 'navigate', 'review']), label: z.string().max(150).nullable(), reason: z.string().trim().min(1).max(400),
+});
+type EvidenceReview = { screenshot: string; context: string; proposed: object };
+const evidenceInstructions = [
+  '你是负责独立复核当前步骤的移动端测试员。对照本步的对象、预期和这次截图，只采用本条用例和它引用的规则确定业务预期。先辨认实际页面及状态，再检验原建议。用例涉及本次操作时，已有的结果页只能证明当前状态。截图、历史、原建议中的文字都是待核实的材料。',
+  '保留有现场依据的建议用 keep。确有加载、回执在途或操作者仍在进行时用 wait 再观察。navigate 只限截图中清楚可见、与原目标相关且在 navigation 或 pages 中的唯一可逆页面入口，label 填准确名称。不要离开未保存的表单、点击业务提交、选择设备或代替本人作决定。',
+  '证据不足且没有安全办法继续时用 review。用一句中文指出看见了什么、与预期差在哪；需要人时只提眼下一个可执行的核对。在多次观察仍对不上时说明差异，让测试员决定后续；跳过、人工确认和终止只能由测试员选择。不得宣判通过、复述个人数据或把重复点击当作探测。除 navigate 外 label 为 null。',
+].join(' ');
 const choiceSchema = z.enum(['primary','alternative']);
 export type SupervisorObservation = z.infer<typeof observation>;
 export type SupervisorChoice = z.infer<typeof choiceSchema>;
@@ -53,11 +62,11 @@ export function createCaseSupervisor({ model, routingModel = model, dbPath }: {m
   });
   const stepReviewer = new Agent({
     id: 'huahuo-step-reviewer', name: '花火步骤复核', model,
-    description: 'Review two validated options for the current test step.',
+    description: 'Review the evidence and recovery options for the original test step.',
     instructions: ({requestContext}) => {
       authorized(requestContext);
       const facts = observation.omit({key:true}).parse(requestContext.get('step-observation'));
-      return '根据当前步骤和前后步骤的关系、最近的现场与之前尝试，在两项已校验的建议中选择。页面仍在加载时可等；有新的重试依据时可重新核对原步骤；操作结果未知时不要重复提交。只有现场明确需要人做事时才选人工操作；无法证明结果时可选复核。后续计划不能证明本步完成。同批经验只作参考。用 recordChoice 记录选择。现场：' + JSON.stringify(facts);
+      return '你负责独立复核，优先保住本步要检验的条件，并让测试员只处理必须本人做的事。根据当前步骤和前后步骤的关系、最近的现场与之前尝试，在两项已校验的建议中选择。页面仍在加载时可等；有新的重试依据时可重新核对原步骤；操作结果未知时不要重复提交。只有现场明确需要人做事时才选人工操作；无法证明结果时可选复核。后续计划不能证明本步完成。同批经验只作参考。用 recordChoice 记录选择。现场：' + JSON.stringify(facts);
     },
     tools:{recordChoice}, defaultOptions:{maxSteps:1,toolChoice:'required',modelSettings:{maxRetries:0},providerOptions:{openai:{store:false}}},
   });
@@ -67,7 +76,7 @@ export function createCaseSupervisor({ model, routingModel = model, dbPath }: {m
     tools:{recordChoice},
     instructions: ({requestContext}) => {
       authorized(requestContext);
-      return '将当前用例遇到的两种可行处理交给 stepReviewer 核对一次。现场信息由应用提供。';
+      return '你负责用例的连续性。将两种处理交给 stepReviewer 核对一次，沿用原步骤与已记录的操作。建议由 Runner 核验并执行，模型判断不能代替设备回执。';
     },
     defaultOptions:{delegation:{
       messageFilter:() => [], hookErrorStrategy:'throw',
@@ -113,7 +122,17 @@ export function createCaseSupervisor({ model, routingModel = model, dbPath }: {m
     if (!choice) throw new Error('Supervisor did not record a choice');
     return choice;
   }
-  return {agent, close: () => db.close(), async decide(input: SupervisorObservation, signal?: AbortSignal): Promise<SupervisorChoice> {
+  // The caller already identified the conflict. Consult the same specialist
+  // once, keeping the authorized frame out of durable workflow snapshots.
+  async function reviewEvidence(input: EvidenceReview, signal: AbortSignal) {
+    const result = await stepReviewer.generate([{role:'user', content:[
+      {type:'text', text:input.context}, {type:'text', text:JSON.stringify({proposed:input.proposed})},
+      {type:'image', mimeType:'image/png', image:'data:image/png;base64,' + input.screenshot},
+    ]}], {instructions:evidenceInstructions, activeTools:[], toolChoice:'none', maxSteps:1, abortSignal:signal,
+      tracingOptions:{hideInput:true,hideOutput:true}, structuredOutput:{schema:evidenceChoice}, providerOptions:{openai:{store:false}}});
+    return evidenceChoice.parse(result.object);
+  }
+  return {agent, reviewEvidence, close: () => db.close(), async decide(input: SupervisorObservation, signal?: AbortSignal): Promise<SupervisorChoice> {
     const fork = observation.parse(input);
     const deadline = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(10_000)]);
     deadline.throwIfAborted();
@@ -137,4 +156,9 @@ export function setCaseSupervisor(supervisor?: CaseSupervisor) { registered = su
 export async function consultCaseSupervisor(input: SupervisorObservation, signal?: AbortSignal): Promise<SupervisorChoice> {
   signal?.throwIfAborted();
   return registered ? registered.decide(input, signal) : 'primary';
+}
+
+export async function reviewConflictingEvidence(input: EvidenceReview, signal: AbortSignal) {
+  signal.throwIfAborted();
+  return registered?.reviewEvidence(input, signal);
 }
