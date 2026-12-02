@@ -218,7 +218,8 @@ func (r *stepRecovery) assess(ctx context.Context, kind string, alert *Alert) (p
 		return empty, err
 	}
 	readScene := func() (recoveryScene, error) {
-		snapshot, done := context.WithTimeout(ctx, 4*time.Second)
+		// Capture includes foreground and device identity checks on both sides.
+		snapshot, done := context.WithTimeout(ctx, 15*time.Second)
 		defer done()
 		screenshot, err := captureScoped(snapshot, r.session, scope)
 		if err != nil && snapshot.Err() == nil && !errors.Is(err, errInterrupted) && !errors.Is(err, ErrAppNotForeground) &&

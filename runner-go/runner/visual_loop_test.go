@@ -56,6 +56,34 @@ func newNavigationTest(t *testing.T, platform, label string) (*navigationPhone, 
 	return phone, j
 }
 
+type verifiedCapturePhone struct {
+	*navigationPhone
+	wantTime time.Duration
+}
+
+func (p verifiedCapturePhone) Screenshot(ctx context.Context) ([]byte, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) < p.wantTime {
+		return nil, context.DeadlineExceeded
+	}
+	return p.navigationPhone.Screenshot(ctx)
+}
+
+func TestVisualRecoveryAllowsTimeForScopedCapture(t *testing.T) {
+	session, j := newNavigationTest(t, protocol.Android, "录音列表")
+	phone := verifiedCapturePhone{navigationPhone: session, wantTime: 10 * time.Second}
+	requested := false
+	executor := Executor{Store: recoveryStore(t), Vision: func(_ context.Context, request protocol.VisionRequest) (protocol.VisionAssessment, error) {
+		requested = len(request.Screenshot) != 0
+		session.state["record-list"] = "我的录音"
+		return protocol.VisionAssessment{Decision: "report"}, nil
+	}}
+	result, err := executor.Execute(context.Background(), phone, &j)
+	if err != nil || result == nil || result.Verdict != "passed" || !requested {
+		t.Fatalf("scoped capture requested=%v result=%+v err=%v", requested, result, err)
+	}
+}
+
 func TestVisualLoopReobservesAndChecksOriginalAssertion(t *testing.T) {
 	for _, platform := range []string{protocol.Android, protocol.IOS} {
 		t.Run(platform, func(t *testing.T) {
