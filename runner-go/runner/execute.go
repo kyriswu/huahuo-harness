@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,6 +67,7 @@ var errNavigationUnverified = errors.New("未能核实指定页面是否已打�
 var errMissing = errors.New("the expected UI state could not be verified")
 var errTextMismatch = fmt.Errorf("%w: the visible text differs", errMissing)
 var errAmbiguousTap = errors.New("the tap target or outcome was not uniquely confirmed")
+var errNavigationAlreadyOpen = errors.New("已在目标页面，已核对约定标志，未再次点按入口。")
 var errPreexistingTapProof = errors.New("点击前已经满足预期结果，无法核实本次点击的效果。请指定操作后新出现的控件或变化后的值。")
 
 func (e Executor) append(j *Journal, kind, stepID, message string, advance bool) error {
@@ -74,7 +76,8 @@ func (e Executor) append(j *Journal, kind, stepID, message string, advance bool)
 
 func (e Executor) appendEvent(j *Journal, event protocol.Event, advance bool) error {
 	event.Sequence = len(j.Events) + 1
-	if advance && event.CompletionSource != "operator-confirmed" && j.VisualRecovery.AppliedRound > 0 && !j.VisualRecovery.Pending {
+	if advance && event.CompletionSource == "" && j.VisualRecovery.AppliedRound > 0 && !j.VisualRecovery.Pending &&
+		!j.Assignment.Job.Steps[j.Checkpoint].VerifyAction {
 		event.RecoveryReceipt = &protocol.RecoveryReceipt{Round: j.VisualRecovery.AppliedRound, Outcome: "verified"}
 	}
 	j.Events = append(j.Events, event)
@@ -83,7 +86,8 @@ func (e Executor) appendEvent(j *Journal, event protocol.Event, advance bool) er
 		j.PickerRecovery = pickerRecovery{}
 		j.SystemChoice, j.SystemChoiceReadOnly = "", false
 		j.PendingStep, j.HandoffID, j.HandoffUntil, j.HandoffClockOffsetMs = "", "", 0, 0
-		j.HandoffProof = nil
+		j.HandoffOrigin = nil
+		j.HandoffProof, j.HandoffActionEvidence = nil, ""
 		j.HandoffChallenge, j.HandoffPrevious, j.HandoffTransitions = "", "", 0
 		j.RecoveryAttempts, j.VisionRequested, j.PendingAlert, j.PendingTapProof = 0, false, false, false
 		j.HandoffViews, j.HandoffViewRevision = nil, 0
@@ -276,7 +280,11 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 	if e.Handoff == nil {
 		return errors.New("human handoff is unavailable")
 	}
+	var progress handoffProgress
+	captureOrigin := j.HandoffID == "" && j.HandoffUntil == 0 && step.Action == "handoff" && j.HandoffChallenge == ""
+	var actionStart *protocol.Step
 	if j.HandoffUntil == 0 {
+		actionStart = handoffActionStart(j)
 		if err := j.startHandoffDeadline(step); err != nil {
 			return err
 		}
@@ -299,6 +307,32 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 		var start time.Time
 		var h protocol.Handoff
 		var serverTime int64
+		// Sample before the first open. A resumed request may already have
+		// been acted on, so never fill in its starting state retrospectively.
+		if mode == "open" && captureOrigin {
+			captureOrigin = false
+			probe, cancel := context.WithTimeout(ctx, min(12*time.Second, time.Until(time.UnixMilli(j.HandoffUntil))))
+			if layout := readHandoffLayout(probe, session, j); layout != nil {
+				j.HandoffOrigin = layout.Marks
+				if err := e.Store.Save(j); err != nil {
+					cancel()
+					return h, err
+				}
+			}
+			cancel()
+		}
+		if mode == "open" && actionStart != nil {
+			probe, cancel := context.WithDeadline(ctx, time.UnixMilli(j.HandoffUntil))
+			atStart := handoffActionValue(probe, session, j, *actionStart)
+			cancel()
+			actionStart = nil
+			if atStart {
+				j.HandoffActionEvidence = "start"
+				if err := e.Store.Save(j); err != nil {
+					return h, err
+				}
+			}
+		}
 		for {
 			start = time.Now()
 			// At the deadline only read/settle the durable request. A prior
@@ -316,6 +350,10 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 				return h, ctx.Err()
 			}
 			var status *cloud.StatusError
+			if errors.As(err, &status) && (status.Status == 400 || status.Status == 412) &&
+				mode == "open" && j.HandoffChallenge == "pairing-button" && j.HandoffID == "" {
+				return h, errVisualReview
+			}
 			if errors.As(err, &status) && status.Status == 409 {
 				if mode == "expire" && deadlineReached() {
 					return h, errHandoffExpired
@@ -409,6 +447,7 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 			recoveringRead = mark.Phase == "recovering"
 		}
 	}
+	var unreadableSince time.Time
 	markRead := func(recovering bool, at time.Time) error {
 		if j.HandoffID == "" || recoveringRead == recovering {
 			return nil
@@ -417,6 +456,9 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 		phase, message := "waiting", "已恢复读取，手机上还没有出现完成标志，继续等待原操作。"
 		if recovering {
 			phase, message = "recovering", "暂时读不到手机。Runner 正在核验原步骤，这段时间计入执行耗时。"
+		}
+		if recovering && !progress.first.IsZero() && unreadableSince.IsZero() {
+			message = "页面变化后的自动核验已开始，这段时间计入执行耗时。"
 		}
 		return e.appendEvent(j, protocol.Event{Kind: "recovery", StepID: step.ID, Message: message,
 			HandoffRead: &protocol.HandoffRead{RequestID: j.HandoffID, Phase: phase, At: at.UnixMilli() + j.HandoffClockOffsetMs}}, false)
@@ -436,7 +478,6 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 		})
 	}
 	reportOverlay := e.explicitHandoffReporter(j, step.ID)
-	var unreadableSince time.Time
 	observed := func(recheck bool) (bool, error) {
 		if deadlineReached() {
 			return false, nil
@@ -474,7 +515,7 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 			}
 		case !done && (err == nil || errors.Is(err, ErrAppNotForeground)):
 			unreadableSince = time.Time{}
-			if clockErr := markRead(false, time.Now()); clockErr != nil {
+			if clockErr := markRead(!progress.first.IsZero() && err == nil, time.Now()); clockErr != nil {
 				return false, clockErr
 			}
 		}
@@ -537,6 +578,13 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 			if observedAt >= j.HandoffUntil {
 				return false, nil
 			}
+			if j.HandoffActionEvidence == "start" && handoffActionValue(probe, session, j, step) {
+				// A late corroborating frame cannot upgrade the earlier state
+				// receipt. When it is timely, record the time it actually finished.
+				if transitionAt := time.Now().UnixMilli(); transitionAt < j.HandoffUntil {
+					j.HandoffActionEvidence, observedAt = "transition", transitionAt
+				}
+			}
 			j.HandoffProof = &protocol.HandoffObservation{RequestID: j.HandoffID, ObservedAt: observedAt + j.HandoffClockOffsetMs}
 			if err := e.Store.Save(j); err != nil {
 				return false, err
@@ -545,6 +593,9 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 		return done, nil
 	}
 	guidance := handoffReviewTimer{}
+	_, supportsLayout := session.(layoutReader)
+	var nextIdleRead time.Time
+	woken := false
 	for ctx.Err() == nil {
 		wasAway := away
 		var opened *protocol.Handoff
@@ -567,7 +618,18 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 			}
 			opened = &initial
 		}
-		visible, observationErr := observed(false)
+		var visible bool
+		var observationErr error
+		idle := supportsLayout && step.Action == "handoff" && j.HandoffChallenge == "" && !away && !recoveringRead && progress.first.IsZero() && !j.HandoffNavigation
+		samplePhone := !idle || woken || !time.Now().Before(nextIdleRead)
+		if samplePhone {
+			visible, observationErr = observed(false)
+			delay := 15 * time.Second
+			if nextIdleRead.IsZero() {
+				delay = time.Second
+			}
+			nextIdleRead = time.Now().Add(delay)
+		}
 		var next *HumanChallenge
 		successor := j.HandoffID != "" && errors.As(observationErr, &next)
 		if observationErr != nil && !successor && (ctx.Err() != nil || j.HandoffID != "" || !errors.Is(observationErr, ErrSessionLost)) {
@@ -681,7 +743,21 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 				return err
 			}
 		}
-		if err := awaitHandoffChange(ctx, e.ScreenChanged, min(time.Second, time.Until(time.UnixMilli(j.HandoffUntil)))); err != nil {
+		if (samplePhone || freshRecheck || newReply) && !away && status.State == "waiting" && step.Action == "handoff" && j.HandoffChallenge == "" {
+			if err := progress.check(ctx, e, session, j, step, time.Now(), freshRecheck || newReply, func(recovering bool, at time.Time) error {
+				if recovering || unreadableSince.IsZero() {
+					return markRead(recovering, at)
+				}
+				return nil
+			}, func() bool {
+				h, err := apply("open")
+				return err == nil && h.State == "waiting" && h.RecheckRevision == j.HandoffViewRevision && (h.Reply == nil || h.Reply.Decision != "blocked") && !deadlineReached()
+			}); err != nil {
+				return err
+			}
+		}
+		woken, err = waitHandoffSignal(ctx, e.ScreenChanged, min(time.Second, time.Until(time.UnixMilli(j.HandoffUntil))))
+		if err != nil {
 			return err
 		}
 	}
@@ -941,7 +1017,8 @@ func (e Executor) Execute(ctx context.Context, session Session, j *Journal) (*pr
 				phase = "prepare"
 			}
 		}
-		if err != nil {
+		alreadyOpen := err == errNavigationAlreadyOpen
+		if err != nil && !alreadyOpen {
 			if ctx.Err() == nil && !errors.Is(err, ErrDeviceDisconnected) {
 				_ = e.failureWarning(j, step.ID, phase, err, "")
 			}
@@ -977,7 +1054,13 @@ func (e Executor) Execute(ctx context.Context, session Session, j *Journal) (*pr
 			if errors.As(err, &challenge) {
 				result.Message = challenge.Error()
 			}
-			if errors.Is(err, errPermissionNotObserved) || errors.Is(err, errPermissionChoiceUnverified) {
+			var mismatch *handoffMismatch
+			if errors.As(err, &mismatch) {
+				result.Verdict, result.Message, result.Screenshot = "inconclusive", mismatch.message, mismatch.image
+				if err := e.reviewFollowingAssertions(ctx, session, j); err != nil {
+					return nil, err
+				}
+			} else if errors.Is(err, errPermissionNotObserved) || errors.Is(err, errPermissionChoiceUnverified) || errors.Is(err, errVisualReview) {
 				result.Verdict, result.Message = "inconclusive", err.Error()
 			} else if errors.Is(err, errBusinessReview) {
 				result.Verdict, result.Message = "needs-review", err.Error()
@@ -1016,6 +1099,8 @@ func (e Executor) Execute(ctx context.Context, session Session, j *Journal) (*pr
 		message := "Step completed."
 		if external {
 			message = "原步骤允许核对状态。人工等待前此结果尚未出现，现已在同一页面单独核实，Runner 未再次点按。"
+		} else if alreadyOpen {
+			message = errNavigationAlreadyOpen.Error()
 		} else if step.Action == "typeText" {
 			message = "已在目标页面逐字核对输入结果。"
 		} else if wasPending {
@@ -1033,6 +1118,12 @@ func (e Executor) Execute(ctx context.Context, session Session, j *Journal) (*pr
 		if j.HandoffChallenge == manualVerificationKind {
 			event.Message = "操作员已在手机上核对约定结果，从原步骤继续。"
 			event.CompletionSource = "operator-confirmed"
+		} else if step.Action == "handoff" && step.VerifyAction {
+			if j.HandoffActionEvidence == "transition" {
+				event.CompletionSource, event.Message = "observed-transition", "已在本次人工请求前后核实同一控件由约定起点变为约定终点。"
+			} else {
+				event.Message = handoffStateOnly
+			}
 		} else if external {
 			event.CompletionSource = "observed-state"
 		}
@@ -1064,6 +1155,14 @@ func completedCaseResult(j *Journal) *protocol.Result {
 	// Include completed checkpoints after a restart. An unrelated later
 	// assertion cannot supply missing evidence for a particular tap.
 	for _, step := range j.Assignment.Job.Steps {
+		if step.Action == "handoff" && step.VerifyAction {
+			verified := slices.ContainsFunc(j.Events, func(event protocol.Event) bool {
+				return event.Kind == "step" && event.StepID == step.ID && event.CompletionSource == "observed-transition"
+			})
+			if !verified {
+				return &protocol.Result{Verdict: "inconclusive", StepID: step.ID, Message: handoffStateOnly}
+			}
+		}
 		if step.Action == "tap" && step.After == nil {
 			return &protocol.Result{
 				Verdict: "blocked", StepID: step.ID,

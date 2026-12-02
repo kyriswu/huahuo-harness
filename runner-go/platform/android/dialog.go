@@ -67,6 +67,9 @@ func permissionButton(id string) bool {
 	return slices.Contains([]string{"permission_allow_button", "permission_allow_always_button", "permission_allow_foreground_only_button", "permission_allow_one_time_button", "permission_deny_button", "permission_deny_dont_ask_again_button", "permission_allow_selected_button", "permission_allow_all_button"}, id)
 }
 
+// HasAppDialog checks an already scoped hierarchy without issuing another device read.
+func HasAppDialog(nodes []Node, owner string) bool { return readDialog(nodes, owner) != nil }
+
 func readDialog(nodes []Node, owner string) *Dialog {
 	if owner == miuiController {
 		return readMiuiPermission(nodes)

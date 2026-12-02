@@ -90,6 +90,7 @@ type Step struct {
 	RepeatSafe            bool            `json:"repeatSafe,omitempty"`
 	Purpose               string          `json:"purpose,omitempty"`
 	Prompt                string          `json:"prompt,omitempty"`
+	VerifyAction          bool            `json:"verifyAction,omitempty"`
 	ManualVerification    string          `json:"manualVerification,omitempty"`
 	CompletionDescription string          `json:"completionDescription,omitempty"`
 	WaitMs                int64           `json:"waitMs,omitempty"`
@@ -261,6 +262,7 @@ type VisionRequest struct {
 
 type VisionAssessment struct {
 	Decision           string `json:"decision"`
+	Disposition        string `json:"disposition,omitempty"`
 	Reason             string `json:"reason"`
 	ButtonLabel        string `json:"buttonLabel,omitempty"`
 	TargetText         string `json:"targetText,omitempty"`

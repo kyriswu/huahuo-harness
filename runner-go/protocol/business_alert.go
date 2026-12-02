@@ -48,6 +48,8 @@ type HumanChallenge struct{ Kind string }
 
 func (e *HumanChallenge) Error() string {
 	switch e.Kind {
+	case "pairing-button":
+		return "请核对本用例分配的硬件编号，按一下这台硬件的配对键。Runner 会重新读取手机上本步骤指定的结果。"
 	case "manual-verification":
 		return "Runner 无法核实当前步骤的结果，正在等待人工确认。"
 	case "picker":

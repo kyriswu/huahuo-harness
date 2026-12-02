@@ -1,4 +1,5 @@
 import { summarizeExecutions, type ExecutionSample } from './execution-summary.js';
+import { modelSafeText } from './model-context.js';
 import { permissionDescription, pickerDescription } from './case-system-surface.js';
 import { locatorDisplayText } from './chat-case-document.js';
 import type { AndroidBuild, AndroidManifest } from './android-builds.js';
@@ -29,6 +30,7 @@ const challengeInstructions: Record<HumanChallenge, string> = {
   biometric: '手机正在等待本人验证。请拿起测试手机，按系统提示完成指纹或人脸验证。无法验证时请反馈当前提示。',
   membership: '出现了会员开通提示。请保留现场，核对当前测试账号及用例要求的权益，并反馈核对结果。请勿为继续测试更改权益。',
   'manual-verification': '请查看设备，核对本步骤在手机上的实际结果。',
+  'pairing-button': '请核对本用例指定的实物编号和测试手机上的设备标识。两者一致后，按一次该实物的配对键。无法确定是哪台设备时，请反馈现场。',
   'unexpected-prompt': '当前步骤遇到了无法自动处理的弹窗。请查看测试手机，描述弹窗标题和可选操作。Runner 会保留当前步骤。',
 };
 const hardwareHashPattern = /^[a-f0-9]{64}$/;
@@ -115,6 +117,7 @@ export interface RunSummary {
   caseStartedAt?: number;
   humanRequests?: number;
   humanWaitMs?: number | null;
+  stepMonitoring?: {stepId: string; message: string};
   installPrompt?: { kind: NonNullable<JobEvent['installPrompt']>; instruction: string };
   job: Job;
   status: RunStatus;
@@ -328,6 +331,12 @@ const explicitOverlayHints = [
   '手机出现授权或同意请求。请按用例核对。如果没有指定选项，请保留弹窗并反馈。',
   '手机正在等待本人验证。请按用例处理指纹或人脸提示，再继续原操作。',
 ];
+const monitoringHints = ['Runner 正在核验当前页面是否达到本步目标。', '仍未看到本步完成标志，Runner 正在再次核验。'];
+function monitoringHint(message: string) {
+  return monitoringHints.some(hint => message === hint || message.startsWith(hint + ' 当前'));
+}
+const partialHandoffHint = '已进入另一页面，页面上仍有输入控件。请查看当前步骤还需要完成什么。';
+const originalHandoffHint = '已回到人工操作开始时的页面。';
 const explicitOverlayCleared = '刚才的授权或验证提示已消失，继续核对原操作。';
 
 function readHandoff(row: HandoffRow): HandoffState {
@@ -2019,6 +2028,9 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (challenge) {
         if (step.action === 'handoff' || mode !== 'open') return null;
         if (!this.isCurrentStep(job, stepId)) return null;
+        if (challenge === 'pairing-button' && (!isReadOnlyStep(step) || !this.db.prepare(`
+          SELECT 1 FROM harness_visual_turns WHERE run_id=? AND step_id=? AND situation='missing-target'
+            AND decision='report' AND label='pairing-button' AND outcome IS NULL`).get(runId, stepId))) return null;
         if (challenge === 'manual-verification' && (step.action !== 'tap' || !step.manualVerification)) return null;
       } else {
         const completed = this.db.prepare("SELECT count(*) AS count FROM harness_handoffs WHERE run_id=? AND state='completed' AND challenge IS NULL").get(runId) as { count: number };
@@ -2033,6 +2045,15 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         if (state === 'blocked') return { handoff: { ...prior, state }, created: false };
       }
       let prompt = step.action === 'handoff' ? step.prompt : challengeInstructions[challenge!];
+      if (challenge === 'pairing-button') {
+        const goal = job.businessContext?.goal;
+        const expected = step.action === 'assertText' ? step.expectedText : locatorDisplayText(step.target);
+        // Show approved case text in the operator prompt. The screenshot and the model's prose stay out of it.
+        if (goal && goal.length <= 200) prompt = '本次测试目标为「' + modelSafeText(goal) + '」。' + prompt;
+        prompt += expected && expected.length <= 160
+          ? '按完后 Runner 会核对手机是否显示「' + modelSafeText(expected) + '」。'
+          : '按完后 Runner 会复查步骤「' + step.id + '」指定的控件和完成条件。';
+      }
       if (step.action === 'tap' && challenge === 'manual-verification' && step.manualVerification) {
         prompt = '请在这台手机核对。' + step.manualVerification.replace(/[。.!！]+$/u, '') + '。符合要求后点「确认并继续」。无法完成可点「无法处理」。';
       }
@@ -2167,10 +2188,10 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (!handoff.challenge) {
         const latest = this.db.prepare(`SELECT json_extract(event_json,'$.message') AS hint FROM harness_events
           WHERE run_id=? AND json_extract(event_json,'$.stepId')=? AND json_extract(event_json,'$.kind')='recovery'
-          AND json_extract(event_json,'$.message') IN (?,?,?) ORDER BY sequence DESC LIMIT 1`)
-          .get(row.run_id, row.step_id, ...explicitOverlayHints, explicitOverlayCleared) as { hint: string } | undefined;
-        if (latest && latest.hint !== explicitOverlayCleared) {
-          return { ...handoff, prompt: latest.hint, guidance: handoff.prompt };
+          AND (json_extract(event_json,'$.message') IN (?,?,?,?,?,?,?) OR json_extract(event_json,'$.message') LIKE ? OR json_extract(event_json,'$.message') LIKE ?) ORDER BY sequence DESC LIMIT 1`)
+          .get(row.run_id, row.step_id, ...explicitOverlayHints, explicitOverlayCleared, ...monitoringHints, partialHandoffHint, originalHandoffHint, ...monitoringHints.map(hint => hint + ' 当前%')) as { hint: string } | undefined;
+        if (latest && latest.hint !== explicitOverlayCleared && latest.hint !== originalHandoffHint) {
+          return { ...handoff, prompt: latest.hint, guidance: handoff.prompt, ...(monitoringHint(latest.hint) ? {monitoring:true} : {}) };
         }
       }
       const guidance = readHandoffVisionGuidance(this.db, handoff.requestId, handoff.recheckRevision ?? 0);
@@ -2230,7 +2251,10 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       const existing = this.db.prepare('SELECT event_json FROM harness_events WHERE run_id=? AND sequence=?').get(runId, event.sequence);
       if (existing) {
         if (existing.event_json === encoded) return true;
-        // A previous Cloud may have accepted this same receipt without the optional waiting marker.
+        // A previous Cloud may have accepted a retry with only the new wire field omitted.
+        if (event.completionSource === 'observed-transition') {
+          return existing.event_json === encodePayload({ ...event, completionSource: undefined });
+        }
         return !!event.installPrompt && existing.event_json === encodePayload({ ...event, installPrompt: undefined });
       }
       if (event.installPrompt) {
@@ -2244,20 +2268,29 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       }
       if (event.handoffRead && !this.db.prepare(`SELECT 1 FROM harness_handoffs
         WHERE request_id=? AND run_id=? AND step_id=? AND opened_at IS NOT NULL`).get(event.handoffRead.requestId, runId, event.stepId ?? '')) return false;
-      if (event.completionSource === 'operator-confirmed') {
-        const job = JSON.parse(run.job_json) as Job;
-        const step = job.steps.find(step => step.id === event.stepId);
-        if (step?.action !== 'tap' || !step.manualVerification || !this.isCurrentStep(job, step.id) ||
-          !this.db.prepare(`SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND state='completed'
-            AND challenge='manual-verification' AND json_extract(reply_json,'$.decision')='confirmed'`).get(runId, step.id)) return false;
-      } else if (event.completionSource) {
+      if (event.completionSource) {
         const job = JSON.parse(run.job_json) as Job;
         const index = job.steps.findIndex(step => step.id === event.stepId);
         const step = job.steps[index];
-        const handoff = job.steps.slice(0, index).reverse().find(step => step.action === 'handoff');
-        if (step?.action !== 'tap' || !step.externalCompletion || !handoff || !this.isCurrentStep(job, step.id) ||
-          !this.db.prepare("SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND state='completed' AND challenge IS NULL")
-            .get(runId, handoff.id)) return false;
+        if (!step || !this.isCurrentStep(job, step.id)) return false;
+        if (event.completionSource === 'operator-confirmed') {
+          if (step.action !== 'tap' || !step.manualVerification || !this.db.prepare(`
+            SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND state='completed'
+              AND challenge='manual-verification' AND json_extract(reply_json,'$.decision')='confirmed'`).get(runId, step.id)) return false;
+        } else if (event.completionSource === 'observed-transition') {
+          const start = job.steps[index - 1];
+          if (step.action !== 'handoff' || !step.verifyAction || !step.expectedText || start?.action !== 'assertText' ||
+              (step.target.using !== 'id' && step.target.using !== 'accessibility id') ||
+              start.target.using !== step.target.using || start.target.value !== step.target.value ||
+              start.expectedText === step.expectedText || !this.db.prepare(`
+                SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND challenge IS NULL
+                  AND state='completed' AND opened_at IS NOT NULL`).get(runId, step.id)) return false;
+        } else {
+          const handoff = job.steps.slice(0, index).reverse().find(item => item.action === 'handoff');
+          if (step.action !== 'tap' || !step.externalCompletion || !handoff ||
+            !this.db.prepare("SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND state='completed' AND challenge IS NULL")
+              .get(runId, handoff.id)) return false;
+        }
       }
       if (event.kind === 'step' && this.db.prepare(
         "SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND challenge IS NOT NULL AND state<>'completed'",
@@ -2279,6 +2312,9 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       this.db.prepare(`
         INSERT INTO harness_events (run_id, sequence, event_json, diagnostic_context) VALUES (?, ?, ?, ?)
       `).run(runId, event.sequence, encoded, diagnosticContext);
+      if (event.kind === 'recovery' && event.stepId && monitoringHint(event.message)) {
+        this.db.prepare("UPDATE harness_handoffs SET last_progress_at=? WHERE run_id=? AND step_id=? AND state='waiting' AND challenge IS NULL").run(now, runId, event.stepId);
+      }
       if (event.kind === 'recovery' && event.stepId && pickerReturnHints.has(event.message)) {
         const job = JSON.parse(run.job_json) as Job;
         const step = job.steps.find(s => s.id === event.stepId);
@@ -2304,6 +2340,16 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
 
   // Older runners used "blocked" for both infrastructure failures and inconclusive observations.
   private classifyObservation(job: Job, result: JobResult, status: RunStatus): JobResult {
+    if (result.verdict === 'passed') {
+      // Legacy runners closed the request as soon as the end screen became readable.
+      // Opening it first (including behind an overlay) is no evidence of an action.
+      const unseen = job.steps.find(step => step.action === 'handoff' && step.verifyAction && !this.db.prepare(`
+        SELECT 1 FROM harness_events WHERE run_id=? AND json_extract(event_json,'$.stepId')=?
+          AND json_extract(event_json,'$.kind')='step' AND json_extract(event_json,'$.completionSource')='observed-transition'`
+      ).get(job.runId, step.id));
+      return unseen ? { ...result, verdict: 'inconclusive', stepId: unseen.id,
+        message: '接手时已看到完成页面，未观察到本次要求的操作。' } : result;
+    }
     if ((result.verdict !== 'blocked' && result.verdict !== 'needs-review') || !result.stepId || result.preparationIssue || job.buildCheckOnly ||
         iosConnectionCheckMode(job.runId, job.caseId)) return result;
     const step = job.steps.find(item => item.id === result.stepId);
@@ -2355,11 +2401,16 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       ? this.db.prepare(`SELECT json_extract(event_json,'$.installPrompt') AS kind, json_extract(event_json,'$.message') AS instruction
         FROM harness_events WHERE run_id=? AND json_extract(event_json,'$.kind') IN ('preparation','started')
         ORDER BY sequence DESC LIMIT 1`).get(row.run_id) as RunSummary['installPrompt'] : undefined;
+    const activeStep = row.status === 'running' && job.steps[row.completed_steps ?? 0];
+    const stepMonitoring = activeStep && this.db.prepare(`SELECT json_extract(event_json,'$.stepId') AS stepId, json_extract(event_json,'$.message') AS message
+      FROM harness_events WHERE run_id=? AND json_extract(event_json,'$.stepId')=? AND json_extract(event_json,'$.kind')='recovery'
+      ORDER BY sequence DESC LIMIT 1`).get(row.run_id, activeStep.id) as RunSummary['stepMonitoring'];
     if (result && row.has_screenshot !== undefined) {
       if (row.has_screenshot) result.screenshotScope ??= 'viewport';
       else delete result.screenshotScope;
     }
     return {
+      ...(stepMonitoring ? { stepMonitoring } : {}),
       ...(row.batch_id ? { batchId: row.batch_id } : {}),
       ...(row.completed_steps == null ? {} : { completedSteps: row.completed_steps }),
       ...(row.claimed_at == null ? {} : { claimedAt: row.claimed_at }),
@@ -2424,20 +2475,16 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           probeIssue = '窗口读取未核实到请求的实际传输方式，请检查连接与 Runner 版本后再试。';
         }
       }
-      // An observe-only handoff confirms the end screen, even when the test
-      // never exercised the action. Other checks may still run to completion.
-      const unseenAction = result.verdict === 'passed' && job.steps.find(step =>
-        step.action === 'handoff' && step.verifyAction && this.db.prepare(
-          "SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND challenge IS NULL AND state='completed' AND opened_at IS NULL"
-        ).get(runId, step.id));
-      const effectiveResult: JobResult = unseenAction ? { ...result, verdict: 'inconclusive', stepId: unseenAction.id,
-        message: '接手时已看到完成页面，未观察到本次要求的操作。' } : probeIssue ? { ...result, verdict: 'blocked', stepId: 'read-window', message: probeIssue } : unverifiedTap ? {
+      const effectiveResult: JobResult = probeIssue ? { ...result, verdict: 'blocked', stepId: 'read-window', message: probeIssue } : unverifiedTap ? {
         ...result, verdict: 'blocked', stepId: unverifiedTap.id,
         message: '已收到点击回执，但该步骤未配置点击后的验证条件，业务结果未核实。',
-      } : this.classifyObservation(job, result, row.status);
+      } : result.verdict === 'passed' ? result : this.classifyObservation(job, result, row.status);
+      // Preserve the Runner receipt. readSummary and statistics use the action evidence
+      // available when they are read, including a transition uploaded after the result.
       const encoded = encodePayload(effectiveResult);
       if (row.result_json !== null) {
         if (row.result_json === encoded || (Boolean(unverifiedTap) && row.result_json === encodePayload(result))) return true;
+        if (effectiveResult.verdict === 'passed' && row.result_json === encodePayload(this.classifyObservation(job, result, row.status))) return true;
         if (effectiveResult.preparationIssue === 'install-cancelled' &&
             row.result_json === encodePayload({ ...effectiveResult, preparationIssue: undefined })) return true;
         const stored = JSON.parse(row.result_json) as JobResult;
@@ -2515,12 +2562,13 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     `).get(runId, stepId));
   }
 
-  stepHasProofCondition(runId: string, stepId: string): boolean {
-    return Boolean(this.db.prepare(`
-      SELECT 1 FROM harness_runs r, json_each(r.job_json,'$.steps') s WHERE r.run_id=?
-        AND json_extract(s.value,'$.id')=?
-        AND (json_extract(s.value,'$.action')<>'tap' OR json_type(s.value,'$.after')='object') LIMIT 1
-    `).get(runId, stepId));
+  stepReceiptForMemory(runId: string, sequence: number) {
+    const row = this.db.prepare(`
+      SELECT r.job_json, json_extract(e.event_json,'$.completionSource') AS source
+      FROM harness_events e JOIN harness_runs r ON r.run_id=e.run_id
+      WHERE e.run_id=? AND e.sequence=? AND json_extract(e.event_json,'$.kind')='step'
+    `).get(runId, sequence) as { job_json: string; source: JobEvent['completionSource'] | null } | undefined;
+    return row && { job: JSON.parse(row.job_json) as Job, source: row.source };
   }
 
   listDiagnostics(filters: DiagnosticFilters, limit: number) {
@@ -2578,7 +2626,9 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       json_extract(job_json,'$.caseId') AS case_id, json_extract(job_json,'$.buildCheckOnly') AS check_only,
       json_extract(job_json,'$.versionConfig') AS version_config, json_extract(result_json,'$.verdict') AS verdict,
       CASE WHEN json_extract(result_json,'$.verdict') IN ('blocked','needs-review')
-        AND json_extract(result_json,'$.stepId') IS NOT NULL THEN 1 ELSE 0 END AS check_legacy
+        AND json_extract(result_json,'$.stepId') IS NOT NULL THEN 1
+        WHEN json_extract(result_json,'$.verdict')='passed' AND EXISTS (SELECT 1 FROM json_each(job_json,'$.steps')
+          WHERE json_extract(value,'$.action')='handoff' AND json_extract(value,'$.verifyAction')=1) THEN 1 ELSE 0 END AS check_legacy
       FROM harness_runs WHERE status <> 'queued' AND assigned_hardware_hash IS NOT NULL
         AND (:node IS NULL OR node_id=:node) ORDER BY queue_position DESC`);
     const legacy = this.db.prepare("SELECT job_json, json_remove(result_json,'$.screenshot') AS result_json FROM harness_runs WHERE run_id=?");

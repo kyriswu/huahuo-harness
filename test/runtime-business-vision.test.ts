@@ -5,6 +5,50 @@ import { modelSafeText } from '../src/cloud/model-context.js';
 import { assessDeviceScreen, constrainVisualDecision } from '../src/cloud/vision.js';
 import { visualRequestSchema, jobStepSchema } from '../src/shared/protocol.js';
 
+test('visual reports distinguish a concrete pairing cue from evidence for later review', async (t) => {
+  for (const [key, value] of Object.entries({ HARNESS_VISION_RECOVERY: '1', HARNESS_VISION_MODEL: 'openai/offline-test', OPENAI_API_KEY: 'fixture' })) {
+    const previous = process.env[key]; process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  const request = visualRequestSchema.parse({ protocolVersion: 1, nodeId: 'fixture', runId: 'case', leaseToken: '392da001-1d1b-4bae-a731-afccd3137132',
+    stepId: 'connected', kind: 'missing-target', screenshot: 'iVBORw0KGgo=', round: 1 });
+  const step = jobStepSchema.parse({ action: 'assertText', id: 'connected', target: { using: 'id', value: 'status' }, expectedText: '03 号硬件已连接' });
+  let decision = 'handoff';
+  let label: string | null = 'pairing-button';
+  let reason = '请测试员按一下硬件配对键。';
+  t.mock.method(Agent.prototype, 'generate', async () => ({ object: { decision, reason, label } }));
+  assert.deepEqual(await assessDeviceScreen(request, step), { decision: 'report', reason, disposition: 'pairing-button' });
+  for (const unrelated of [
+    { action: 'tap', id: 'pair-submit', target: { using: 'id', value: 'submit' } },
+    { action: 'assertVisible', id: 'invoice', target: { using: 'id', value: 'receipt' } },
+  ]) {
+    assert.equal((await assessDeviceScreen(request, jobStepSchema.parse(unrelated))).disposition, 'needs-review');
+  }
+  const modelPage = jobStepSchema.parse({ action: 'assertVisible', id: 'model', target: { using: 'id', value: 'model-info' } });
+  const rule = (text: string) => ({ goal: '核对型号', passCondition: '显示指定型号', rules: [{ source: '用例适用的说明书', text }] });
+  assert.equal((await assessDeviceScreen(request, modelPage, undefined, undefined, rule('检查型号前，短按一次配对键。'))).disposition, 'pairing-button');
+  assert.equal((await assessDeviceScreen(request, modelPage, undefined, undefined, rule('禁止按下配对键。'))).disposition, 'needs-review');
+  const prohibited = { ...rule('本轮禁止按配对键。'), goal: '核对已配对设备型号' };
+  assert.equal((await assessDeviceScreen(request, modelPage, undefined, undefined, prohibited)).disposition, 'needs-review');
+  label = 'factory-reset';
+  assert.equal((await assessDeviceScreen(request, step)).disposition, 'needs-review');
+  decision = 'review'; label = null; reason = '证据不足，当前页面没有可核对的设备型号。';
+  assert.deepEqual(await assessDeviceScreen(request, step), { decision: 'report', reason, disposition: 'needs-review' });
+  decision = 'report';
+  assert.equal((await assessDeviceScreen(request, step)).disposition, 'needs-review');
+  reason = '当前没有可执行的现场动作。';
+  assert.equal((await assessDeviceScreen(request, step)).disposition, 'needs-review');
+  reason = '请测试员按一下硬件配对键';
+  assert.deepEqual(await assessDeviceScreen(request, step), { decision: 'report', reason, disposition: 'pairing-button' });
+  assert.equal((await assessDeviceScreen(request, modelPage, undefined, undefined, prohibited)).disposition, 'needs-review');
+  for (const other of ['请测试员不要按一下硬件配对键。', '页面引用了“请测试员按一下硬件配对键”。', '请测试员按一下硬件配对键，再恢复出厂设置。']) {
+    reason = other;
+    assert.notEqual((await assessDeviceScreen(request, step)).disposition, 'pairing-button');
+  }
+  reason = '目标控件在已读取的页面中缺失。';
+  assert.deepEqual(await assessDeviceScreen(request, step), { decision: 'report', reason });
+});
+
 test('vision receives the approved goal, sourced rule, pass condition and current observation without leaking test credentials', async (t) => {
   const env = { HARNESS_VISION_RECOVERY:'1', HARNESS_VISION_MODEL:'openai/offline-test', OPENAI_API_KEY:'offline-fixture' };
   for (const [key, value] of Object.entries(env)) {

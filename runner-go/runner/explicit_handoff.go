@@ -3,15 +3,48 @@ package runner
 import (
 	"context"
 	"slices"
+	"time"
 
 	"huahuo.dev/harness/runner/protocol"
 )
 
 const (
+	handoffStateOnly  = "已核实约定的结束状态，缺少本次人工操作经过的证据。"
 	overlayPermission = "手机出现授权或同意请求。请按用例核对。如果没有指定选项，请保留弹窗并反馈。"
 	overlayBiometric  = "手机正在等待本人验证。请按用例处理指纹或人脸提示，再继续原操作。"
 	overlayCleared    = "刚才的授权或验证提示已消失，继续核对原操作。"
 )
+
+// A signed assertion immediately before the handoff can name its starting
+// value. Positions, missing elements and unrelated page text cannot identify
+// the same control across a change of state.
+func handoffActionStart(j *Journal) *protocol.Step {
+	steps, i := j.Assignment.Job.Steps, j.Checkpoint
+	if i <= 0 || i >= len(steps) {
+		return nil
+	}
+	before, after := &steps[i-1], &steps[i]
+	if after.Action != "handoff" || !after.VerifyAction || before.Action != "assertText" || before.Target != after.Target ||
+		(after.Target.Using != "id" && after.Target.Using != "accessibility id") ||
+		before.ExpectedText == nil || after.ExpectedText == nil || *before.ExpectedText == "" || *after.ExpectedText == "" ||
+		*before.ExpectedText == *after.ExpectedText {
+		return nil
+	}
+	return before
+}
+
+// The frame reader requires an unlocked, unobscured app and a unique match.
+// Persist only the phase of the observation, never the control's contents.
+func handoffActionValue(ctx context.Context, session Session, j *Journal, step protocol.Step) bool {
+	probe, cancel := context.WithTimeout(ctx, time.Duration(step.TimeoutMs)*time.Millisecond)
+	defer cancel()
+	frame, err := markerFrame(probe, session, j, []protocol.Locator{step.Target}, step.ExpectedText)
+	if err != nil || probe.Err() != nil || len(frame) != 1 {
+		return false
+	}
+	match, err := matchingElement(frame[0], step.ExpectedText, true)
+	return err == nil && match != nil && match.Ref != ""
+}
 
 func explicitHandoffOverlay(events []protocol.Event, stepID string) string {
 	for i := len(events) - 1; i >= 0; i-- {
@@ -79,12 +112,14 @@ func explicitHandoffObserved(ctx context.Context, session Session, j *Journal, s
 		return false, err
 	}
 	alert, err := current()
-	if err != nil {
+	if err != nil || (alert != nil && step.Action != "handoff") {
+		// A pairing-button request expects the original page behind any
+		// dialog. Only an explicit handoff may name a target inside a modal.
 		return false, err
 	}
 	scope := stepRecovery{journal: j, session: session}
 	if alert == nil {
-		target, err := readProof(ctx, session, j.Assignment.Job.AppID, step.Target, step.ExpectedText, true)
+		target, err := readProof(ctx, session, j.Assignment.Job.AppID, step.Target, step.ExpectedText, step.Action == "handoff")
 		if err != nil {
 			return false, err
 		}

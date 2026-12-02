@@ -370,7 +370,7 @@ export const jobEventSchema = z.strictObject({
   diagnostic: runnerDiagnosticSchema.optional(),
   transport: z.enum(['wired', 'wifi']).optional(),
   appProcess: z.enum(['same', 'restarted', 'crashed', 'unknown']).optional(),
-  completionSource: z.enum(['observed-state', 'operator-confirmed']).optional(),
+  completionSource: z.enum(['observed-state', 'observed-transition', 'operator-confirmed']).optional(),
   handoffRead: z.strictObject({ requestId: z.uuid(), phase: z.enum(['recovering', 'waiting']),
     at: z.number().int().nonnegative().max(8_640_000_000_000_000) }).optional(),
   recoveryReceipt: z.strictObject({ round: visualRound, outcome: z.literal('verified') }).optional(),
@@ -431,7 +431,7 @@ export const heartbeatSchema = z.strictObject({ ...runner, devices: z.array(devi
   preparedRequests: z.array(preparationRequestSchema).max(32).default([]),
 });
 export const leaseSchema = z.strictObject(lease);
-const humanChallengeSchema = z.enum(['permission', 'picker', 'biometric', 'membership', 'unexpected-prompt', 'manual-verification']);
+const humanChallengeSchema = z.enum(['permission', 'picker', 'biometric', 'membership', 'unexpected-prompt', 'manual-verification', 'pairing-button']);
 export type HumanChallenge = z.infer<typeof humanChallengeSchema>;
 const handoffObservationSchema = z.strictObject({ requestId: z.uuid(), observedAt: z.number().int().positive() });
 export const handoffRequestSchema = z.strictObject({
@@ -454,7 +454,7 @@ export const handoffStateSchema = z.strictObject({
   state: z.enum(['waiting', 'completed', 'expired', 'blocked']),
   expiresAt: z.number().int().positive(),
   recheckRevision: z.number().int().nonnegative().optional(), reminderCount: z.number().int().nonnegative().optional(),
-  lastReminderAt: z.number().int().nonnegative().optional(), guidance: z.string().max(600).optional(),
+  monitoring: z.boolean().optional(), lastReminderAt: z.number().int().nonnegative().optional(), guidance: z.string().max(600).optional(),
   reply: handoffReplySchema.extend({ source: handoffReplySourceSchema }).optional(),
 });
 export const reconnectRequestSchema = z.strictObject({ ...lease, hardwareHash: hardwareHashSchema });
@@ -504,6 +504,7 @@ export const visualRequestSchema = z.strictObject({
 });
 export const visualAssessmentSchema = z.object({
   decision: z.enum(['wait', 'dismiss', 'navigate', 'report']),
+  disposition: z.enum(['pairing-button', 'needs-review']).optional(),
   reason: z.string().trim().min(1).max(400), buttonLabel: z.string().max(150).optional(), targetText: navigationLabel.optional(),
   recheckIfUnchanged: z.literal(true).optional(),
 });

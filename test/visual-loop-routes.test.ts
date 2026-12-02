@@ -43,7 +43,7 @@ test('authenticated visual rounds use fresh images, bounded case memory and only
   const lease = { runId: assignment.job.runId, leaseToken: assignment.leaseToken };
   const png = (frame: number) => Buffer.from([137,80,78,71,13,10,26,10,frame]).toString('base64');
   const base = { ...lease, stepId: 'target', kind: 'missing-target', screenshot: png(1) };
-  let decision = 'wait', label: string | null = null;
+  let decision = 'wait', reason = '测试判断', label: string | null = null;
   let alternative: { decision:string; label:string|null } | undefined;
   let modelUnavailable = false;
   let whileThinking: (() => Promise<void>) | undefined;
@@ -54,7 +54,7 @@ test('authenticated visual rounds use fresh images, bounded case memory and only
     calls.push({ prompt: messages[0].content[0].text, image: messages[0].content[1].image });
     if (modelUnavailable) throw new Error('fixture rate limit');
     await whileThinking?.();
-    return { object: { decision, reason: '测试判断', label, ...(alternative ? {alternative} : {}) } };
+    return { object: { decision, reason, label, ...(alternative ? {alternative} : {}) } };
   });
   const assess = async (options: object) => (await (await run('vision', { ...base, ...options })).json()).assessment;
   assert.equal((await run('events', { ...lease, event: { kind:'step', stepId:'verified', sequence:1, message:'fixture checked' } })).status,200);
@@ -198,6 +198,33 @@ test('authenticated visual rounds use fresh images, bounded case memory and only
   assert.equal(calls.length, previousCalls, 'no extra model calls or visual turns for a duplicate');
   assert.equal((await run('result', {...lease,result:{verdict:'blocked',message:'fixture end'}})).status, 200);
   assert.equal((await post(endpoint, {...observation,turnId:'165337c9-72cb-446d-a633-169de87e8202'})).status, 409);
+
+  // Replay the original provider response through the real visual-turn and handoff routes.
+  const pairingSteps = ['status', 'model'].map(id => ({ id, action: 'assertText',
+    target: { using: 'id', value: id }, expectedText: id === 'status' ? '03 号硬件已连接' : 'H3' }));
+  assert.equal((await post('/batches', { batchId: 'pair-replay', deviceId: device, platform: 'android', appId: 'com.example.test',
+    title: '检查配对后的型号', cases: [{ caseId: 'fixture', steps: pairingSteps }] })).status, 202);
+  const pair = assignmentSchema.parse((await (await run('claim', { hardwareHashes: [device], supportsHandoff: true })).json()).assignment);
+  const pairLease = { runId: pair.job.runId, leaseToken: pair.leaseToken };
+  const view = (stepId: string) => ({ ...pairLease, stepId, kind: 'missing-target', round: 1, screenshot: png(17) });
+  const request = (stepId: string, mode: 'open' | 'observe') => run('handoff', { ...pairLease, stepId, mode, challenge: 'pairing-button' });
+
+  decision = 'report'; label = null; reason = '请测试员按一下硬件配对键';
+  assert.equal((await (await run('vision', view('status'))).json()).assessment.disposition, 'pairing-button');
+  const first = (await (await request('status', 'open')).json()).handoff;
+  assert.equal(first.state, 'waiting');
+  assert.equal((await (await request('status', 'open')).json()).handoff.requestId, first.requestId);
+  assert.equal((await (await request('status', 'observe')).json()).handoff.state, 'completed');
+  assert.equal((await run('events', { ...pairLease, event: { kind: 'step', stepId: 'status', sequence: 1, message: '已核对连接状态' } })).status, 200);
+
+  decision = 'review'; reason = '证据不足，现场没有可执行的动作';
+  assert.equal((await (await run('vision', view('model'))).json()).assessment.disposition, 'needs-review');
+  assert.equal((await request('model', 'open')).status, 412);
+  assert.equal((await run('result', { ...pairLease, result: { verdict: 'inconclusive', stepId: 'model', message: reason } })).status, 200);
+  const summary = await app.request('http://localhost' + apiPrefix + '/runs/' + pair.job.runId, {headers:{authorization:'Bearer '+operator}});
+  const { run: finished } = await summary.json();
+  assert.equal(finished.humanRequests, 1);
+  assert.equal(finished.result.verdict, 'inconclusive');
 });
 
 test('only a bounded sequence with explicit read-only navigation is accepted', () => {

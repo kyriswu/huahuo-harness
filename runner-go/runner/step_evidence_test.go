@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"huahuo.dev/harness/runner/protocol"
 )
@@ -260,6 +261,110 @@ func TestInputRequiresNewExactTextAndDoesNotRepeatOnResume(t *testing.T) {
 			}
 			if err != nil || result == nil || result.Verdict != want || p.writes != writes {
 				t.Fatalf("got %#v, %v, writes=%d", result, err, p.writes)
+			}
+		})
+	}
+}
+
+func TestNavigationFromDeviceDetails(t *testing.T) {
+	for _, platform := range []string{protocol.Android, protocol.IOS} {
+		for _, scenario := range []string{"already open", "opens during assessment", "open normally", "must tap", "both markers visible", "wrong model", "pending tap", "further assertion fails"} {
+			t.Run(platform+"/"+scenario, func(t *testing.T) {
+				open := step("open-details", "tap")
+				open.Purpose, open.TimeoutMs = "navigation", 12
+				model := "Fixture 03"
+				details := step("hardware-model", "assertText")
+				details.ExpectedText, details.TimeoutMs = &model, 12
+				open.After = &details.Target
+				j := journal(open, details)
+				j.Assignment.Job.Platform = platform
+				p := &explicitHandoffPhone{recoverySession: recoverySession{foreground: fixtureApp,
+					screenshot: func() ([]byte, error) { return fixturePNG(t), nil }}}
+				p.state = map[string]string{details.ID: model}
+				want, taps, calls := "passed", 0, 0
+				switch scenario {
+				case "already open":
+					j.Assignment.Job.Recovery.MaxAttempts = 1
+				case "opens during assessment":
+					delete(p.state, details.ID)
+					j.Assignment.Job.Recovery.MaxAttempts = 1
+					calls = 1
+				case "open normally":
+					delete(p.state, details.ID)
+					p.state[open.ID] = "打开详情"
+					p.tap = func(context.Context, string) error { p.state[details.ID] = model; return nil }
+					taps = 1
+				case "must tap":
+					open.Purpose = ""
+					j.Assignment.Job.Steps[0] = open
+					want = "failed"
+				case "both markers visible":
+					p.state[open.ID] = "打开详情"
+					want = "blocked"
+				case "wrong model":
+					p.state[details.ID] = "Fixture 04"
+					want = "failed"
+				case "pending tap":
+					j.PendingStep, j.PendingTapProof = open.ID, true
+				case "further assertion fails":
+					next := step("firmware", "assertVisible")
+					next.TimeoutMs = 12
+					j.Assignment.Job.Steps = append(j.Assignment.Job.Steps, next)
+					want = "failed"
+				}
+				asked := 0
+				e := Executor{Store: recoveryStore(t), Vision: func(context.Context, protocol.VisionRequest) (protocol.VisionAssessment, error) {
+					asked++
+					if scenario == "opens during assessment" {
+						p.state[details.ID] = model
+					}
+					return protocol.VisionAssessment{Decision: "report"}, nil
+				}}
+				result, err := e.Execute(t.Context(), p, &j)
+				if err != nil || result == nil || result.Verdict != want || len(p.taps) != taps || asked != calls {
+					t.Fatalf("result=%+v err=%v taps=%v assessments=%d", result, err, p.taps, asked)
+				}
+				if scenario == "further assertion fails" && result.StepID != "firmware" {
+					t.Fatal(result)
+				}
+				observed := false
+				for _, ev := range j.Events {
+					if ev.Kind == "step" && ev.StepID == open.ID {
+						observed = strings.Contains(ev.Message, "已在目标页面")
+					}
+				}
+				if observed != (scenario == "already open" || scenario == "opens during assessment" || scenario == "further assertion fails") {
+					t.Fatalf("navigation receipt: %+v", j.Events)
+				}
+			})
+		}
+	}
+}
+
+func TestPreopenedPageNeedsStableUnobscuredEvidence(t *testing.T) {
+	for _, scene := range []string{"another app", "lock during read", "permission over details", "model changes during read"} {
+		t.Run(scene, func(t *testing.T) {
+			open := step("open-details", "tap")
+			model := "Fixture 03"
+			check := step("model", "assertText")
+			check.ExpectedText = &model
+			open.Purpose, open.After = "navigation", &check.Target
+			j := journal(open, check)
+			phone := &explicitHandoffPhone{recoverySession: recoverySession{foreground: fixtureApp}}
+			phone.state = map[string]string{"model": model}
+			switch scene {
+			case "another app":
+				phone.foreground = "com.example.other"
+			case "lock during read":
+				phone.afterFind = func() { phone.locked = true }
+			case "permission over details":
+				phone.afterFind = func() { phone.alert = &Alert{Kind: "permission"} }
+			case "model changes during read":
+				phone.afterFind = func() { phone.state["model"] = "Fixture 04" }
+			}
+			r := stepRecovery{step: open, journal: &j, session: phone}
+			if r.checkNavigationDestination(t.Context(), time.Second) == errNavigationAlreadyOpen {
+				t.Fatal("accepted a stale or covered destination")
 			}
 		})
 	}

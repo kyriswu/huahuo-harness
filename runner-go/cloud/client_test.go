@@ -272,3 +272,43 @@ func TestLongHandoffCapabilityOnClaimAndAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTransitionReceiptDowngradesOnlyAfterSchemaRejection(t *testing.T) {
+	for _, tc := range []struct {
+		source        string
+		status, calls int
+	}{
+		{"observed-transition", 200, 1},
+		{"observed-transition", 400, 2},
+		{"observed-transition", 409, 1},
+		{"observed-state", 400, 1},
+	} {
+		t.Run(tc.source+"/"+strconv.Itoa(tc.status), func(t *testing.T) {
+			client, err := New("https://harness.example.test", "qa-runner", strings.Repeat("t", 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := protocol.Event{Kind: "step", StepID: "pair", Sequence: 3, Message: "已记录本步现场", CompletionSource: tc.source}
+			calls := 0
+			client.http.Transport = transport(func(r *http.Request) (*http.Response, error) {
+				var wire struct{ Event protocol.Event }
+				if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+					t.Fatal(err)
+				}
+				want, code := event, tc.status
+				if calls > 0 {
+					want.CompletionSource, code = "", 200
+				}
+				if wire.Event != want {
+					t.Fatalf("unexpected receipt: %+v", wire.Event)
+				}
+				calls++
+				return &http.Response{StatusCode: code, Body: http.NoBody}, nil
+			})
+			err = client.Event(t.Context(), protocol.Lease{}, event)
+			if calls != tc.calls || (err == nil) != (tc.status == 200 || tc.calls == 2) {
+				t.Fatalf("calls=%d err=%v", calls, err)
+			}
+		})
+	}
+}

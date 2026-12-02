@@ -120,6 +120,42 @@ func (r stepRecovery) useAttempt(message string) error {
 	return r.executor.append(r.journal, "recovery", r.step.ID, message, false)
 }
 
+var legacyPairingStep = regexp.MustCompile(`(?i)配对|配對|蓝牙|藍牙|(?:硬件|设备).{0,8}(?:连接|绑定)|(?:连接|绑定).{0,8}(?:硬件|设备)|bluetooth|(?:^|[^a-z])pair(?:ed|ing)?(?:$|[^a-z])`)
+
+var legacyPairingProhibition = regexp.MustCompile(`(?i)(?:禁止|不得|请勿|不要|不能|不可|无需)\s*(?:短按|按)[^。，；]{0,18}配对键|(?:do not|must not|never) press\b[^.,;]{0,30}\bpairing (?:button|key)\b`)
+var legacyReviewReason = regexp.MustCompile(`^(?:当前|目前|现有|现场)?(?:证据(?:不足|不够)|(?:没有|无)可(?:现场)?执行的?(?:现场)?(?:操作|动作))`)
+
+// Older visual reports have only a reason. Only the original, affirmative
+// one-button cue may request a handoff; the cloud still authorizes the open.
+func (r stepRecovery) legacyReportDisposition(reason string) string {
+	reason = strings.TrimSuffix(strings.TrimSpace(reason), "。")
+	if reason != "请测试员按一下硬件配对键" {
+		if legacyReviewReason.MatchString(reason) {
+			return "needs-review"
+		}
+		return ""
+	}
+	step := r.step
+	if step.Action != "assertText" && step.Action != "assertVisible" && step.Action != "wait" {
+		return "needs-review"
+	}
+	goal := []string{step.ID, step.Target.Value}
+	if step.ExpectedText != nil {
+		goal = append(goal, *step.ExpectedText)
+	}
+	if business := r.journal.Assignment.Job.BusinessContext; business != nil {
+		if legacyPairingProhibition.MatchString(business.Goal) || legacyPairingProhibition.MatchString(business.PassCondition) ||
+			slices.ContainsFunc(business.Rules, func(rule protocol.BusinessRule) bool { return legacyPairingProhibition.MatchString(rule.Text) }) {
+			return "needs-review"
+		}
+		goal = append(goal, business.Goal, business.PassCondition)
+	}
+	if slices.ContainsFunc(goal, legacyPairingStep.MatchString) {
+		return "pairing-button"
+	}
+	return "needs-review"
+}
+
 func (r *stepRecovery) assess(ctx context.Context, kind string, alert *Alert) (protocol.VisionAssessment, error) {
 	var empty protocol.VisionAssessment
 	state := &r.journal.VisualRecovery
@@ -242,9 +278,16 @@ func (r *stepRecovery) assess(ctx context.Context, kind string, alert *Alert) (p
 		if ctx.Err() != nil {
 			return empty, ctx.Err()
 		}
-		return empty, errors.Join(errVisualUnavailable, r.executor.append(r.journal, "warning", r.step.ID, "云端视觉判断未返回可用结果，正在按原条件复核。", false))
+		if saveErr := r.executor.append(r.journal, "warning", r.step.ID, "云端视觉判断未返回可用结果，正在按原条件复核。", false); saveErr != nil {
+			return empty, saveErr
+		}
+		return empty, errVisualUnavailable
 	}
-	if assessment.Decision == "navigate" {
+	if kind == "missing-target" && alert == nil && assessment.Decision == "report" && assessment.Disposition == "" &&
+		assessment.ButtonLabel == "" && assessment.TargetText == "" {
+		assessment.Disposition = r.legacyReportDisposition(assessment.Reason)
+	}
+	if assessment.Decision == "navigate" || (assessment.Decision == "report" && assessment.Disposition == "pairing-button") {
 		r.observation = request.Screenshot
 	}
 	reason := shortText(strings.Join(strings.Fields(assessment.Reason), " "), 360)
@@ -758,21 +801,6 @@ func (r stepRecovery) waitForCurrentView(ctx context.Context, timeout time.Durat
 func (r stepRecovery) find(ctx context.Context, timeout time.Duration, expected *string, unique bool) (*Element, error) {
 	for changedDialogs := 0; ; {
 		element, err := r.findInApp(ctx, timeout, expected, unique)
-		if err == errMissing {
-			if reader, ok := r.session.(interface{ CheckReadablePage(context.Context) error }); ok {
-				verify, cancel := context.WithTimeout(ctx, timeout)
-				err = reader.CheckReadablePage(verify)
-				if err == nil {
-					// The target may have appeared while checking page readability.
-					element, err = observeTarget(verify, r.session, r.journal.Assignment.Job.AppID, r.step.Target, expected, unique)
-					if element == nil && err == nil {
-						err = errMissing
-					}
-					element, err = r.checkObservedView(verify, element, err)
-				}
-				cancel()
-			}
-		}
 		if errors.Is(err, errNewOverlay) && ctx.Err() == nil && r.journal.PendingStep == "" && !r.journal.VisualRecovery.Pending &&
 			changedDialogs < max(1, r.policy().MaxAttempts) {
 			changedDialogs++
@@ -844,12 +872,42 @@ func (r stepRecovery) observeStep(ctx context.Context, timeout, readBudget time.
 	return r.checkObservedView(ctx, element, err)
 }
 
+// Only a navigation prerequisite may be satisfied by arriving early. The
+// destination must be unambiguous and the entry control absent in the same view.
+func (r stepRecovery) checkNavigationDestination(ctx context.Context, timeout time.Duration) error {
+	step, j := r.step, r.journal
+	if step.Purpose != "navigation" || step.Action != "tap" || step.After == nil || step.Target == *step.After ||
+		step.ManualVerification != "" || step.Permission != nil || step.Picker != nil || step.ExternalCompletion != nil || step.RepeatSafe ||
+		j.PendingStep != "" || j.HandoffChallenge != "" {
+		return nil
+	}
+	probe, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	expected := tapExpectedText(j, step)
+	frame, err := markerFrame(probe, r.session, j, []protocol.Locator{*step.After, step.Target}, expected)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, ErrSessionLost) || errors.Is(err, ErrDeviceDisconnected) || errors.Is(err, ErrAppNotForeground) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	if err != nil || probe.Err() != nil || len(frame) != 2 || len(frame[1]) != 0 {
+		return nil
+	}
+	found, err := matchingElement(frame[0], expected, true)
+	if err == nil && found != nil && found.Ref != "" {
+		return errNavigationAlreadyOpen
+	}
+	return nil
+}
+
 func (r stepRecovery) findInApp(ctx context.Context, timeout time.Duration, expected *string, unique bool) (*Element, error) {
 	app := r.journal.Assignment.Job.AppID
 	state := &r.journal.VisualRecovery
 	retriedRead := false
 	readBudget := timeout
-	for ctx.Err() == nil {
+	var unresolved error
+	for ctx.Err() == nil && unresolved == nil {
 		element, err := r.observeStep(ctx, timeout, readBudget, expected, unique)
 		readBudget = timeout
 		if ctx.Err() != nil {
@@ -875,10 +933,14 @@ func (r stepRecovery) findInApp(ctx context.Context, timeout time.Duration, expe
 			return element, err
 		}
 		if state.Pending {
-			return nil, errInterrupted
+			unresolved = errInterrupted
+			break
 		}
 		if err == errTextMismatch {
 			return nil, err
+		}
+		if destination := r.checkNavigationDestination(ctx, timeout); destination != nil {
+			return nil, destination
 		}
 		// A completed negative observation can fail an assertion. A timeout or
 		// unreadable tree cannot, even if the visual budget is exhausted.
@@ -886,14 +948,15 @@ func (r stepRecovery) findInApp(ctx context.Context, timeout time.Duration, expe
 		assessment, err := r.assess(ctx, "missing-target", nil)
 		if errors.Is(err, errSeenRecoveryScene) {
 			if !r.canRecheckScene() {
-				return nil, lastObservation
+				unresolved = lastObservation
+				break
 			}
 			if err := r.recheckScene(); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		if errors.Is(err, errVisualUnavailable) {
+		if err == errVisualUnavailable {
 			if err := r.navigationScope(ctx); err != nil {
 				return nil, err
 			}
@@ -901,10 +964,17 @@ func (r stepRecovery) findInApp(ctx context.Context, timeout time.Duration, expe
 			if proofErr == nil || !missingProof(proofErr) {
 				return element, proofErr
 			}
-			return nil, err
+			unresolved = err
+			break
 		}
 		if err != nil {
 			return nil, err
+		}
+		// The signed destination can already be visible after the model returns.
+		if assessment.Decision == "navigate" || assessment.Decision == "report" {
+			if destination := r.checkNavigationDestination(ctx, timeout); destination != nil {
+				return nil, destination
+			}
 		}
 		switch assessment.Decision {
 		case "wait":
@@ -940,10 +1010,58 @@ func (r stepRecovery) findInApp(ctx context.Context, timeout time.Duration, expe
 		case "report":
 			// The phone can change while the model is responding. Its report
 			// cannot settle the assertion without a final local observation.
-			return r.waitForCurrentView(ctx, timeout, expected, unique)
+			element, err := r.waitForCurrentView(ctx, timeout, expected, unique)
+			if !missingProof(err) || err == errTextMismatch {
+				return element, err
+			}
+			if assessment.Disposition == "" {
+				unresolved = err
+				break
+			}
+			if assessment.Disposition != "pairing-button" || r.executor.Handoff == nil ||
+				(r.step.Action != "wait" && r.step.Action != "assertVisible" && r.step.Action != "assertText") {
+				unresolved = errVisualReview
+				break
+			}
+			// Only ask for the physical action while the same app screen still
+			// calls for it. Keep a stale recommendation in the report.
+			probe, cancel := context.WithTimeout(ctx, 4*time.Second)
+			latest, err := captureScoped(probe, r.session, r.navigationScope)
+			cancel()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if errors.Is(err, ErrSessionLost) || errors.Is(err, ErrDeviceDisconnected) || errors.Is(err, ErrAppNotForeground) || errors.Is(err, errNewOverlay) {
+				return nil, err
+			}
+			if err != nil || !sameRecoveryView(r.observation, latest) {
+				return nil, errVisualReview
+			}
+			return nil, &HumanChallenge{Kind: "pairing-button"}
 		default:
-			return nil, lastObservation
+			unresolved = lastObservation
 		}
 	}
-	return nil, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if reader, ok := r.session.(interface{ CheckReadablePage(context.Context) error }); ok && unresolved == errMissing {
+		verify, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		if err := reader.CheckReadablePage(verify); err != nil {
+			return nil, err
+		}
+		// The entry may have appeared while checking page readability.
+		element, err := observeTarget(verify, r.session, app, r.step.Target, expected, unique)
+		element, err = r.checkObservedView(verify, element, err)
+		if element != nil || err != nil {
+			return element, err
+		}
+	}
+	// Only a missing entry or unconfirmed recovery tap reaches this read-only
+	// exit. Device, journal and session errors take their own paths above.
+	if destination := r.checkNavigationDestination(ctx, timeout); destination != nil {
+		return nil, destination
+	}
+	return nil, unresolved
 }

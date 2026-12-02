@@ -140,17 +140,26 @@ export function caseReportEvidence(entry: BatchRecord['cases'][number]) {
   }
   const receipts: Record<number, Array<{ label: string; value: string }>> = {};
   const interrupted = new Set<string>();
+  let unverifiedAction = false;
   for (const event of entry.recoveryEvents ?? []) {
     if (!event.stepId) continue;
     if (event.kind === 'warning' || event.kind === 'recovery') interrupted.add(event.stepId);
     if (event.kind !== 'step') continue;
     const index = entry.case.steps.findIndex(s => s.id === event.stepId);
     const step = entry.case.steps[index];
-    if (!step || (step.action !== 'handoff' && !(step.action === 'tap' && step.externalCompletion) && !interrupted.has(step.id) && !event.recoveryReceipt)) continue;
+    if (!step) continue;
+    const laterAssertion = unverifiedAction && (step.action === 'assertText' || step.action === 'assertVisible');
+    if (step.action !== 'handoff' && !(step.action === 'tap' && step.externalCompletion) &&
+        !laterAssertion && !interrupted.has(step.id) && !event.recoveryReceipt) continue;
     const expectation = stepExpectation(step, entry.case.steps[index + 1]);
     const details = [];
     if (step.action === 'handoff') {
       details.push({ label: '原定人工操作', value: step.prompt });
+      if (step.verifyAction) {
+        const observed = event.completionSource === 'observed-transition';
+        if (!observed) unverifiedAction = true;
+        details.push({ label: '本次操作', value: observed ? '已核实用例约定的起点和完成状态。' : '仅核实了完成状态，本次操作经过未能核实。' });
+      }
       if (step.completionDescription) details.push({ label: '约定完成标志', value: step.completionDescription });
     }
     if (step.action === 'tap' && step.externalCompletion) {

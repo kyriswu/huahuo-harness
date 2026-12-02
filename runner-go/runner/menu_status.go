@@ -128,6 +128,9 @@ func (m *MenuMonitor) journal(j *Journal) {
 			if j.HandoffChallenge != "" {
 				t.instruction = (&HumanChallenge{Kind: j.HandoffChallenge}).Error()
 				t.completion = "在手机上处理提示后回到花火，Runner 会继续核对原步骤。"
+				if j.HandoffChallenge == "pairing-button" {
+					t.completion = handoffMenuProof(step)
+				}
 				if j.HandoffChallenge == "picker" && step.Picker != nil {
 					item := step.Picker.Label
 					if item == "" {

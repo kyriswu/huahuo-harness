@@ -204,7 +204,7 @@ function phoneLoginWithChecks(input: ChatInput, text: string, index: number, sou
     index, input, text, source, source, sourceName, handoff);
 }
 
-const liveStateInstruction = '按用例目标区分操作经过和结果状态。起始页、空字段的占位文字只在用例明确要求检查时才是断言。用例要求从特定状态实际完成操作时，采用素材中已证实且填写后仍可辨认的起点和结束标志。若需本人先回到起点，使用现有 handoff 等到该标志出现，再进入原操作。现场已经满足业务目标时，检查已有证据能证明哪一步；不能据此推断发生了哪次提交。handoff 需要检验本次操作经过时填 verifyAction=true，只需达到某个状态时省略。本人操作只提示剩余事项，保留已填对的数据，账号不明时先核对。';
+const liveStateInstruction = '按用例目标区分操作经过和结果状态。起始页、空字段的占位文字只在用例明确要求检查时才是断言。用例要求从特定状态实际完成操作时，采用素材中已证实且填写后仍可辨认的起点和结束标志。若需本人先回到起点，使用现有 handoff 等到该标志出现，再进入原操作。现场已经满足业务目标时，检查已有证据能证明哪一步；不能据此推断发生了哪次提交。handoff 需要检验本次操作经过时填 verifyAction=true，只需达到某个状态时省略。如果用例明确要求核对起点，且素材给出同一稳定控件 ID 的起止文字，则在 handoff 前紧邻设置起点 assertText，并在 handoff.expectedText 填写结束文字。保留后续独立断言。本人操作只提示剩余事项，保留已填对的数据，账号不明时先核对。';
 const contextInstruction = 'businessContext 只记录与本条用例相关的目标、通过条件和产品规则。goal 和 passCondition 从本条原文逐字摘录；没有明确表述时返回 null。rules 逐条引用明确的产品要求或该型号的操作说明，text 必须是完整原句，保留适用条件和否定词，source 使用对应文件名、当前用例来源或「本条用例」。资料未给规则就填 []。相邻用例、受测状态、执行历史不是本条的业务规则。';
 
 function hasRuleQuote(material: string, quote: string) {

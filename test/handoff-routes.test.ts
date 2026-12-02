@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createHonoServer } from '@mastra/deployer/server';
 import { mastra } from '../src/mastra/index.js';
+import { getCaseAgentMemory } from '../src/cloud/agent-runtime.js';
+import { HarnessCaseMemory } from '../src/cloud/case-memory.js';
 import { apiPrefix, assignmentSchema, maxHandoffWaitMs, protocolVersion } from '../src/shared/protocol.js';
 
 const operator = 'o'.repeat(32);
@@ -162,6 +164,33 @@ test('the authenticated Admin and Feishu callback store on the same request, and
     kind: 'step', sequence: 1, stepId: 'focus', message: '操作员已在手机上核对约定结果', completionSource: 'operator-confirmed',
   } })).status, 200);
   assert.equal((await run('result', { ...manualLease, result: { verdict: 'passed', message: 'done' } })).status, 200);
+  const caseMemory = new HarnessCaseMemory(env.HARNESS_DB_PATH);
+  t.after(() => caseMemory.close());
+  const facts = t.mock.method(getCaseAgentMemory(), 'record', async () => {});
+  const target = { using: 'id', value: 'status' };
+  for (const source of ['state-only', 'observed-transition', 'legacy-replay'] as const) {
+    const steps = [
+      { id: 'start', action: 'assertText', target, expectedText: '未配对' },
+      { id: 'pair', action: 'handoff', target, expectedText: '已配对', prompt: '请进行首次配对。', verifyAction: true },
+    ];
+    assert.equal((await send('/batches', { ...batch, batchId: source, cases: [{ caseId: 'pair-case', steps }] })).status, 202);
+    const { job, leaseToken } = assignmentSchema.parse((await (await run('claim', { hardwareHashes: [deviceId], supportsHandoff: true })).json()).assignment);
+    const lease = { runId: job.runId, leaseToken };
+    const remembered = () => caseMemory.context(job, 'start', [], source).upcoming[0].previouslyVerifiedInThisCaseVersion;
+    assert.equal((await run('events', { ...lease, event: { kind: 'step', sequence: 1, stepId: 'start', message: '核实起点' } })).status, 200);
+    for (const mode of ['open', 'observe']) assert.equal((await run('handoff', { ...lease, stepId: 'pair', mode })).status, 200);
+    assert.equal(remembered(), undefined);
+    const event = { kind: 'step', sequence: 2, stepId: 'pair', message: '核实终点' };
+    if (source === 'legacy-replay') assert.equal((await run('events', { ...lease, event })).status, 200);
+    const completionSource = source === 'state-only' ? undefined : 'observed-transition';
+    assert.equal((await run('events', { ...lease, event: { ...event, completionSource } })).status, 200);
+    assert.equal(remembered(), source === 'observed-transition' ? true : undefined);
+    assert.equal(facts.mock.calls.some(call => {
+      const [fact] = call.arguments;
+      return fact?.runId === job.runId && fact.stepId === 'pair' && fact.kind === 'step-verified';
+    }), source === 'observed-transition');
+    assert.equal((await run('result', { ...lease, result: { verdict: 'passed', message: 'done' } })).status, 200);
+  }
   const longBatch = { ...batch, batchId: 'long-handoff', cases: [{ ...batch.cases[0], humanWaitMs: maxHandoffWaitMs }] };
   assert.equal((await send('/batches', longBatch)).status, 202);
   const claim = { hardwareHashes: [deviceId], supportsHandoff: true, claimRequests: { [deviceId]: randomUUID() } };

@@ -11,11 +11,12 @@ import (
 const manualVerificationKind = "manual-verification"
 
 var errChallengeUnverified = errors.New("当前手机现场仍需人工判断，保留原步骤和记录，请复核后继续。")
+var errVisualReview = errors.New("当前证据不足以核实本步骤的预期结果，已保留现场记录供复核。")
 var errBusinessReview = errors.New("执行中出现会员开通提示。请核对当时的测试账号和权益，再判断产品是否符合本条用例。")
 
 func knownChallenge(kind string) bool {
 	switch kind {
-	case "permission", "picker", "biometric", "membership", "unexpected-prompt", manualVerificationKind:
+	case "permission", "picker", "biometric", "membership", "unexpected-prompt", "pairing-button", manualVerificationKind:
 		return true
 	}
 	return false
@@ -88,6 +89,11 @@ func pickerPermission(ctx context.Context, session Session, j *Journal, ui alert
 }
 
 func challengeCleared(ctx context.Context, session Session, j *Journal, inspectPicker bool, pickerPending func(context.Context, bool) error) (bool, error) {
+	if j.HandoffChallenge == "pairing-button" {
+		// The physical button has no system dialog to dismiss. Wait for the
+		// original signed device condition, including its expected text.
+		return explicitHandoffObserved(ctx, session, j, j.Assignment.Job.Steps[j.Checkpoint], nil)
+	}
 	ui, ok := session.(alertSession)
 	if !ok {
 		return false, errChallengeUnverified
@@ -332,7 +338,11 @@ func (e Executor) resumeHumanStep(ctx context.Context, session Session, j *Journ
 		}
 		j.HandoffUntil = 0
 		j.HandoffProof = nil
-		if err := e.append(j, "recovery", step.ID, "已在手机核实提示消失并返回目标应用，继续检查原业务条件。", false); err != nil {
+		message := "已在手机核实提示消失并返回目标应用，继续检查原业务条件。"
+		if j.HandoffChallenge == "pairing-button" {
+			message = "手机已显示本步骤约定的结果，继续按原用例核对。"
+		}
+		if err := e.append(j, "recovery", step.ID, message, false); err != nil {
 			return err
 		}
 	}

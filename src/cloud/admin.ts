@@ -1051,7 +1051,7 @@ ${buildVersionFields('batch')}
       }
       const replied = request?.reply;
       const instruction = locked ? '请解锁 ' + device.name + ' 并回到测试页面。'
-        : replied ? (replied.decision === 'blocked' ? '已告知 Runner 无法处理。' : replied.decision === 'confirmed' ? '已收到确认，等待 Runner 继续。' : 'Runner 正在核对操作结果。') : request?.prompt;
+        : request?.monitoring ? request.prompt : replied ? (replied.decision === 'blocked' ? '已告知 Runner 无法处理。' : replied.decision === 'confirmed' ? '已收到确认，等待 Runner 继续。' : 'Runner 正在核对操作结果。') : request?.prompt;
       if (instruction) box.append(element('strong', instruction));
       if (locked) box.append(element('p', '解锁后会重新检查当前步骤。', 'subline'));
       if (!request) return box;
@@ -1349,7 +1349,7 @@ ${buildVersionFields('batch')}
         }
         if (review && (review.stepLabel || review.stepId)) task.append(element('span', review.stepLabel || review.stepId, 'subline'));
         const caption = [review || batch?.status === 'needs-review' ? '需人工复核' : device.status === 'offline' ? '等待重连' : device.status === 'unauthorized' ? '等待授权' :
-          device.status === 'waiting-human' ? (device.locked ? '等待解锁' : device.install ? '等待安装确认' : '等待人工') :
+          device.request?.monitoring && !device.locked && !device.install ? '正在核验' : device.status === 'waiting-human' ? (device.locked ? '等待解锁' : device.install ? '等待安装确认' : '等待人工') :
           device.runId ? '执行中' : batch?.status === 'queued' ? '排队中' : '批次进行中'];
         if (device.progress) {
           const {done, total, unit} = device.progress;
@@ -1373,6 +1373,7 @@ ${buildVersionFields('batch')}
         if (usualReconnect && device.detail) extra.append(element('p', device.detail));
         if (device.request && !device.request.reply) extra.append(element('p', '连接后继续 · ' + device.request.prompt), fieldLink(device.request, '反馈现场'));
       } else if (device.attention) next.prepend(renderDeviceAttention(device, extra));
+      else if (device.stepMonitoring && device.runId) next.append(element('strong', '正在核验 · ' + device.stepMonitoring.stepId), element('p', device.stepMonitoring.message, 'subline'));
       else if ((device.preparation74 || device.testConnection) && !review) next.prepend(iphoneConnectionGuide(device, extra));
       else if (!device.runId && device.detail && device.status !== 'ready' && !review)
         next.prepend(element('p', device.detail, 'fleet-note'));
@@ -1465,9 +1466,9 @@ ${buildVersionFields('batch')}
         const canPrepare = !active && !helperApproval && canPrepareDevice(device, status);
         const preparation74 = canPrepare && !review && connected && !locked && hasPreparation74(device)
           ? (retried74Preparations.get(device.id) === primary ? 'retried' : 'first') : undefined;
-        if (run && connected) status = (request && !request.reply) || locked || install ? 'waiting-human' : 'running';
+        if (run && connected) status = (request && !request.monitoring && !request.reply) || locked || install ? 'waiting-human' : 'running';
         const attention = Boolean(request || install || run && locked);
-        const needsAction = Boolean(helperApproval || request && !request.reply || install || locked || run && !connected || status === 'unauthorized' || device.businessReviewPending ||
+        const needsAction = Boolean(helperApproval || request && !request.monitoring && !request.reply || install || locked || run && !connected || status === 'unauthorized' || device.businessReviewPending ||
           (canPrepare && status === 'blocked') || (device.testConnection?.state === 'ready' && device.testConnection.reason !== 'usb-passed'));
         const waitIndex = step ? run.job.steps.indexOf(step) + 1 : 0;
         groups.get(primary).devices.push({
@@ -1476,7 +1477,7 @@ ${buildVersionFields('batch')}
           connectionLabel: connectionLabel(device, connected), screen: deviceScreenStatus(device), nodeId: primary,
           previousDetail: status === 'offline' || preparation74 ? device.detail : undefined, runnerOffline: groups.get(primary).online === false,
           wirelessReconnect: teamChoices.get(device.id) || device.wirelessReconnect,
-          status, readiness: device.readiness, detail, canPrepare, preparation74, connected, locked, request, install, testConnection: device.testConnection,
+          status, stepMonitoring: run?.stepMonitoring, readiness: device.readiness, detail, canPrepare, preparation74, connected, locked, request, install, testConnection: device.testConnection,
           goal: request && run.job.businessContext?.goal, proof: request && handoffProof(step),
           attention, needsAction, waitStep: waitIndex ? '第 ' + waitIndex + ' / ' + run.job.steps.length + ' 步' : '', replyError: request && handoffs.errors.get(request.requestId),
           others: others.map((node) => groups.get(node.id)?.name || node.name || node.id).join('、'),

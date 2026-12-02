@@ -164,9 +164,9 @@ type stateMarkerReader interface {
 	StateMarkerFrame(context.Context, []protocol.Locator) ([][]Element, error)
 }
 
-func markerFrame(ctx context.Context, session Session, j *Journal, locators []protocol.Locator) ([][]Element, error) {
+func markerFrame(ctx context.Context, session Session, j *Journal, locators []protocol.Locator, anchorText *string) ([][]Element, error) {
 	app := j.Assignment.Job.AppID
-	if bulk, ok := session.(stateMarkerReader); ok {
+	if bulk, ok := session.(stateMarkerReader); ok && !slices.ContainsFunc(locators, func(l protocol.Locator) bool { return l.Using != "id" }) {
 		return bulk.StateMarkerFrame(ctx, locators)
 	}
 	if clear, err := clearMarkerScreen(ctx, session, app); err != nil || !clear {
@@ -180,7 +180,7 @@ func markerFrame(ctx context.Context, session Session, j *Journal, locators []pr
 		}
 		parts[i] = elements
 	}
-	anchor, err := readProof(ctx, session, app, locators[0], nil, true)
+	anchor, err := readProof(ctx, session, app, locators[0], anchorText, true)
 	if err != nil || anchor == nil || len(parts[0]) != 1 || anchor.Ref == "" || anchor.Ref != parts[0][0].Ref {
 		return nil, err
 	}
@@ -195,7 +195,7 @@ func readMarkers(ctx context.Context, session Session, j *Journal, steps []proto
 	for _, step := range steps {
 		locators = append(locators, *step.After)
 	}
-	frame, err := markerFrame(ctx, session, j, locators)
+	frame, err := markerFrame(ctx, session, j, locators, nil)
 	if err != nil || len(frame) != len(locators) || len(frame[0]) != 1 || !frame[0][0].Visible || frame[0][0].Ref == "" {
 		return nil, err
 	}

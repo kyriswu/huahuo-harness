@@ -36,30 +36,32 @@ type Journal struct {
 	PickerRecovery           pickerRecovery      `json:"pickerRecovery,omitzero"`
 	SystemChoiceReadOnly     bool                `json:"systemChoiceReadOnly,omitempty"` // Expired lease was renewed to verify an earlier tap.
 	// A sent intent prevents replay. Only an acknowledged choice has a successful driver receipt.
-	SystemChoice         string                       `json:"systemChoice,omitempty"`
-	PendingTapProof      bool                         `json:"pendingTapProof,omitempty"`
-	PendingAlert         bool                         `json:"pendingAlert,omitempty"`
-	RecoveryAttempts     int                          `json:"recoveryAttempts,omitempty"`
-	VisionRequested      bool                         `json:"visionRequested,omitempty"`
-	VisualRecovery       VisualRecovery               `json:"visualRecovery,omitempty"`
-	PendingStep          string                       `json:"pendingStep,omitempty"`
-	HandoffProof         *protocol.HandoffObservation `json:"handoffProof,omitempty"`
-	HandoffClockOffsetMs int64                        `json:"handoffClockOffsetMs,omitempty"`
-	HandoffUntil         int64                        `json:"handoffUntil,omitempty"`
-	HandoffID            string                       `json:"handoffId,omitempty"`
-	HandoffHomeAttempt   bool                         `json:"handoffHomeAttempt,omitempty"`
-	HandoffHomeArrived   bool                         `json:"handoffHomeArrived,omitempty"`
-	HandoffViewRevision  int                          `json:"handoffViewRevision,omitempty"`
-	HandoffNavSent       string                       `json:"handoffNavSent,omitempty"`
-	HandoffNavOrigin     string                       `json:"handoffNavOrigin,omitempty"`
-	HandoffNavArrived    bool                         `json:"handoffNavArrived,omitempty"`
-	HandoffViews         []string                     `json:"handoffViews,omitempty"`
-	HandoffNavigation    bool                         `json:"handoffNavigation,omitempty"`
-	HandoffPrevious      string                       `json:"handoffPrevious,omitempty"`
-	HandoffTransitions   int                          `json:"handoffTransitions,omitempty"`
-	HandoffChallenge     string                       `json:"handoffChallenge,omitempty"` // Retained until the original step is verified.
-	Events               []protocol.Event             `json:"events,omitempty"`
-	Result               *protocol.Result             `json:"result,omitempty"`
+	SystemChoice          string                       `json:"systemChoice,omitempty"`
+	PendingTapProof       bool                         `json:"pendingTapProof,omitempty"`
+	PendingAlert          bool                         `json:"pendingAlert,omitempty"`
+	RecoveryAttempts      int                          `json:"recoveryAttempts,omitempty"`
+	VisionRequested       bool                         `json:"visionRequested,omitempty"`
+	VisualRecovery        VisualRecovery               `json:"visualRecovery,omitempty"`
+	PendingStep           string                       `json:"pendingStep,omitempty"`
+	HandoffOrigin         []string                     `json:"handoffOrigin,omitempty"`
+	HandoffActionEvidence string                       `json:"handoffActionEvidence,omitempty"`
+	HandoffProof          *protocol.HandoffObservation `json:"handoffProof,omitempty"`
+	HandoffClockOffsetMs  int64                        `json:"handoffClockOffsetMs,omitempty"`
+	HandoffUntil          int64                        `json:"handoffUntil,omitempty"`
+	HandoffID             string                       `json:"handoffId,omitempty"`
+	HandoffHomeAttempt    bool                         `json:"handoffHomeAttempt,omitempty"`
+	HandoffHomeArrived    bool                         `json:"handoffHomeArrived,omitempty"`
+	HandoffViewRevision   int                          `json:"handoffViewRevision,omitempty"`
+	HandoffNavSent        string                       `json:"handoffNavSent,omitempty"`
+	HandoffNavOrigin      string                       `json:"handoffNavOrigin,omitempty"`
+	HandoffNavArrived     bool                         `json:"handoffNavArrived,omitempty"`
+	HandoffViews          []string                     `json:"handoffViews,omitempty"`
+	HandoffNavigation     bool                         `json:"handoffNavigation,omitempty"`
+	HandoffPrevious       string                       `json:"handoffPrevious,omitempty"`
+	HandoffTransitions    int                          `json:"handoffTransitions,omitempty"`
+	HandoffChallenge      string                       `json:"handoffChallenge,omitempty"` // Retained until the original step is verified.
+	Events                []protocol.Event             `json:"events,omitempty"`
+	Result                *protocol.Result             `json:"result,omitempty"`
 }
 
 // Local to the current checkpoint. A dispatched navigation is never replayed.
@@ -158,6 +160,10 @@ func (j *Journal) validate() error {
 	}
 	if j.HandoffChallenge != "" && (!knownChallenge(j.HandoffChallenge) || j.Checkpoint == len(a.Job.Steps) || a.Job.Steps[j.Checkpoint].Action == "handoff") {
 		return errors.New("journal has an inconsistent challenge checkpoint")
+	}
+	if j.HandoffActionEvidence != "" && (j.HandoffUntil == 0 || handoffActionStart(j) == nil ||
+		(j.HandoffActionEvidence != "start" && (j.HandoffActionEvidence != "transition" || j.HandoffProof == nil))) {
+		return errors.New("journal has inconsistent handoff action evidence")
 	}
 	if p := j.HandoffProof; p != nil && (j.HandoffUntil <= 0 || !leaseToken.MatchString(p.RequestID) || p.RequestID != j.HandoffID || p.ObservedAt <= 0 || p.ObservedAt >= j.HandoffUntil+j.HandoffClockOffsetMs) {
 		return errors.New("journal has an inconsistent handoff observation")

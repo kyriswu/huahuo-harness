@@ -7,7 +7,7 @@ import type { HandoffState, Job, JobEvent, JobStep, VisualAssessment } from '../
 // phone transition is accepted, an unverified action requires a fresh observation.
 export function invalidatePendingVisualActions(db: DatabaseSync, runId: string) {
   db.prepare(`UPDATE harness_visual_turns SET decision='wait',label=NULL,page_index=NULL
-    WHERE run_id=? AND outcome IS NULL AND decision IN ('dismiss','navigate')`).run(runId);
+    WHERE run_id=? AND outcome IS NULL AND (decision IN ('dismiss','navigate') OR (decision='report' AND label='pairing-button'))`).run(runId);
 }
 
 export const handoffReminderMs = 5 * 60_000;
@@ -15,13 +15,19 @@ export const handoffReminderMs = 5 * 60_000;
 type HandoffStep = Extract<JobStep, { action: 'handoff' }>;
 
 function proofKey(job: Job, batchId: string | null, step: HandoffStep) {
-  return createHash('sha256').update(JSON.stringify([batchId ? ['batch', batchId] : ['run', job.runId], step.target, step.expectedText ?? null])).digest('hex');
+  const scope = batchId ? ['batch', batchId] : ['run', job.runId];
+  const proof = [scope, step.target, step.expectedText ?? null];
+  if (step.verifyAction) {
+    const start = job.steps[job.steps.findIndex(s => s.id === step.id) - 1];
+    proof.push('observed-transition', step.prompt, start?.action === 'assertText' ? start.expectedText : null);
+  }
+  return createHash('sha256').update(JSON.stringify(proof)).digest('hex');
 }
 
 type Situation = 'missing-target' | 'unexpected-alert';
 type Outcome = 'target-still-missing' | 'alert-still-present' | 'screen-changed' | 'action-unavailable';
 type Decision = 'wait' | 'dismiss' | 'navigate' | 'report';
-type VisualSuggestion = { decision: Decision; targetText?: string; buttonLabel?: string };
+type VisualSuggestion = Pick<VisualAssessment, 'decision' | 'targetText' | 'buttonLabel' | 'disposition'>;
 
 const observedOutcomes = new Set<Outcome>(['target-still-missing', 'alert-still-present', 'screen-changed', 'action-unavailable']);
 const maxRounds = 3;
@@ -39,6 +45,8 @@ function replaySuggestion(turn: Turn, job: Job): VisualAssessment | undefined {
     if (targetText) return { decision: 'navigate', targetText, reason };
   } else if (turn.decision === 'dismiss') {
     if (turn.label) return { decision: 'dismiss', buttonLabel: turn.label, reason };
+  } else if (turn.decision === 'report' && (turn.label === 'needs-review' || turn.label === 'pairing-button')) {
+    return { decision: 'report', disposition: turn.label, reason };
   } else if (turn.decision) {
     return { decision: turn.decision, reason };
   }
@@ -98,10 +106,12 @@ export class HarnessCaseMemory {
     `);
   }
 
-  rememberHandoff(job: Job, step: HandoffStep, requestId: string, batchId: string | null = null) {
+  rememberHandoff(job: Job, step: HandoffStep, requestId: string, batchId: string | null = null, source?: JobEvent['completionSource']) {
+    if (step.verifyAction && source !== 'observed-transition') return;
     this.db.prepare(`
-      INSERT OR IGNORE INTO harness_verified_handoffs (request_id,app_id,platform,case_id,case_version,policy_version,proof,observed_at)
+      INSERT INTO harness_verified_handoffs (request_id,app_id,platform,case_id,case_version,policy_version,proof,observed_at)
       VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(request_id) DO UPDATE SET proof=excluded.proof WHERE proof<>excluded.proof
     `).run(requestId, job.appId, job.platform, job.caseId, job.caseVersion, job.policyVersion, proofKey(job, batchId, step), Date.now());
   }
 
@@ -197,7 +207,8 @@ export class HarnessCaseMemory {
     // Never persist free-form reasons or screenshot data. A custom page is a reference into this immutable job.
     const { decision, targetText, buttonLabel } = suggestion;
     const label = decision === 'navigate' && visualNavigationLabels.some(known => known === targetText) ? targetText
-      : decision === 'dismiss' && buttonLabel && visualCloseLabel(buttonLabel) ? buttonLabel : null;
+      : decision === 'dismiss' && buttonLabel && visualCloseLabel(buttonLabel) ? buttonLabel
+      : decision === 'report' ? suggestion.disposition : null;
     const index = decision === 'navigate' && !label && targetText ? job.recovery.navigationLabels?.indexOf(targetText) : undefined;
     return this.db.prepare(`
       UPDATE harness_visual_turns SET decision=?,label=?,page_index=?,token=NULL
@@ -239,7 +250,7 @@ export class HarnessCaseMemory {
         const history = step.action === 'handoff'
           ? verified.all(job.appId, job.platform, job.policyVersion, proofKey(job, batchId, step)) as { case_id: string; case_version: string }[]
           : [];
-        if (legacy && step.action === 'handoff') {
+        if (legacy && step.action === 'handoff' && !step.verifyAction) {
           const oldProof = createHash('sha256').update(JSON.stringify([step.target, step.expectedText ?? null])).digest('hex');
           history.push(...legacy.all(batchId ?? job.runId, job.appId, job.platform, job.policyVersion, oldProof) as typeof history);
         }

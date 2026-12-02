@@ -21,15 +21,21 @@ import (
 )
 
 func awaitHandoffChange(ctx context.Context, change <-chan struct{}, fallback time.Duration) error {
+	_, err := waitHandoffSignal(ctx, change, fallback)
+	return err
+}
+
+func waitHandoffSignal(ctx context.Context, change <-chan struct{}, fallback time.Duration) (bool, error) {
 	timer := time.NewTimer(fallback)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return false, ctx.Err()
 	case <-change:
+		return true, nil
 	case <-timer.C:
+		return false, nil
 	}
-	return nil
 }
 
 type handoffReviewTimer struct {

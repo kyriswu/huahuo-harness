@@ -314,11 +314,19 @@ func (c *Client) Event(ctx context.Context, lease protocol.Lease, event protocol
 		Event protocol.Event `json:"event"`
 	}{lease, event}
 	err := c.post(ctx, "events", request, nil)
-	if event.InstallPrompt != "" && rejectedSchema(err) {
-		request.Event.InstallPrompt = ""
-		return c.post(ctx, "events", request, nil)
+	if !rejectedSchema(err) {
+		return err
 	}
-	return err
+	switch {
+	case event.InstallPrompt != "":
+		request.Event.InstallPrompt = ""
+	case event.CompletionSource == "observed-transition":
+		// Older Clouds accept the step message but reject this enum value.
+		request.Event.CompletionSource = ""
+	default:
+		return err
+	}
+	return c.post(ctx, "events", request, nil)
 }
 
 func (c *Client) Vision(ctx context.Context, lease protocol.Lease, request protocol.VisionRequest) (protocol.VisionAssessment, error) {

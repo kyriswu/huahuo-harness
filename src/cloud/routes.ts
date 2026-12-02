@@ -30,7 +30,7 @@ import { assessPermissionScreen, permissionVisionRequestSchema } from './permiss
 import { batchTimingFields, caseReportEvidence, renderBatchReport, runTimingFields, writeBatchReport } from './report.js';
 import { HarnessStore, StaleInventory, StoreConflict } from './store.js';
 import { ApkUploadError, downloadTaskApk, hasTaskApk, saveTaskApk } from './task-apk.js';
-import { assessDeviceScreen, assessHandoffScreen, constrainVisualDecision, privateHandoffTask, safeHandoffPages, VisionUnavailable } from './vision.js';
+import { assessDeviceScreen, assessHandoffScreen, constrainVisualDecision, pairingButtonRelevant, privateHandoffTask, safeHandoffPages, VisionUnavailable } from './vision.js';
 
 let store: HarnessStore | undefined;
 const deviceWatchers = new Set<(update: Uint8Array) => void>();
@@ -946,6 +946,11 @@ export const harnessRoutes = [
   post('/runner/handoff', 'runner', handoffRequestSchema, async ({ nodeId, runId, leaseToken, stepId, mode, challenge, previousRequestId, supportsRecheck, observation }) => {
     const store = getStore();
     const update = store.handoff(nodeId, runId, leaseToken, stepId, mode, challenge, previousRequestId, observation);
+    // The phone can reconnect or receive new operator evidence between the
+    // model response and opening the request. Its recommendation then expires.
+    if (!update && challenge === 'pairing-button' && mode === 'open' && store.activeJob(nodeId, runId, leaseToken)) {
+      return json({ error: 'Pairing request no longer matches the current checkpoint and observation' }, 412);
+    }
     if (!update) return json({ error: 'Handoff did not match the active run and step' }, 409);
     const { handoff } = update;
     if (update.created || (mode === 'observe' && handoff.state === 'completed')) {
@@ -955,7 +960,7 @@ export const harnessRoutes = [
     if (mode === 'observe' && handoff.state === 'completed') {
       const job = store.activeJob(nodeId, runId, leaseToken);
       const step = job?.steps.find((item) => item.id === stepId && item.action === 'handoff');
-      if (job && step?.action === 'handoff') {
+      if (job && step?.action === 'handoff' && !step.verifyAction) {
         try { getCaseMemory().rememberHandoff(job, step, handoff.requestId, getStore().batchForRun(job.runId)); }
         catch { console.warn('Could not persist verified handoff history'); }
       }
@@ -1008,9 +1013,21 @@ export const harnessRoutes = [
     return await downloadTaskApk(apkDirectory(), job.apkId) ?? json({ error: 'Uploaded APK not found' }, 404);
   }, 1_024),
   post('/runner/events', 'runner', eventRequestSchema, async ({ nodeId, runId, leaseToken, event }) => {
-    if (!getStore().appendEvent(nodeId, runId, leaseToken, event)) return json({ error: 'Event did not match run' }, 409);
-    if (event.kind === 'step' && event.stepId && getStore().stepHasProofCondition(runId, event.stepId)) {
-      await rememberCaseEvent({ runId, stepId: event.stepId, eventId: 'event-' + event.sequence, kind: 'step-verified' });
+    const store = getStore();
+    if (!store.appendEvent(nodeId, runId, leaseToken, event)) return json({ error: 'Event did not match run' }, 409);
+    if (event.kind === 'step' && event.stepId) {
+      const saved = store.stepReceiptForMemory(runId, event.sequence);
+      const step = saved?.job.steps.find(s => s.id === event.stepId);
+      if (saved && step && (step.action !== 'tap' || step.after)) {
+        if (step.action === 'handoff' && step.verifyAction) {
+          if (saved.source !== 'observed-transition') return json({ ok: true });
+          try {
+            const receipt = store.runHandoffs(runId).find(h => h.stepId === step.id && !h.challenge && h.state === 'completed');
+            if (receipt) getCaseMemory().rememberHandoff(saved.job, step, receipt.requestId, store.batchForRun(runId), saved.source);
+          } catch { console.warn('Could not persist verified handoff history'); }
+        }
+        await rememberCaseEvent({ runId, stepId: step.id, eventId: 'event-' + event.sequence, kind: 'step-verified' });
+      }
     }
     return json({ ok: true });
   }),
@@ -1077,6 +1094,10 @@ export const harnessRoutes = [
     try {
       assessment = await assessHandoffScreen(input, step, job.businessContext, pages, {
         signal, operatorObservations: store.runInputs(runId, 5).map(row => row.note),
+        followingActions: job.steps.slice(job.steps.findIndex(s => s.id === step.id) + 1).map(s => ({
+          action: s.action, purpose: s.action === 'tap' ? s.purpose : undefined,
+          checksSameTarget: s.target.using === step.target.using && s.target.value === step.target.value,
+        })),
         earlierSuggestions: memory.handoffSuggestions(requestId, job.recovery.navigationLabels ?? []), readNotes: async () => {
           const notes = await getCaseAgentMemory().context(runId, job.steps.map(s => s.id));
           if (!fresh() || active()?.feedbackVersion !== current.feedbackVersion) throw new StoreConflict('待办已变化。');
@@ -1123,7 +1144,7 @@ export const harnessRoutes = [
         const turn = memory.reserveVisualTurn(job, step.id, input.round, input.previousOutcome, batchId, input.kind, observationDigest);
         if (turn.state === 'decided') {
           noteObservedRound();
-          const assessment = constrainVisualDecision(input, turn.suggestion, job.recovery.navigationLabels);
+          const assessment = constrainVisualDecision(input, turn.suggestion, job.recovery.navigationLabels, pairingButtonRelevant(step, job.businessContext));
           // Stored waits can also be stale choices discarded after new operator input.
           if (assessment.decision === 'wait') assessment.recheckIfUnchanged = true;
           return json({ assessment });

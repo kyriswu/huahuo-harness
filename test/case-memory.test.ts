@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { HarnessStore } from '../src/cloud/store.js';
-import { HarnessCaseMemory } from '../src/cloud/case-memory.js';
+import { HarnessCaseMemory, invalidatePendingVisualActions } from '../src/cloud/case-memory.js';
 import { assignmentSchema, batchSchema, jobSchema, type JobEvent } from '../src/shared/protocol.js';
 
 const proof = { id: 'handoff', action: 'handoff', target: { using: 'id', value: 'profile-name' }, expectedText: 'QA account', prompt: 'Complete sign-in on the test phone.' } as const;
@@ -32,6 +32,8 @@ test('verified handoff experience survives reopening SQLite and never puts anoth
   context.after(() => memory.close());
   const scoped = memory.context(job, 'first', []);
   assert.equal(scoped.upcoming[0].previouslyVerifiedInThisCaseVersion, true);
+  const action = { ...job, steps: [job.steps[0], { ...step, verifyAction: true as const }] };
+  assert.equal(memory.context(action, 'first', []).upcoming[0].previouslyVerifiedInThisCaseVersion, undefined);
   assert.deepEqual(scoped.recentSteps, []);
   const other = memory.context({ ...job, caseId: 'case-b' }, 'first', [
     { sequence: 1, stepId: 'first', kind: 'step', message: 'Do not send this raw note to the AI.' },
@@ -51,6 +53,27 @@ test('notification claim prevents repeats and permits retry after a transient se
     memory.markNoticeSent('receipt');
     assert.equal(memory.claimNotice('receipt', 180_000), false);
   } finally { memory.close(); }
+});
+
+test('a replay keeps the visual report disposition and fresh operator evidence retires a pending pairing request', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'harness-pairing-decision-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'case.sqlite');
+  const memory = new HarnessCaseMemory(path), db = new DatabaseSync(path);
+  t.after(() => { memory.close(); db.close(); });
+  for (const disposition of ['needs-review', 'pairing-button'] as const) {
+    const job = { ...fixture(), runId: disposition };
+    const reserve = () => memory.reserveVisualTurn(job, 'first', 1, undefined, null, 'missing-target', 'a'.repeat(64));
+    const reservation = reserve();
+    assert.ok(reservation.state === 'reserved');
+    assert.ok(memory.finishVisualTurn(job, 'first', 1, { decision: 'report', disposition }, reservation.token));
+    const replay = reserve();
+    assert.ok(replay.state === 'decided' && replay.suggestion.disposition === disposition);
+    invalidatePendingVisualActions(db, job.runId);
+    const fresh = reserve();
+    assert.ok(fresh.state === 'decided');
+    assert.equal(fresh.suggestion.disposition, disposition === 'needs-review' ? disposition : undefined);
+  }
 });
 
 test('a reserved visual turn survives restart, replays only its own observation and enforces per-step order and budget', (t) => {
@@ -224,6 +247,8 @@ test('handoffs stored before scoped memory can still be retrieved through their 
   db.prepare('INSERT INTO harness_verified_handoffs VALUES (?,?,?,?,?,?,?,?)')
     .run(receipt, job.appId, job.platform, job.caseId, job.caseVersion, job.policyVersion, key, Date.now());
   assert.equal(memory.context(job, 'first', [], 'hand-test').upcoming[0].previouslyVerifiedInThisCaseVersion, true);
+  const action = jobSchema.parse({ ...job, steps: [job.steps[0], { ...proof, verifyAction: true }] });
+  assert.equal(memory.context(action, 'first', [], 'hand-test').upcoming[0].previouslyVerifiedInThisCaseVersion, undefined);
   assert.equal(memory.context({ ...job, runId: 'other-run' }, 'first', [], 'other-batch').upcoming[0].previouslyVerifiedInThisCaseVersion, undefined);
 });
 

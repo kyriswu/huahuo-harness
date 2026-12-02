@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { HarnessCaseMemory } from '../src/cloud/case-memory.js';
+import { caseReportEvidence } from '../src/cloud/report.js';
 import { HarnessStore } from '../src/cloud/store.js';
 import { claimRequestSchema, handoffReplySchema, handoffRequestSchema, handoffStateSchema, jobSchema, protocolVersion,
-  type DeviceReport } from '../src/shared/protocol.js';
+  jobEventSchema, batchCaseSchema, type JobEvent, type DeviceReport } from '../src/shared/protocol.js';
 
 const nodeId = 'primary';
 const otherNode = 'spare';
@@ -52,6 +54,11 @@ test('home shows a blocking overlay on the original handoff and restores the sig
   assert.equal(event(2, biometric), true); // A delayed older event must not put the overlay back.
   assert.deepEqual(store.listHandoffs()[0], original);
   assert.deepEqual(store.runHandoffs(runId), [original]);
+  const verifying = 'Runner 正在核验当前页面是否达到本步目标。 当前可见「设备列表」。';
+  assert.equal(event(4, verifying), true);
+  assert.deepEqual(store.listHandoffs()[0], { ...original, monitoring: true, prompt: verifying, guidance: step.prompt });
+  assert.equal(event(5, '已回到人工操作开始时的页面。'), true);
+  assert.deepEqual(store.listHandoffs()[0], original);
 });
 
 test('human handoff protocol is bounded and only new runners claim it', (t) => {
@@ -460,11 +467,12 @@ test('picker cancellation updates the existing waiting request and preserves the
   assert.match(open().prompt,/^选择器已打开。.*sample\.txt/);
 });
 
-test('the same final page proves a state check but cannot prove a requested action happened in this run', t => {
+test('an opened handoff or an operator recheck only proves the final state', t => {
   for (const scenario of [
     { verifyAction: true, waited: false, verdict: 'inconclusive' },
-    { verifyAction: true, waited: true, verdict: 'passed' },
+    { verifyAction: true, waited: true, verdict: 'inconclusive' },
     { verifyAction: false, waited: false, verdict: 'passed' },
+    { verifyAction: false, waited: true, verdict: 'passed' },
   ]) {
     const { store } = fixture(t);
     const task = job('action-proof', [
@@ -474,9 +482,13 @@ test('the same final page proves a state check but cannot prove a requested acti
     store.enqueue(task);
     const { leaseToken } = store.claim(nodeId, [hardwareHash], [], false, true)!;
     const handoff = (mode: 'open' | 'observe') => store.handoff(nodeId, task.runId, leaseToken, step.id, mode);
-    if (scenario.waited) assert.equal(handoff('open')?.handoff.state, 'waiting');
+    if (scenario.waited) {
+      const request = handoff('open')!.handoff;
+      assert.ok(store.requestHandoffRecheck(request.requestId, 'recheck')?.accepted);
+    }
     assert.equal(handoff('observe')?.handoff.state, 'completed');
     for (const [index, item] of task.steps.entries()) {
+      // Legacy runners sent a plain step receipt after the overlay disappeared.
       assert.ok(store.appendEvent(nodeId, task.runId, leaseToken, { kind: 'step', sequence: index + 1, stepId: item.id, message: '已核对页面' }));
     }
     const result = { verdict: 'passed' as const, message: 'All steps completed.' };
@@ -487,4 +499,72 @@ test('the same final page proves a state check but cannot prove a requested acti
     assert.equal(run.humanRequests ?? 0, Number(scenario.waited));
     if (scenario.verdict === 'inconclusive') assert.equal(run.result?.stepId, step.id);
   }
+});
+
+test('a signed start and end observation belongs to the same opened action checkpoint', t => {
+  for (const opened of [true, false]) {
+    const { store } = fixture(t);
+    const status = { using: 'id', value: 'pair-state' };
+    const task = job('pairing', [
+      { id: 'start', action: 'assertText', target: status, expectedText: '未配对' },
+      { ...step, target: status, expectedText: '已连接', verifyAction: true },
+      { id: 'model', action: 'assertText', target, expectedText: 'HH-03' },
+    ]);
+    store.enqueue(task);
+    const { leaseToken } = store.claim(nodeId, [hardwareHash], [], false, true)!;
+    const receipts: JobEvent[] = [];
+    const append = (event: JobEvent) => {
+      const accepted = store.appendEvent(nodeId, task.runId, leaseToken, jobEventSchema.parse(event));
+      if (accepted) receipts.push(event);
+      return accepted;
+    };
+    const transition = { kind: 'step', sequence: 2, stepId: step.id, completionSource: 'observed-transition', message: '已核实状态变化' } as const;
+    assert.ok(append({ kind: 'step', sequence: 1, stepId: 'start', message: '未配对' }));
+    if (opened) assert.ok(store.handoff(nodeId, task.runId, leaseToken, step.id, 'open'));
+    assert.equal(append(transition), false);
+    assert.ok(store.handoff(nodeId, task.runId, leaseToken, step.id, 'observe'));
+    // The terminal result can reach the cloud before buffered step events.
+    const result = { verdict: 'passed' as const, message: '用例结束' };
+    assert.ok(store.complete(nodeId, task.runId, leaseToken, result));
+    assert.equal(store.getRun(task.runId)?.result?.verdict, 'inconclusive');
+    assert.equal(append(transition), opened);
+    if (!opened) {
+      const state = { ...transition, completionSource: undefined, message: '只核实了当前状态' };
+      assert.ok(append(state));
+      assert.equal(append(transition), false); // Conflicting message is never a retry.
+    }
+    assert.ok(append({ kind: 'step', sequence: 3, stepId: 'model', message: '已核实指定型号' }));
+    assert.ok(store.complete(nodeId, task.runId, leaseToken, result));
+    const run = store.getRun(task.runId)!;
+    assert.equal(run.result?.verdict, opened ? 'passed' : 'inconclusive');
+    const report = caseReportEvidence({ case: batchCaseSchema.parse({ caseId: task.caseId, steps: task.steps }), run, recoveryEvents: receipts });
+    assert.match(report.receipts[2].find(item => item.label === '本次操作')!.value, opened ? /已核实用例约定的起点/ : /操作经过未能核实/);
+    assert.ok(!report.fields.some(field => field.value.includes('未记录执行')));
+    if (!opened) assert.ok(report.receipts[3].some(field => field.value.includes('HH-03')));
+  }
+});
+
+test('a visual pairing request uses the approved device and expectation and only opens once', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'huahuo-pairing-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, 'cloud.sqlite');
+  const { store } = fixture(t, path);
+  const memory = new HarnessCaseMemory(path, () => 1000);
+  t.after(() => memory.close());
+  const task = { ...job('pair-key', [{ id: 'device-model', action: 'assertText', target, expectedText: 'H3' }]),
+    businessContext: { goal: '检查 03 号硬件配对后的型号', passCondition: '型号显示 H3', rules: [] } };
+  store.enqueue(task);
+  const { leaseToken } = store.claim(nodeId, [hardwareHash], [], false, true)!;
+  const stepId = task.steps[0].id;
+  const open = () => store.handoff(nodeId, task.runId, leaseToken, stepId, 'open', 'pairing-button');
+  assert.equal(open(), null);
+  const turn = memory.reserveVisualTurn(task, stepId, 1, undefined, null, 'missing-target', 'a'.repeat(64));
+  assert.ok(turn.state === 'reserved');
+  assert.ok(memory.finishVisualTurn(task, stepId, 1, { decision: 'report', disposition: 'pairing-button' }, turn.token));
+  const first = open()!;
+  assert.ok(first.created);
+  assert.equal(first.handoff.deviceId, hardwareHash);
+  assert.match(first.handoff.prompt, /03 号硬件.*按一次.*配对键.*核对.*H3/);
+  assert.deepEqual(open(), { ...first, created: false });
+  assert.equal(store.getRun(task.runId)?.humanRequests, 1);
 });
