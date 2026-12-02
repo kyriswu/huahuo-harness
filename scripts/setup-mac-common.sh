@@ -53,13 +53,3 @@ ensure_node() {
   node_dir=$(dirname "$(command -v node)")
   npm_dir=$(dirname "$(command -v npm)")
 }
-
-ensure_appium_dependencies() {
-  if ! npm ls --depth=0 --include=dev --silent >/dev/null 2>&1; then
-    npm ci --include=dev --no-audit --no-fund
-  fi
-  node --input-type=commonjs -e '
-    require.resolve("appium/package.json");
-    require.resolve(process.argv[1] + "/package.json");
-  ' "$1"
-}

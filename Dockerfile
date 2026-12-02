@@ -15,6 +15,8 @@ RUN npm run build \
 
 FROM ${NODE_IMAGE} AS runtime
 WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends aapt && rm -rf /var/lib/apt/lists/*
+ENV HARNESS_AAPT2_PATH=/usr/bin/aapt
 
 ENV NODE_ENV=production \
     MASTRA_SKIP_DOTENV=true \
@@ -24,6 +26,7 @@ ENV NODE_ENV=production \
     HARNESS_PORT=4111 \
     HARNESS_DB_PATH=/data/cloud.sqlite \
     HARNESS_CHAT_DB_PATH=/data/chat.sqlite \
+    HARNESS_APK_DIR=/data/apks \
     HARNESS_REPORT_DIR=/data/reports
 
 COPY --from=build /app/.mastra/output ./.mastra/output

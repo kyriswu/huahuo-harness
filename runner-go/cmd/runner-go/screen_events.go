@@ -1,0 +1,68 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"huahuo.dev/harness/runner/platform/ios"
+	"huahuo.dev/harness/runner/protocol"
+)
+
+func (d androidDriver) WatchScreen(ctx context.Context, device protocol.Device, notify func()) error {
+	session, err := d.raw.Bind(ctx, device.ConnectionID, device.HardwareHash)
+	if err != nil {
+		return err
+	}
+	return session.WatchScreen(ctx, notify)
+}
+
+func (d androidDriver) ReadScreen(ctx context.Context, device protocol.Device) (*protocol.Screen, error) {
+	session, err := d.raw.Bind(ctx, device.ConnectionID, device.HardwareHash)
+	if err != nil {
+		return nil, err
+	}
+	firstUnlock := session.UnlockedSinceBoot(ctx)
+	power, err := session.ScreenPower(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &protocol.Screen{Display: power.Display, Lock: power.Lock, UnlockedSinceBoot: firstUnlock, KeepAwake: "inactive", ObservedAt: time.Now().UnixMilli()}, nil
+}
+
+func (d iosDriver) WatchScreen(ctx context.Context, device protocol.Device, notify func()) error {
+	if d.wifi != nil || ios.HardwareHash(device.ConnectionID) != device.HardwareHash {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return ios.WatchScreen(ctx, device.ConnectionID, notify)
+}
+
+func (d iosDriver) ReadScreen(ctx context.Context, device protocol.Device) (*protocol.Screen, error) {
+	if d.wifi != nil || ios.HardwareHash(device.ConnectionID) != device.HardwareHash {
+		return nil, errors.New("CoreDevice unavailable")
+	}
+	state, err := ios.ReadLockState(ctx, device.ConnectionID)
+	if err != nil {
+		return nil, err
+	}
+	lock := "unknown"
+	if state.PasscodeRequired != nil && *state.PasscodeRequired {
+		lock = "locked"
+	}
+	if d.active != nil {
+		if live, ok := d.active.Load(device.HardwareHash); ok {
+			check, stop := context.WithTimeout(ctx, 700*time.Millisecond)
+			locked, err := live.(*ios.Session).IsLocked(check)
+			stop()
+			if err == nil {
+				if locked {
+					lock = "locked"
+				} else {
+					lock = "unlocked"
+				}
+			}
+		}
+	}
+	return &protocol.Screen{Display: "unknown", Lock: lock, PasscodeRequired: state.PasscodeRequired, UnlockedSinceBoot: state.UnlockedSinceBoot, KeepAwake: "unsupported", ObservedAt: time.Now().UnixMilli()}, nil
+}

@@ -14,13 +14,16 @@
     "start": "node scripts/cloud.mjs start",
     "check": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
-    "runner": "node --env-file-if-exists=.env --import tsx src/runner/index.ts",
+    "runner": "node --env-file-if-exists=.env scripts/local.mjs --runner-only",
     "appium": "node scripts/appium.mjs",
     "appium:setup": "node scripts/appium.mjs setup"
   },
   "dependencies": {
     "@mastra/core": "1.86.0",
+    "@mastra/libsql": "1.32.0",
+    "@mastra/memory": "1.41.3",
     "@types/yauzl": "3.4.0",
+    "ali-oss": "6.23.0",
     "mastra": "1.40.2",
     "pdfjs-dist": "6.5.438",
     "saxes": "6.0.0",
@@ -28,6 +31,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@types/ali-oss": "^6.23.5",
     "@types/node": "26.6.11",
     "appium": "4.0.1",
     "appium-uiautomator2-driver": "10.4.0",

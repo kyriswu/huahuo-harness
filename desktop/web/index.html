@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="harness-local" content="__NATIVE_TOKEN__">
+  <title>花火 · 本机设置</title>
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <header><h1>本机执行器</h1><p id="runner-state" class="state">正在读取状态</p></header>
+    <p id="runner-failure" role="status" hidden></p>
+    <p id="message" role="status" aria-live="polite" hidden></p>
+    <section aria-labelledby="connection">
+      <h2 id="connection">云端连接</h2>
+      <form id="settings">
+        <label>云端地址<input name="cloudUrl" type="url" required placeholder="https://qa.example.com"></label>
+        <label id="bound-node" hidden>已绑定节点<input name="nodeId" readonly></label>
+        <label class="full">执行器令牌<input name="token" type="password" maxlength="512" autocomplete="off"></label>
+        <details class="full">
+          <summary>应用标识</summary>
+          <div class="details-grid">
+            <label>Android<input name="androidAppId" maxlength="200" spellcheck="false"></label>
+            <label>iOS<input name="iosAppId" maxlength="200" spellcheck="false"></label>
+          </div>
+        </details>
+        <details class="full">
+          <summary>Android 测试包下载来源</summary>
+          <label>信任的 HTTPS 来源（每行一个）<textarea name="androidOssAllowedOrigins" rows="3" spellcheck="false" placeholder="https://builds.example.com"></textarea></label>
+          <p>填写团队信任的下载域名，可包含端口。具体 APK 链接在下发任务时填写。</p>
+        </details>
+        <div class="actions full">
+          <button type="submit" id="save">验证并启动执行器</button>
+          <button type="button" id="start" class="primary">启动执行器</button>
+          <button type="button" id="stop" hidden>停止执行器</button>
+        </div>
+      </form>
+    </section>
+    <section aria-labelledby="devices">
+      <h2 id="devices">连接设备</h2>
+      <p>安卓推荐用数据线连接 Mac，在手机上打开「USB 调试」，并在出现授权提示时点「允许」。</p>
+      <details>
+        <summary>连接无线安卓设备</summary>
+        <p>在手机的开发者选项中打开无线调试。首次连接使用「使用配对码配对设备」弹窗里的地址和六位配对码。配对后会自动查找并连接这台手机。如果未找到，再填写无线调试主页面的调试地址。</p>
+        <form id="pair">
+          <label>配对地址<input name="address" required placeholder="192.168.1.10:37123" spellcheck="false"></label>
+          <label>配对码<input name="code" required inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="off"></label>
+          <div class="actions full"><button type="submit">配对</button></div>
+        </form>
+        <form id="connect">
+          <label>调试地址<input name="address" required placeholder="192.168.1.10:41123" spellcheck="false"></label>
+          <div class="actions"><button type="submit">连接</button></div>
+        </form>
+      </details>
+      <details id="iphone-setup">
+        <summary>iPhone 信任与准备</summary>
+        <p>推荐用数据线连接 iPhone 和 Mac。首次连接时，按手机提示解锁并信任此 Mac。需要无线测试时，在访达为这台手机启用 Wi-Fi 显示，然后让两台设备连上同一 Wi-Fi。</p>
+        <div id="wda">
+          <label>iPhone UDID<input id="wda-udid" required maxlength="40" spellcheck="false"></label>
+          <p>由 Runner 启动 WDA 时，Mac 需装有完整 Xcode，iPhone 须已配对，并已安装团队签名的 WDA。没有完整 Xcode 时，Runner 可复用已在手机配对地址上运行的 WDA。保存的 Bundle ID 用来核对该服务，换回 Xcode 节点后仍可用于启动。按版本核对 TestFlight 构建需要带 Xcode 的节点。</p>
+          <form id="managed-wda">
+            <label class="full">已安装的 WDA Bundle ID<input name="bundleId" required maxlength="200" placeholder="com.example.WebDriverAgentRunner.xctrunner" spellcheck="false"></label>
+            <details class="full">
+              <summary>可选启动设置</summary>
+              <div class="details-grid">
+                <label>UI 测试目标 Bundle ID<input name="uiTargetBundleId" maxlength="200" spellcheck="false"></label>
+                <label>启动等待时间（毫秒）<input name="startupTimeoutMs" type="number" min="1" max="120000" step="1" placeholder="45000"></label>
+              </div>
+            </details>
+            <div class="actions full">
+              <button type="submit">保存 WDA 启动配置</button>
+              <button type="submit" value="remove" formnovalidate>移除启动配置</button>
+            </div>
+          </form>
+          <form id="manual-wda">
+            <label>手动 WDA 地址<input name="endpoint" type="url" required placeholder="http://127.0.0.1:8100" spellcheck="false"></label>
+            <div class="actions">
+              <button type="submit">保存手动地址</button>
+              <button type="submit" value="remove" formnovalidate>移除手动地址</button>
+            </div>
+          </form>
+          <ul id="wda-list" aria-live="polite" hidden></ul>
+        </div>
+      </details>
+      <div class="actions"><button type="button" id="refresh-devices">刷新设备</button></div>
+      <ul id="device-list" aria-live="polite" hidden></ul>
+    </section>
+    <section aria-labelledby="preferences">
+      <h2 id="preferences">macOS 权限</h2>
+      <p id="login-status" role="status"></p>
+      <div class="actions">
+        <button type="button" id="login" disabled>登录时启动</button>
+        <button type="button" id="login-settings" hidden>打开系统登录项设置</button>
+        <button type="button" id="authorize">开启系统通知</button>
+        <button type="button" id="notify">发送测试通知</button>
+      </div>
+      <p>如果 macOS 询问本地网络权限，连接无线设备时请选择允许。</p>
+    </section>
+  </main>
+</body>
+</html>

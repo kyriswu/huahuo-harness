@@ -1,15 +1,21 @@
 import { extname, posix } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { isChatCaseDocument, maxChatCaseDocumentChars } from './chat-case-document.js';
 import { SaxesParser, type SaxesTagNS } from 'saxes';
 import { fromBuffer, type Entry, type ZipFile } from 'yauzl';
 
 export type Upload = { name: string; mimeType: string; content: string };
+export type ChatWorksheet = {
+  name: string;
+  rows: { number: number; cells: { ref: string; column: number; value: string }[] }[];
+};
 export type ChatFile = {
   name: string;
   status: 'read' | 'warning';
   text?: string;
   message?: string;
   image?: { mimeType: string; data: string };
+  worksheets?: ChatWorksheet[];
 };
 
 const maxFileBytes = 3 * 1024 * 1024;
@@ -201,38 +207,90 @@ async function readXlsx(buffer: Buffer) {
     || /^xl\/worksheets\/[^/]+\.xml$/.test(path));
   const strings = sharedStrings(parts.get('xl/sharedStrings.xml'));
   const names = worksheetNames(parts);
-  const worksheetPaths = [...parts.keys()].filter((path) => path.startsWith('xl/worksheets/'));
-  for (const path of worksheetPaths) if (!names.has(path)) names.set(path, posix.basename(path, '.xml'));
+  if (!names.size) {
+    for (const path of parts.keys()) {
+      if (path.startsWith('xl/worksheets/')) names.set(path, posix.basename(path, '.xml'));
+    }
+  }
   if (names.size > 24) throw new FileWarning('表格含有过多工作表，请拆分后上传。');
   const output = textBuffer();
+  const worksheets: ChatWorksheet[] = [];
   for (const [path, name] of names) {
-    let row: string[] = [];
+    const rows: ChatWorksheet['rows'] = [];
+    let row: ChatWorksheet['rows'][number] | undefined;
+    let rowNumber = 0;
+    let explicitRowNumber = false;
+    let column = 0;
+    let ref = '';
     let value = '';
     let type = '';
     let textField = false;
     let started = false;
     parseXml(parts.get(path)!, {
       open(tag) {
-        if (tag.local === 'row') row = [];
-        if (tag.local === 'c') { value = ''; type = xmlAttribute(tag, 't') || ''; }
+        if (tag.local === 'row') {
+          const number = xmlAttribute(tag, 'r');
+          explicitRowNumber = number !== undefined;
+          rowNumber = number === undefined ? rowNumber + 1 : Number(number);
+          if (!Number.isInteger(rowNumber) || rowNumber < 1 || rowNumber > 1_048_576) throw new FileWarning('Excel 行号无效。');
+          row = { number: rowNumber, cells: [] };
+          column = 0;
+        }
+        if (tag.local === 'c' && row) {
+          value = '';
+          type = xmlAttribute(tag, 't') || '';
+          const address = xmlAttribute(tag, 'r')?.toUpperCase();
+          if (address) {
+            const match = /^([A-Z]{1,3})([1-9]\d*)$/.exec(address);
+            const addressedRow = Number(match?.[2]);
+            if (!match || addressedRow > 1_048_576) throw new FileWarning('Excel 单元格地址无效。');
+            if (!explicitRowNumber && !row.cells.length) row.number = rowNumber = addressedRow;
+            if (addressedRow !== rowNumber) throw new FileWarning('Excel 单元格地址无效。');
+            column = 0;
+            for (const letter of match[1]) column = column * 26 + letter.charCodeAt(0) - 64;
+          } else {
+            column++;
+          }
+          if (column > 16_384 || column <= (row.cells.at(-1)?.column ?? 0)) throw new FileWarning('Excel 单元格列号无效。');
+          ref = address || `${columnName(column)}${rowNumber}`;
+        }
         if (tag.local === 'v' || (tag.local === 't' && type === 'inlineStr')) textField = true;
       },
       close(tag) {
         if (tag.local === 'v' || tag.local === 't') textField = false;
-        if (tag.local === 'c') {
-          const cell = type === 's' && /^\d+$/.test(value) ? strings[Number(value)] || '' : value;
-          if (cell.trim()) row.push(cell.trim());
+        if (tag.local === 'c' && row) {
+          const cell = type === 's' && /^\d+$/.test(value) ? strings[Number(value)] ?? '' : value;
+          row.cells.push({ ref, column, value: cell });
         }
-        if (tag.local === 'row' && row.length > 0) {
-          if (!started) { output.append(`工作表：${name}\n`); started = true; }
-          output.append(`${row.join(' | ')}\n`);
+        if (tag.local === 'row' && row) {
+          rows.push(row);
+          if (row.cells.some((cell) => cell.value.trim())) {
+            if (!started) { output.append(`工作表：${name}\n`); started = true; }
+            output.append(`${worksheetRowText(row)}\n`);
+          }
+          row = undefined;
         }
       },
       text(text) { if (textField) value += text; },
     });
     if (started) output.append('\n');
+    worksheets.push({ name, rows });
   }
-  return output.value;
+  return { text: output.value, worksheets };
+}
+
+function columnName(column: number) {
+  let name = '';
+  for (let index = column; index > 0; index = Math.floor((index - 1) / 26)) {
+    name = String.fromCharCode(65 + (index - 1) % 26) + name;
+  }
+  return name;
+}
+
+export function worksheetRowText(row: ChatWorksheet['rows'][number]) {
+  const values = Array<string>(row.cells.at(-1)?.column ?? 0).fill('');
+  for (const cell of row.cells) values[cell.column - 1] = cell.value.trim();
+  return values.join(' | ');
 }
 
 // PDF.js parses untrusted data in a separate worker with a bounded lifetime and heap.
@@ -292,8 +350,9 @@ async function readOne(upload: Upload): Promise<ChatFile> {
     const extension = extname(name).toLowerCase();
     const mimeType = upload.mimeType.toLowerCase().split(';')[0].trim();
     let text: string;
+    let worksheets: ChatWorksheet[] | undefined;
     if (extension === '.docx' || mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') text = await readDocx(buffer);
-    else if (extension === '.xlsx' || mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') text = await readXlsx(buffer);
+    else if (extension === '.xlsx' || mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') ({ text, worksheets } = await readXlsx(buffer));
     else if (extension === '.pdf' || mimeType === 'application/pdf') text = await readPdf(buffer);
     else if (textExtensions.has(extension) || (!extension && mimeType.startsWith('text/')) || textMimeTypes.has(mimeType)) text = decodeText(buffer).trim();
     else {
@@ -302,8 +361,9 @@ async function readOne(upload: Upload): Promise<ChatFile> {
       return { name, status: 'read', image: { mimeType: imageType, data: upload.content } };
     }
     if (!text) throw new FileWarning('文件中没有可读取的文字。');
-    if (text.length > maxText) throw new FileWarning('文件超过 30,000 个字符，请拆分后上传。');
-    return { name, status: 'read', text };
+    const recognizedMarkdown = (extension === '.md' || extension === '.markdown' || extension === '.txt') && isChatCaseDocument(text);
+    if (text.length > (recognizedMarkdown ? maxChatCaseDocumentChars : maxText)) throw new FileWarning('文件超过字数限制，请拆分后上传。');
+    return { name, status: 'read', text, ...(worksheets ? { worksheets } : {}) };
   } catch (error) {
     return { name, status: 'warning', message: error instanceof FileWarning ? error.message : '文件无法读取，请检查格式并重新上传。' };
   }

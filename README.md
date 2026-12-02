@@ -1,6 +1,19 @@
 # 花火 Harness
 
-独立 Admin 管理设备、用例批次和报告。专用 Mac 用 Appium 操作测试机，领取的步骤和恢复规则都有版本。一个批次绑定一台设备，按清单顺序执行。每个用例有结果后，更新同一份 Markdown。
+团队成员通过 `huahuo-auth` 使用公司飞书身份进入 Admin。在同一浏览器访问另一个已接入的后台时沿用统一登录。Admin 管理设备、用例批次和报告。Mac 上的花火 Runner 可通过数据线或 Wi-Fi 连接手机执行任务，推荐有线。一个批次绑定一台设备，按清单顺序执行，每条用例完成后更新同一份 Markdown 报告。
+
+「自动化测试总览」按 Mac Runner 展示当前连接和批次进度。右侧显示累计执行数据，并提供「批次与报告」和「设备分析」入口。在线 Runner、在线设备分别与登记数量对照，空闲和测试中的设备与在线设备数对照。每台真机使用从 Android 硬件序列号或 iPhone UDID 派生的设备码，换网、换端口或换 Mac 时沿用。
+
+「设备分析」复用执行记录，按实际领取过用例的设备统计 Android / iOS 分布、参与次数和结果。通过率和失败率以通过、失败两类之和为分母，可打开设备最近的失败记录。累计执行时长只取有起止记录的已完成用例，包含人工等待。人工介入按实际发起请求计数。
+
+## 同事首次接入 Mac
+
+1. 在团队 Admin 打开「Runner 接入与更新」，点「复制给 Codex」。粘贴到**连接手机的 Mac** 上的 Codex。它会检查现有配置、补齐所选平台的工具，并在手机需要授权时提示。已配置的 Mac 添加下一台手机时复用同一入口。
+2. macOS 13 或更新版本在「Runner 接入与更新 → 下载或更新 Mac Runner」按芯片下载 .pkg。安装后打开一次「花火Harness」。新 Mac 在浏览器里用团队账号确认绑定一次，以后沿用本机身份。菜单栏图标显示状态，也可以从这里检查客户端更新。
+3. 推荐用数据线连接手机和 Mac。Android 开启 USB 调试，并在手机提示时允许这台 Mac。要使用无线时，让两者连到同一 Wi-Fi，在 Android 开启无线调试并按需配对。**iPhone 先在 Mac 安装并初始化与目标 iOS 兼容的完整 Xcode，选择该 Xcode 并确认 `xcrun --find devicectl` 成功。**完成信任、开启开发者模式，在访达启用 Wi-Fi 显示。让 Codex 核对团队签名的 WebDriverAgent（WDA）已装在目标 iPhone 上，并在本机设置中核对此设备的 WDA Bundle ID。
+4. 在团队 Admin 的首页「Runner 与设备」按 Mac 名称找到节点及手机。点「准备设备」，等状态变为「可用」即可完成接入。若还要验证花火界面，在「发起测试」选这台手机，确认一条只读可见性检查并核对批次报告。
+
+Mac 菜单栏 Runner 的安装和更新见[桌面端说明](desktop/README.md)。Linux Android 容器及 CLI 部署见[Go Runner 说明](runner-go/README.md)。
 
 ## 用 Docker 开发
 
@@ -10,117 +23,108 @@
 docker compose up --build -d
 ```
 
-打开 `http://127.0.0.1:4111/admin`，使用 `.env` 里的操作端令牌登录。如果本机端口已占用，可用 `HARNESS_HOST_PORT=4112 docker compose up --build -d`，并把 Mac 执行器的 `HARNESS_CLOUD_URL` 指向新端口。
+打开 `http://127.0.0.1:4111/admin`。团队实例会跳转到花火统一登录。仅在独立本机演示且尚未配置统一登录时，使用本机初始化的账号和密码。如果本机端口已占用，可用 `HARNESS_HOST_PORT=4112 docker compose up --build -d`，并把 Mac 执行器的 `HARNESS_CLOUD_URL` 指向新端口。
 
 Compose 使用命名卷保存 `/data/cloud.sqlite`、`/data/chat.sqlite` 和 `/data/reports`。重建容器会继续使用同一个卷。应用进程以 UID 1000 运行，`/healthz` 验证凭证配置、SQLite 初始化和报告目录写权限。
 
-连接真机时，按设备平台准备 Mac 并将执行器指向容器端口。
+## 从源码运行 Go Runner
 
-## 云端和 Mac 各准备什么
-
-用例、调度、模型和报告都在云端。只在 Admin 下发任务的同事用浏览器即可。连接真机的 Mac 跑 Node.js、Appium 和 Runner，在私有 `.env` 中填入云端地址 `HARNESS_CLOUD_URL`、执行器令牌 `HARNESS_RUNNER_TOKEN` 和节点 ID `HARNESS_NODE_ID`。
-
-| 要测试的设备 | Mac 上安装的设备工具 | 手机或签名准备 |
-| --- | --- | --- |
-| Android | JDK、Android Platform-Tools（ADB）、Android Build Tools | 开发者选项与无线调试，或 USB 调试 |
-| iPhone | 与目标 iOS 兼容的完整 Xcode，项目锁定的 XCUITest 驱动 | 配对并信任 Mac、开发者模式、团队 WebDriverAgent 签名 |
-
-只选择当前要测的平台。iPhone 流程不依赖 JDK、ADB 或 Android SDK。项目锁定的 Appium npm 依赖可由两个准备脚本复用。
-
-## 新 Mac 接入安卓真机
-
-这条路径适用于 Android 11 或更新版本的无线调试。先把 Mac 和手机连到同一个可互通的 Wi-Fi，并在手机上安装本轮要测的花火 APK。
-
-### 1. 准备 Mac
-
-在 Harness 仓库根目录执行下面两行，也可以让有本机终端权限的 AI 执行。脚本复用合适的 Node.js、JDK 和 Android SDK，自动补齐缺少的工具和项目锁定的 Appium 依赖。系统权限或 Android SDK 许可出现时，在本机确认。
+同事从「Runner 接入与更新」取得的桌面包内置同一个 Go 执行器、ADB 和 AAPT2。开发机也可以从源码启动。在仓库根目录执行：
 
 ```sh
-bash scripts/setup-mac-android.sh
-source .harness/mac-android.env
+mkdir -p .harness/bin
+(cd runner-go && go build -trimpath -o ../.harness/bin/runner-go ./cmd/runner-go)
+npm run setup
+npm run local
 ```
 
-如果 macOS 提示要访问局域网，在「系统设置 → 隐私与安全性 → 本地网络」允许实际运行 ADB 的终端或 AI 应用。 [Apple 本地网络权限](https://support.apple.com/zh-cn/guide/mac-help/mchla4f49138/mac)
+`npm run local` 启动本机 Mastra Admin 并优先复用已安装的菜单栏 Runner。连接已有团队 Admin 时用 `npm run runner`。纯 Go 二进制也可以直接执行 `runner-go run --config /绝对路径/config.json`。私有配置文件的权限为 0600。源码入口优先读取 `HARNESS_GO_RUNNER_CONFIG`，其次读取 `.harness/runner-go.json` 或已绑定桌面端的配置。Mac 的默认检查点目录与桌面端一致，同一目录由进程锁独占。
 
-### 2. 打开手机无线调试并配对
+Android 有线连接在手机上允许 USB 调试即可。选择无线时，首次配对请在同一 Wi-Fi 上使用无线调试。源码版可以用 `bash scripts/setup-mac-android.sh` 准备 ADB 和 AAPT2，随后执行 `source .harness/mac-android.env`。安装包自带的工具可直接用。普通控件通过系统树定位，Android XPath 和复杂 UiSelector 使用手机上的 UiAutomator2，整个用例由 Go 持有租约。要为新手机准备这两个辅助包，按「Runner 接入与更新」的接入说明操作。花火测试不申请定位权限。
 
-在「关于手机」里通常可连续点击「版本号」七次开启开发者选项。进「开发者选项」开启「无线调试」，选择「使用配对码配对设备」。不同品牌菜单名称会有差异，可以把品牌、型号和 Android 版本发给 AI 查。
+iPhone 首次连接请初始化与系统版本相容的 Xcode，在手机上确认信任和开发者模式，然后启用无线连接。已有团队签名 WDA 时，在桌面客户端为该手机填写实际的 `.xctrunner` Bundle ID。源码版也可运行 `bash scripts/setup-mac-ios.sh --connect <UDID> /绝对路径/WebDriverAgentRunner-Runner.app`。日常任务推荐保留数据线，也可使用已经配对的无线连接。
 
-- 用配对弹窗里的 IP 与端口执行 `adb pair IP:配对端口`，在终端提示处输入手机显示的六位码。
-- 配对后运行 `adb devices -l`。如果设备没有自动出现，用「无线调试」主页面显示的 IP 与端口执行 `adb connect IP:连接端口`，再查一次。配对端口和连接端口通常不同，设备状态应显示 `device`。
-- 切换 Wi-Fi 或重新打开无线调试后，先看手机上的新地址。连接超时时，检查两台设备的网络是否互通以及 Mac 的局域网权限。 [Android 无线调试](https://developer.android.com/tools/adb#wireless-android11-command-line) · [开发者选项](https://developer.android.com/studio/debug/dev-options)
+### iPhone 无线启动 WDA 出现 74
 
-### 3. 启动执行器并跑一条用例
+当报告显示「XCTest 与 Xcode 的控制会话未能建立（退出码 74）」时，花火的业务步骤可能还没有开始。2026 年 11 月 28 日，团队在一台 iPhone 11 上通过以下步骤恢复了无线测试。
 
-连接团队 Admin 时，在 Mac 私有的 `.env` 配置团队提供的 `HARNESS_CLOUD_URL`、`HARNESS_NODE_ID` 和 `HARNESS_RUNNER_TOKEN`。节点 ID 和令牌须与云端配置匹配。换机时，先停止旧 Mac 上使用同一节点 ID 的执行器。测试包的包名或启动 Activity 变化时，通过实机安装包核对 `HARNESS_ANDROID_APP_ID` 和 `HARNESS_ANDROID_ACTIVITY`。
+1. **检查有线连接**。用数据线连接运行 Runner 的同一台 Mac，解锁 iPhone，并打开花火。只有系统弹出「信任此电脑」时才按提示确认。在后台首页找到这台 iPhone，点「已接线，检查有线连接」或「检查有线连接」。Runner 会核实设备码和当前 USB 隧道，使用已签名的 WDA 建立会话、读取应用窗口，再次核对传输方式。看到「有线连接正常」即可沿用数据线执行测试。若系统仍选择 Wi‑Fi，后台会保留受阻状态。
+2. **需要验证无线时**。iPhone 和 Mac 保持同一 Wi‑Fi，把花火留在前台，拔线后点「已拔线，检查无线连接」。这次检查有独立的运行编号。Runner 确认读取前后均使用同一部手机的无线隧道，并取得窗口回执后，再继续无线业务测试。
+3. **有线也失败**。保留两次运行编号，先看 Xcode 最早的错误。提示密码时解锁手机；提示启动安全或签名错误时核对 WDA 签名、描述文件及开发者模式。两种连接都在 XCTest 握手处报 74 时，维护人可在同一设备上用 Xcode 的 WDA 工程做原生对照，并对齐失败时间和系统错误码。暂时没有数据线时，可在首页重试当前连接。悬停或点击设备行最右侧的圆形信息图标，再点「查看完整记录」可查看上次检查。
 
-分别开启两个终端，在 Harness 仓库根目录执行。每个新终端先加载工具路径。
+**获取本机证据**。在失败用例的批次报告中找到诊断编号，到执行它的 Mac 查看 `~/Library/Application Support/com.hangzhouchuda.huahuo-runner/runner-state/wda-diagnostics/<诊断编号>/`。自定义状态目录时，在该目录下找 `wda-diagnostics`。先读 `summary.json` 和可用的 `host.txt`；需要时间线时，用 Xcode 打开保留下来的 `wda.xcresult`。每台 Mac 最多保留最近 3 份，单份原始归档上限为 8 MiB。超限或归档缺失时保留已取得的摘要。报告里的 VPN 状态和连接方式是退出后的采样，判断原因还需结合握手记录。
 
-```sh
-source .harness/mac-android.env
-npm run appium
+**在后台查故障**。在用例详情展开「这台设备最近的故障」，或打开批次报告，查看运行编号、失败阶段、已观测到的信号和本机证据编号。维护人可用现有操作员凭据请求 `GET /api/harness/v1/diagnostics?component=wda&code=xctest-exit-74`，按 `deviceId` 或 `runId` 缩小范围。Android 的 ADB、UiAutomator2 和 Runner 用例会话错误也可通过同一接口查询。云端保存结构化摘要，原始 Xcode 归档留在运行这次用例的 Mac。
+
+### 两台 Mac 连接同一个 Admin
+
+同事在各自的 Mac 上用团队账号确认绑定即可。节点按本机安装身份区分，同名 Mac 和同一账号也可以分别上线。
+
+使用预配置令牌的执行器可在服务端私有配置设置 `HARNESS_RUNNER_NODES`。它是一个从节点 ID 到令牌的 JSON 对象。每台 Mac 使用独立的至少 32 字符令牌，与操作者令牌也不同。
+
+```dotenv
+HARNESS_RUNNER_NODES='{"mac-a":"<mac-a 的独立令牌>","mac-b":"<mac-b 的独立令牌>"}'
 ```
 
-```sh
-source .harness/mac-android.env
-npm run runner
-```
+每台 Mac 的私有 `.env` 只填自己的节点 ID 和令牌。两台使用同一个可达的 HTTPS `HARNESS_CLOUD_URL`。`localhost` 只用于服务和 Runner 在同一台 Mac 的本地联调。试跑时让每台 iPhone 只连一台执行 Mac，分别在设备列表准备并下发一条只读检查，核对两个报告的设备 ID。
 
-在 Admin 的「设备」页找到这台真机，点「准备设备」。首次准备可能安装 Appium 辅助 APK，如手机弹出安装提示，请确认。显示「可用」后，让手机停在花火的验证码登录页。在「测试对话」选中该设备，发送下面的只读检查，并在对话或批次报告里看实际结果。
+源码联调的云端需要 Node.js 24.15 或更新版本。执行节点使用私有配置中的 `deviceIds` 或环境模式的 `HARNESS_DEVICE_IDS` 可限定允许执行的硬件哈希。第一次在首页对应的设备行点「准备设备」即可验证节点和手机，再下发当前页面的只读检查。
 
-> 断言可见 accessibility id=验证码登录
+Android 可在「发起测试」随用例添加 APK，也可在回归时选择本地 APK。APK 只用于该批次。Runner 领到任务后核对文件摘要和包名，再在指定手机上安装。手机已有同一份 APK 时直接运行。留空时使用手机上已安装的版本。报告会记录任务指定的 APK 摘要，安装失败时会写明原因。
 
-### 可以直接问 AI
+需要测试外部分发的构建时，可在提交任务时配置版本。
 
-> 请帮我在这台 Mac 上接入花火 Harness 安卓真机。Mac 的芯片和 macOS 版本是【填写】，手机品牌、型号和 Android 版本是【填写】。请在当前 Harness 仓库先运行 `bash scripts/setup-mac-android.sh`，补齐缺少的基础工具。按我的手机型号告诉我怎么开开发者选项和无线调试，区分配对端口和连接端口。需要管理员权限、SDK 许可或手机确认时告诉我。连上后启动 Appium 和执行器，确认 Admin 里设备可用，跑一条只读登录页检查并看报告。
+- **Android 在手机上下载**。填写 APK 的 HTTPS 下载地址、预期版本名和 SHA-256。Runner 用无线 ADB 打开手机浏览器，用户按 Android 提示下载并确认安装。Runner 读回花火的包名、版本和 APK 摘要，三项匹配后继续。花火装好后，Runner 核对构建和无线 ADB 连接。
+- **Android 由 Runner 安装**。同样填写下载链接、版本和 SHA-256。Runner 优先复用校验匹配的本地缓存，必要时下载并核对后通过 ADB 安装。下载中途断线且有可续传的分片时，Runner 会在原任务内自动重试一次。覆盖安装保留应用数据。API 显式设定 `clearData: true` 时，会在该批次首条可执行用例前清空应用数据。
+- **iOS TestFlight**。填写 Apple TestFlight 邀请链接、版本号和构建号。Runner 检查目标 iPhone 上的构建。需要安装时，Runner 用已准备好的 WebDriverAgent 打开邀请。WebDriverAgent 尚未就绪或无法建立会话时，Runner 会尝试用 Xcode 自带的 `devicectl device process openURL` 让 iPhone 打开链接。系统没能打开时，可在 iPhone 上手动打开任务详情里的链接。请在 TestFlight 中确认安装。Runner 检测到版本号和构建号都匹配后开始测试。指定旧版时，在 TestFlight 的历史构建中选择对应版本。
 
-## 新 Mac 接入 iPhone
+Android 下载需在领取任务的 Mac 私有环境中用 `HARNESS_ANDROID_OSS_ALLOWED_ORIGINS` 填写受信 HTTPS 源。多个源用逗号分隔，填写协议、主机和非默认端口（如有）。Runner 下载短链接时，每一跳的 HTTPS 源都须在清单内。签名下载链接的有效期须覆盖任务排队和安装。安装进度会显示在设备状态和批次详情。等待期间，目标手机仍归该任务使用。手机在同一租约内重新连上后，Runner 会继续核对已经发起的安装，沿用原来的等待期限。开始用例前设备租约到期，后台会记录「安装准备中断」，设备重新连接后会复检。手机确认安装超时后，用例结束并显示「待人工确认安装」。报告保留实际原因，记录构建信息和摘要，隐藏下载地址。更新时请先更新后台，再更新各台 Mac 上的 Runner。
 
-### 1. 准备 Xcode 和执行器
+Android Runner 的 APK 缓存上限默认 1024 MiB，可通过 `HARNESS_ANDROID_OSS_CACHE_MIB` 配为 512–16384 MiB。同一批次只在首条可执行用例前触发安装。后续用例核对手机上的实际构建。如果用户未及时确认，后续用例会在版本核对时标为受阻，可安装完成后重新提交批次。
 
-使用支持目标 iOS 版本的完整 Xcode。首次打开时按 Xcode 提示完成初始化。在 Harness 仓库根目录运行下面的命令，也可以让有本机终端权限的 AI 运行。准备脚本检查 Xcode 和 `devicectl`，补齐缺少的 Node.js、npm 和项目 Appium 依赖。版本兼容性以目标设备能在 Xcode 中使用为准。
+Mac Runner 运行期间使用系统 `caffeinate -i` 阻止空闲系统睡眠。屏幕仍可自动熄灭。手动睡眠、合盖导致的休眠、关机和网络中断仍按中断处理。退出 Runner 后系统自动释放保持唤醒状态。
 
-```sh
-bash scripts/setup-mac-ios.sh
-source .harness/mac-ios.env
-xcrun devicectl list devices
-```
+首页「Runner 与设备」默认显示「全部节点」。每个节点会显示那台 Mac 的系统电脑名称，可以按节点筛选。`HARNESS_NODE_ID` 仍是节点的鉴权和调度标识。
 
-### 2. 配对并打开开发者模式
+任务、租约和待核对状态按设备的硬件哈希关联。手机的 USB 标识或无线地址变化后，排队任务仍属于同一台手机。同一执行器重新连上同一台手机时，会核对已保存的步骤。普通设备租约到期后 5 分钟内，如果当前是只读断言或等待、此前的操作都有回执且设备仍归原用例，执行器可重新取得独占权并从该步骤继续。人工等待沿用原来的截止时间。操作结果未确认时，同一台手机的所有连接都会暂停派单。核对后可以恢复剩余任务。
 
-首次可以用 USB 线连接 iPhone，在手机上解锁并确认「信任此电脑」。打开 Xcode 的设备管理页面确认配对。支持无线首次配对的 Xcode 与 iOS 组合也可从 Device Hub 的「配对附近设备」按提示操作。配对后使用无线时，让两台设备在同一可互通的 Wi-Fi，并确认拔线后 `xcrun devicectl list devices` 仍可看到手机。无线不可用时可继续用 USB。 [Apple 设备配对说明](https://developer.apple.com/documentation/xcode/managing-your-simulated-and-physical-devices-in-device-hub)
+执行批次时，Runner 会在已核对身份的 Android 上尝试临时延长系统息屏时间至 60 分钟，电池供电也可用。遇到待核对操作，最多再保留 30 分钟的亮屏策略。Runner 写入前落盘原值，正常结束、取消或等待亮屏到期时恢复。设备断线时，原值保留到同一台手机重新连接后再恢复。系统或厂商策略可能限制实际息屏时间。Runner 监听本地设备的屏幕、锁屏变化，重新读取状态后以一次短 HTTP 请求通知云端。常规心跳负责节点存活，20 秒一次的状态核对补偿漏报，重新连接时重新读取。
 
-在 iPhone 的「设置 → 隐私与安全性 → 开发者模式」开启并按提示重启、确认。如果找不到该选项，先启动 Xcode 配对。若设备显示「开发者 → 启用 UI 自动化」，按测试需要开启。Mac 提示局域网访问时，允许实际使用的终端、Xcode 或 AI 应用。 [Apple 开发者模式](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) · [XCUITest 真机准备](https://appium.github.io/appium-xcuitest-driver/latest/getting-started/device-setup/#real-devices)
+iPhone 通过 CoreDevice 监听锁定通知，并分别上报是否需要密码、开机后是否已解锁过。已运行的 WDA 会话可补充当前是否锁屏。iOS 自动锁定时长由系统设置管理。自动化会话丢失时，Runner 会在现有租约内尝试重建一次会话，核对前台 App 后从已确认的步骤继续。点击回执丢失时，只读核对点击后应当新出现的界面或文字，证据不足时进入人工核对。批次报告按用例保留步骤回执、恢复说明及执行期间观测到的锁屏和连接变化。
 
-### 3. 准备签名并试跑
-
-在 iPhone 上安装本轮测试的花火构建。Mac 使用团队已有的 WebDriverAgent 签名。在私有 `.env` 配置云端地址、节点 ID 和执行器令牌。设置 `HARNESS_IOS_APP_ID` 为实际测试包的 Bundle ID，并与云端一致。团队提供单独的 WDA 签名配置时，`HARNESS_WDA_XCCONFIG` 指向本机签名文件，`HARNESS_WDA_BUNDLE_ID` 填团队指定的 WDA 标识。证书与密钥由团队在 Mac 上按既有流程准备。 [XCUITest 签名配置](https://appium.github.io/appium-xcuitest-driver/latest/reference/capabilities/#webdriveragent)
-
-在两个终端分别加载 `source .harness/mac-ios.env`，然后各自运行 `npm run appium` 和 `npm run runner`。在 Admin 选中 iPhone 并点「准备设备」。首次准备可能构建并安装 WDA。设备可用后，选中该 iPhone，用实际登录页的可见标题跑一条只读检查，例如 `检查「验证码登录」可见`，再查看批次报告。
-
-### 可以直接问 AI
-
-> 请帮我在这台 Mac 上接入花火 Harness 的 iPhone 真机。Mac 芯片和 macOS 是【填写】，Xcode 版本是【填写】，iPhone 型号和 iOS 版本是【填写】。请在当前 Harness 仓库运行 `bash scripts/setup-mac-ios.sh` 补齐共用工具。按我的版本告诉我如何用 Xcode 配对、开启开发者模式和确认无线可用。复用团队已有的签名配置，需要我在 Mac 或手机确认时告诉我。启动 Appium 和执行器后，帮我在 Admin 准备设备，跑一条只读登录页检查并看报告。
-
-## 在 Mac 上直接运行
-
-使用 Node.js 24.15 或更新版本，以及 npm 10 或更新版本。开发时可以用 `npm run setup` 创建本机 `.env`，再加载所选平台生成的环境文件并运行 `npm run local` 一次启动 Admin、Appium 和执行器。生产或团队 Admin 使用上节分开启动的方式。
-
-`.env` 可用 `HARNESS_DEVICE_IDS` 限定允许执行的测试机。Android 模拟器须指定 `HARNESS_ANDROID_EMULATOR_ID`。Appium 固定监听 `127.0.0.1`。测试 iPhone 的配对和签名流程见上一节。
-
-后台扫描只读取设备清单。准备 Android 前会核对花火测试包是否已安装。准备失败后会保留原因，可以在 Admin 点「重试准备」。
+执行器重启后会重新上报设备，并使用原状态目录核对检查点。
 
 ## 用例和报告
 
-「测试对话」支持直接描述要验证的页面、按钮和结果，也可以仅上传测试清单。支持文本、Markdown、CSV、JSON、YAML、Word、Excel、含文本的 PDF，以及 PNG、JPEG、WebP。每次最多 4 个附件，单个 3 MB，总计 8 MB。支持的内容会被解析，无法读取的附件会显示原因。
+首页可从设备当前任务直接打开批次详情和报告。「批次与报告」可按批次名称或编号搜索、按状态筛选，每页显示 10 个批次。点「回归测试」，选择同平台真机及测试版本后确认。可以沿用原批次、选用同一应用先前指定的构建、使用设备上已安装的版本，或另选 Android APK / iOS TestFlight 构建。新批次复用原用例和顺序，单独记录执行与报告。详情和报告均可查看父批次和直接子批次，回归批次也可继续发起回归。
 
-配置 `OPENAI_API_KEY` 和 `HARNESS_PLANNER_MODEL=openai/gpt-5.4-mini` 后，复杂需求和图片可由模型整理。已知且明确的测试会自动下发给被选中的可用设备。对话显示进度、逐条结果和可下载报告。未映射的条目随批次记录。可在「进阶手动下发」配置结构化用例。
+「发起测试」支持直接描述要验证的页面、按钮和结果，也可以仅上传测试清单。支持文本、Markdown、CSV、JSON、YAML、Word、Excel、含文本的 PDF，以及 PNG、JPEG、WebP。每次最多 4 个附件，单个 3 MB，总计 8 MB。支持的内容会被解析，无法读取的附件会显示原因。
 
-在云端和 Mac 执行器同时设置 `HARNESS_VISION_RECOVERY=1`，可在规则无法处理的界面中断时请求截图辅助，使用 `HARNESS_VISION_MODEL` 或规划模型。截图辅助每个步骤最多请求一次。执行器可以等待遮挡消失，或核对后关闭明确的无关弹窗，然后重新验证原断言。若仍失败，原因归入当前用例。只有操作结果无法确认时才暂停整个设备上的批次。截图仅用于这次辅助判断，报告截图另由 `HARNESS_ALLOW_SCREENSHOTS` 控制。
+配置 `OPENAI_API_KEY` 和 `HARNESS_PLANNER_MODEL=openai/gpt-6.1-terra` 后，Terra 负责把复杂需求和图片整理成用例。后台先显示可执行草稿，操作员核对并确认后才下发给可用设备。对话显示进度、逐条结果和可下载报告。未映射的条目随批次记录。结构化下发仍可使用批次 API。
+
+在云端和 Mac 执行器同时设置 `HARNESS_VISION_RECOVERY=1`，可在规则无法处理的界面中断时请求截图辅助，使用 `HARNESS_VISION_MODEL` 或规划模型。新版 Go Runner 在当前步骤受阻时可以连续截图判断，新用例默认每步最多 3 次恢复，任务可降低上限或设为 0。Runner 每次只尝试一个动作，例如等待、关闭已核对的弹窗或点按已确认的页面入口，随后重读真机控件。当前步骤原有的断言仍是完成条件。早期 Runner 沿用单轮截图判断。若仍失败，原因归入当前用例。只有操作结果无法确认时才暂停整个设备上的批次。截图仅用于这次辅助判断，报告截图另由 `HARNESS_ALLOW_SCREENSHOTS` 控制。
+
+视觉判断默认沿用规划模型。用 `HARNESS_UTILITY_MODEL` 配置只读提取和摘要模型，默认 `openai/gpt-5.4-mini`。现场需要决定下一步时使用主模型，再由 Runner 核对原步骤和设备状态后执行。在测试对话中可单独提问，例如「只提取截图里的文字」或「只做日志摘要」。这类请求直接返回文字；同一条请求还要求判断通过条件或选择恢复动作时，走主模型。
 
 Admin 支持 Markdown 标题、编号列表、普通段落和结构化 JSON。整理时会保留原文。已知的元素定位可直接用 `点击 accessibility id=元素标识`、`断言可见 id=元素标识` 或 `断言文本 id=元素标识 => 预期内容` 表达。较复杂的非统一清单可在已有模型权限下配置 `HARNESS_PLANNER_MODEL`，并提供经过确认的元素定位。无法可靠映射的用例标记为「未映射」，仍进入最终报告。
 
+若单条用例需要留存公开只读文档的正文，可在测试对话另起一行写 `公开文档长截图：从「开头原文」到「末尾原文」`。结构化用例使用 `publicDocumentScreenshot: { "startText": "开头原文", "endText": "末尾原文" }`。请在确认用例草稿时核对范围。取得正文后可在报告中打开原图，只截到当前可见区域时报告会标明。截图仍受云端和 Runner 的截图开关控制。
+
+每条用例的每次执行以运行 ID 区分，云端 SQLite 记录本次恢复的轮次和决定，Mac 保存当前步骤和待核对的操作。同批其他用例可以参考已经验证有效的恢复线索，回归批次有自己的记录。测试对话生成的用例文档会列出这条用例额外允许用于找回页面的入口。
+
 常规失败会写进报告后继续跑下一条。已配置的权限弹窗按当前用例选择指定按钮。通知遮挡会在有限等待后重新定位，切出花火则尝试拉回前台并检查页面。操作结果不明时批次暂停，核对业务状态后在 Admin 点「确认恢复」。它从下一条继续，保留本条的待核对结果。
+
+### 等待人工与现场核对
+
+对话可以用 `等待人工「处理说明」直到看到「完成后的确切控件文字」` 表达一个人工步骤。复杂或容易同名的状态可在批次 API 使用 `action: "handoff"`、`prompt`、`target`，以及选填的 `expectedText` 和 `waitMs`。用同一 App 内唯一的完成证据，涉及登录时优先定位能确认测试账号的控件。首页在对应手机旁显示操作说明和完成条件。手机完成操作后，Runner 核对原步骤的预期结果并继续。只需重新查看现场时可点「重新检查」，多次复查沿用同一待办和截止时间。连接有效且连续五分钟没有进展时，后台再次提醒。任务已继续或等待已到期时，晚到的回复会失效。
+
+执行中的每条用例都有独立的运行记录。点设备上的当前用例，在「现场补充」里可以随时说明刚才发生的事。手机状态变化、操作者的补充和经过核实的步骤回执都关联本次运行。新信息若在视觉分析期间到达，Runner 会重新观察，再决定下一步。回归测试新建运行记录，按新一轮的现场核验。
+
+通知渠道可沿用已有飞书群机器人。在云端配置 `HARNESS_FEISHU_WEBHOOK_URL`、需要签名时的 `HARNESS_FEISHU_WEBHOOK_SECRET`，以及操作员可访问的 `HARNESS_FEISHU_ADMIN_URL`。卡片把操作员带回 Admin 提交决定。验证码、账号密码等一律在授权手机上输入；回复备注仅记录非敏感说明。用例计划、检查点与反馈沿用现有 SQLite，经过验证的人工完成记录可作后续用例的参考线索。
+
+已有可发送卡片的飞书应用机器人时，可用 `.env.example` 的应用 ID、密钥、群 ID、回调加密配置和处理人 Open ID 开启原生卡片按钮。飞书回调订阅使用 `POST /api/harness/v1/integrations/feishu/handoff` 中对应项目的 API 路径。后台核对签名、应用和处理人，回复与 Admin 共用同一个请求。先在测试群核对配置。群自定义机器人继续通过链接进入 Admin。
+
+升级先部署后台，再更新 Runner。旧 Runner 不领取包含人工等待的用例。
 
 报告可在 Admin 打开或下载。同一批次始终写入同一份 Markdown。直接在 Mac 上运行时默认写入 `.harness/reports/<batchId>.md`，容器内写入 `/data/reports/<batchId>.md`。SQLite 里的运行记录和报告可分别保存。截图上传默认关闭，需要时在云端和执行器分别设置 `HARNESS_ALLOW_SCREENSHOTS=1`。
 
@@ -130,17 +134,33 @@ Admin 支持 Markdown 标题、编号列表、普通段落和结构化 JSON。�
 
 单 Pod 独占 SQLite 数据目录，发布时采用 `Recreate`。选择支持文件锁的块存储类，存储驱动应支持 `fsGroup: 1000`。备份时将 SQLite 数据和报告目录一起纳入现有的持久卷备份流程。
 
-把 `HARNESS_NAMESPACE` 设置为目标命名空间，并在该命名空间提供名为 `huahuo-harness-env` 的 Secret，包含两个独立的 32 字符以上凭证 `HARNESS_OPERATOR_TOKEN` 和 `HARNESS_RUNNER_TOKEN`。可按需配置 `HARNESS_NODE_ID`、测试 App ID 以及现有的 OpenAI 模型变量。
+把 `HARNESS_NAMESPACE` 设置为目标命名空间，并在该命名空间提供名为 `huahuo-harness-env` 的 Secret。配置 `HARNESS_OPERATOR_TOKEN`。网页登录在统一中心登记 `huahuo-harness@环境名`，回调设为公开入口的 `/api/harness/v1/session/feishu/callback`。在 Secret 中设置 `HUAHUO_AUTH_URL`、`HUAHUO_AUTH_PUBLIC_ORIGIN`、`HUAHUO_AUTH_ENVIRONMENT`、专属的 `HUAHUO_AUTH_CLIENT_SECRET` 和 `HARNESS_ADMIN_ORIGIN`。登录完成后回到原来打开的批次、报告或人工确认页。多节点使用 `HARNESS_RUNNER_NODES`，单节点可继续使用 `HARNESS_RUNNER_TOKEN` 和 `HARNESS_NODE_ID`。启用统一登录后，网页登录只接受中心签发的一次性票据。点「退出登录」结束 Harness 会话，登录页的「切换统一登录账号」可结束此浏览器在中心的登录。可按需配置测试 App ID 以及现有的 OpenAI 模型变量。
 
 ```sh
 kubectl -n "$HARNESS_NAMESPACE" apply -f deploy/kubernetes/harness.yaml
 kubectl -n "$HARNESS_NAMESPACE" rollout status deployment/huahuo-harness
 ```
 
-给 Mac 执行器配置集群现有的 HTTPS 入口，转发 `/admin` 和 `/api/harness/v1/` 到服务端口 4111，并允许至少 12 MiB 的 HTTP 请求体以支持附件上传。Mac 的 `HARNESS_CLOUD_URL` 指向入口地址，`HARNESS_RUNNER_TOKEN` 和节点 ID 与云端配置一致。Mac 上分别启动 Appium 和执行器，手机连到 Mac。
+给 Mac 执行器配置集群现有的 HTTPS 入口，转发 `/admin` 和 `/api/harness/v1/` 到服务端口 4111。用例文件上传需要至少 12 MiB 的 HTTP 请求体上限，APK 上传入口 `/api/harness/v1/apk` 支持最大 512 MiB 的原始请求体。Mac 的 `HARNESS_CLOUD_URL` 指向入口地址，`HARNESS_RUNNER_TOKEN` 和节点 ID 与云端配置一致。Mac 上启动一个 Go Runner，手机用数据线或 Wi-Fi 连接该 Mac。
+
+### Android 测试版本库
+
+在后台「APK 版本库」可直接上传独立 APK。云端从清单读取包名、版本名称和构建号，复用现有 APK 存储。发起测试或回归时，选择手机当前版本、版本库中的指定构建，或该应用的最新版。最新版按 Android 构建号排序，同号优先最近发布的文件，创建批次时锁定 SHA-256。回归选择「沿用原批次」会复用原先锁定的 APK。安装沿用 Go Runner 的缓存、设备绑定和校验。
+
+使用阿里云 OSS 时，在后台设置 `HARNESS_APK_OSS_BUCKET`、`HARNESS_APK_OSS_REGION`（例如 `oss-cn-beijing`）和已有 RAM 凭据，目录由 `HARNESS_APK_OSS_PREFIX` 指定，默认 `huahuo/harness/apks`。后台与 OSS 在同一阿里云地域时，可设置 `HARNESS_APK_OSS_INTERNAL=true` 使用内网 HTTPS。后台校验 APK 后写入私有对象，SQLite 只记版本信息。Runner 通过已有任务租约下载，无需 OSS 凭据。切换已有版本库时，应将旧 APK 通过发布入口重新上传并核对摘要。
+
+本机开发环境用 `HARNESS_APK_DIR=var/storage/apks` 单独存放 APK。上传和任务下载共用该目录，每个文件以完整 SHA-256 命名。SQLite 保存版本索引，备份版本库时应同时保留数据库和 APK 目录。已有环境未设置此项时继续使用 `.harness/apks`。
+
+开发同事可用 `$huahuo-apk` 或 `HuahuoRunner apk publish <文件.apk>`。首次在浏览器用团队账号点「允许这台 Mac 发布 APK」，此后本机自动复用授权。每次发布或查询都会核对账号是否仍有当前环境的权限。新电脑和旧版命令可沿用[团队发布说明](https://harness.hzkeyouxiang.cn/api/harness/v1/setup/apk.md)。CI 仍可通过 `HARNESS_CLOUD_URL` 和独立的 `HARNESS_APK_PUBLISH_TOKEN`（至少 32 字符）发布。云端镜像自带清单读取工具，本地后台可用 `HARNESS_AAPT2_PATH` 指向 aapt2。
+
 
 ## 验证
 
 - `npm run check` 验证类型。
 - `npm test` 覆盖租约、掉线、批次顺序、恢复和累计报告。
+- 在 `runner-go` 下执行 `go test -race ./...` 验证原生执行器。
 - `npm run build` 生成 Mastra 服务端产物。
+
+### 花火 Auth 登录授权
+
+在统一中心的「用户与角色」按环境设置「允许登录」或「禁止登录」，并按需为同事覆盖默认设置。允许登录的成员使用相同的 Harness 功能。业务角色目录地址为 `/api/harness/v1/roles`，登录与后续网页请求都会核对当前授权。Runner 与服务端 API 的机器凭据沿用各自的设置。

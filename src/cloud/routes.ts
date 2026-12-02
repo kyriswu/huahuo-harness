@@ -1,3 +1,5 @@
+import { inspectAndroidBuild, type AndroidManifest } from './android-builds.js';
+import { summarizeExecutions } from './execution-summary.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { accessSync, constants, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -5,20 +7,95 @@ import { registerApiRoute, type ApiRoute } from '@mastra/core/server';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import {
-  apiPrefix, batchSchema, claimRequestSchema, eventRequestSchema, heartbeatSchema, idSchema,
-  leaseSchema, normalizeBatchSchema, resultRequestSchema, visualRequestSchema,
+  apiPrefix, androidBuildChoice, appIdSchema, apkIdSchema, batchSchema, versionConfigSchema, claimRequestSchema, connectionIdSchema, deviceReportSchema, diagnosticCodeSchema, diagnosticComponentSchema, eventRequestSchema, hardwareHashSchema, heartbeatSchema, screenUpdateSchema, idSchema, platformSchema,
+  handoffReplySchema, handoffRequestSchema, handoffVisionGuidance, handoffVisionRequestSchema, leaseSchema, normalizeBatchSchema, reconnectRequestSchema, resumeCheckpointSchema, resultRequestSchema, screenRestoreRequestSchema, visualRequestSchema,
 } from '../shared/protocol.js';
+import {
+  adminSession, browserMutationOrigin, endAdminSession, startAdminSession, verifyAdminCredentials,
+} from './admin-auth.js';
+import { businessRoles, catalogAuthorized, currentBusinessRole, FeishuLoginError, feishuLoginConfig, flowCookie, redeemFeishuLogin, startFeishuLogin } from './feishu-login.js';
+import { HarnessCaseMemory } from './case-memory.js';
+import { getCaseAgentMemory, rememberCaseEvent } from './agent-runtime.js';
+import { fieldGuidance, observationBrief, observationInput, type FieldContext } from './handoff-guidance.js';
+import { feishuHandoffConfigFromEnv, feishuHandoffCallbackConfigFromEnv, notifyFeishuHandoff, verifyFeishuHandoffCallback } from './feishu-handoff.js';
+import { feishuHandoffAppConfigFromEnv, notifyFeishuAppHandoff } from './feishu-handoff-app.js';
 import { adminHtml } from './admin.js';
+import { macSetupPath } from './device-onboarding.js';
+import { macSetupGuide } from './mac-setup-guide.js';
+import { apkPublisherGuide } from './apk-publisher-guide.js';
 import { chatRequestSchema, HarnessChat } from './chat.js';
+import { desktopReleaseHeaders, serveDesktopRelease } from './desktop-release.js';
 import { normalizeCases } from './normalize.js';
-import { renderBatchReport, writeBatchReport } from './report.js';
-import { HarnessStore, StoreConflict } from './store.js';
-import { assessDeviceScreen } from './vision.js';
+import { assessPermissionScreen, permissionVisionRequestSchema } from './permission-vision.js';
+import { batchTimingFields, caseReportEvidence, renderBatchReport, runTimingFields, writeBatchReport } from './report.js';
+import { HarnessStore, StaleInventory, StoreConflict } from './store.js';
+import { ApkUploadError, downloadTaskApk, hasTaskApk, saveTaskApk } from './task-apk.js';
+import { assessDeviceScreen, assessHandoffScreen, constrainVisualDecision, privateHandoffTask, safeHandoffPages, VisionUnavailable } from './vision.js';
 
 let store: HarnessStore | undefined;
+const deviceWatchers = new Set<(update: Uint8Array) => void>();
+const deviceHeartbeatSignatures = new Map<string, string>();
+const deviceEventEncoder = new TextEncoder();
+const deviceKeepalive = deviceEventEncoder.encode(': keepalive\n\n');
+
+function notifyDeviceWatchers() {
+  if (deviceWatchers.size === 0) return;
+  const update = deviceEventEncoder.encode('data: ' + Date.now() + '\n\n');
+  for (const notify of deviceWatchers) notify(update);
+}
+
+function watchDeviceUpdates(request: Request) {
+  let stop: (() => void) | undefined;
+  let pending: Uint8Array | undefined;
+  const sendPending = (controller: ReadableStreamDefaultController<Uint8Array>) => {
+    if (pending && (controller.desiredSize ?? 0) > 0) {
+      const update = pending;
+      pending = undefined;
+      controller.enqueue(update);
+    }
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (request.signal.aborted) {
+        controller.close();
+        return;
+      }
+      const notify = (update: Uint8Array) => {
+        pending = update;
+        sendPending(controller);
+      };
+      const abort = () => {
+        stop?.();
+        controller.close();
+      };
+      const timer = setInterval(() => {
+        if ((controller.desiredSize ?? 0) > 0) controller.enqueue(deviceKeepalive);
+      }, 20_000).unref();
+      stop = () => {
+        clearInterval(timer);
+        request.signal.removeEventListener('abort', abort);
+        deviceWatchers.delete(notify);
+        if (deviceWatchers.size === 0) deviceHeartbeatSignatures.clear();
+      };
+      deviceWatchers.add(notify);
+      request.signal.addEventListener('abort', abort, { once: true });
+      controller.enqueue(deviceKeepalive);
+    },
+    pull: sendPending,
+    cancel() { stop?.(); },
+  });
+  return new Response(stream, { headers: {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'private, no-store, no-transform',
+    'X-Accel-Buffering': 'no',
+    Vary: 'Cookie, Authorization',
+  } });
+}
+
 function statePath(config: string | undefined, fallback: string) {
   const projectRoot = process.env.HARNESS_PROJECT_ROOT
-    || (process.env.npm_package_json ? dirname(process.env.npm_package_json) : undefined);
+    || (process.env.npm_package_json ? dirname(process.env.npm_package_json) : undefined)
+    || (process.env.HARNESS_DB_PATH ? process.cwd() : undefined);
   if (!projectRoot) throw new Error('Run the cloud service through the project npm scripts');
   return resolve(projectRoot, config || fallback);
 }
@@ -29,6 +106,18 @@ function getStore() {
     store = new HarnessStore(path);
   }
   return store;
+}
+let caseMemory: HarnessCaseMemory | undefined;
+function getCaseMemory() {
+  getStore();
+  return caseMemory ??= new HarnessCaseMemory(statePath(process.env.HARNESS_DB_PATH, '.harness/cloud.sqlite'));
+}
+
+function apkDirectory() {
+  return statePath(process.env.HARNESS_APK_DIR, '.harness/apks');
+}
+async function requireTaskApk(apkId: string | undefined) {
+  if (apkId && !await hasTaskApk(apkDirectory(), apkId)) throw new RequestError(404, 'Uploaded APK not found');
 }
 
 function matchesToken(request: Request, token: string | undefined) {
@@ -42,7 +131,7 @@ class RequestError extends Error {
   constructor(public readonly status: number, message: string) { super(message); }
 }
 
-async function readJson(request: Request, limit: number): Promise<unknown> {
+async function readBody(request: Request, limit: number): Promise<string> {
   if (Number(request.headers.get('content-length')) > limit) {
     throw new RequestError(413, 'Request body is too large');
   }
@@ -61,7 +150,7 @@ async function readJson(request: Request, limit: number): Promise<unknown> {
       }
       chunks.push(value);
     }
-    return JSON.parse(Buffer.concat(chunks, length).toString('utf8')) as unknown;
+    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, length));
   } catch (error) {
     if (error instanceof RequestError) throw error;
     throw new RequestError(400, 'Invalid JSON body');
@@ -70,43 +159,186 @@ async function readJson(request: Request, limit: number): Promise<unknown> {
   }
 }
 
-function json(data: unknown, status = 200) {
-  return Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
+async function readJson(request: Request, limit: number): Promise<unknown> {
+  try { return JSON.parse(await readBody(request, limit)); }
+  catch (error) {
+    if (error instanceof RequestError) throw error;
+    throw new RequestError(400, 'Invalid JSON body');
+  }
+}
+
+function json(data: unknown, status = 200, headers?: Record<string, string>) {
+  return Response.json(data, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
+}
+
+function fieldThreadResponse(thread: FieldContext | null) {
+  if (!thread) return json({ error: '找不到这条人工请求。' }, 404);
+  return json({ request: thread.request, active: thread.active, observations: thread.observations, brief: observationBrief(thread) });
+}
+
+async function rememberAcceptedReply(outcome: ReturnType<HarnessStore['replyToHandoffOutcome']>) {
+  if (outcome?.accepted && outcome.handoff.reply?.decision === 'recheck') {
+    const { runId, stepId, requestId } = outcome.handoff;
+    await rememberCaseEvent({ runId, stepId, eventId: requestId + '-reply', kind: 'human-recheck' });
+  }
 }
 
 function errorResponse(error: unknown) {
-  if (error instanceof RequestError) return json({ error: error.message }, error.status);
+  if (process.env.HARNESS_APK_OSS_BUCKET && error instanceof Error && 'code' in error && error.code === 'UserDisable') {
+    const requestId = 'requestId' in error && typeof error.requestId === 'string' && /^[A-Za-z0-9-]{8,80}$/.test(error.requestId)
+      ? error.requestId : undefined;
+    return json({ error: 'OSS 暂不可用，请维护人员核对测试桶所属账号的服务状态（UserDisable）。', requestId }, 503);
+  }
+  if (error instanceof RequestError || error instanceof ApkUploadError) return json({ error: error.message }, error.status);
+  if (error instanceof StaleInventory) return json({ error: error.message }, 409, { 'X-Harness-Inventory-Revision': String(error.currentRevision) });
   if (error instanceof StoreConflict) return json({ error: error.message }, 409);
   console.error('Harness request failed', error instanceof Error ? error.name : typeof error);
   return json({ error: 'Harness request failed' }, 500);
 }
 
 type Role = 'operator' | 'runner';
-function authorized(request: Request, role: Role) {
-  const { HARNESS_OPERATOR_TOKEN, HARNESS_RUNNER_TOKEN } = process.env;
-  if (HARNESS_OPERATOR_TOKEN === HARNESS_RUNNER_TOKEN) return false;
-  return matchesToken(request, role === 'operator' ? HARNESS_OPERATOR_TOKEN : HARNESS_RUNNER_TOKEN);
+const runnerNodesSchema = z.record(idSchema, z.string().regex(/^\S{32,}$/));
+
+function runnerTokens(): Map<string, string> | undefined {
+  const { HARNESS_RUNNER_NODES, HARNESS_NODE_ID, HARNESS_RUNNER_TOKEN, HARNESS_OPERATOR_TOKEN } = process.env;
+  if (!HARNESS_RUNNER_NODES) {
+    if (!HARNESS_RUNNER_TOKEN) return loginSettings() ? new Map() : undefined;
+    const nodeId = HARNESS_NODE_ID || 'huahuo-mac';
+    if (!idSchema.safeParse(nodeId).success || HARNESS_RUNNER_TOKEN.length < 32
+      || HARNESS_RUNNER_TOKEN === HARNESS_OPERATOR_TOKEN) return;
+    return new Map([[nodeId, HARNESS_RUNNER_TOKEN]]);
+  }
+
+  try {
+    const parsed = runnerNodesSchema.safeParse(JSON.parse(HARNESS_RUNNER_NODES));
+    if (!parsed.success) return;
+    const runners = new Map(Object.entries(parsed.data));
+    const tokens = new Set(runners.values());
+    if (!runners.size || tokens.size !== runners.size || (HARNESS_OPERATOR_TOKEN && tokens.has(HARNESS_OPERATOR_TOKEN))) return;
+    return runners;
+  } catch {
+    return;
+  }
+}
+
+function authenticatedRunnerNode(request: Request): string | undefined {
+  const runners = runnerTokens();
+  if (!runners) return;
+  const candidate = /^Bearer (hhr_[a-f0-9]{64})$/.exec(request.headers.get('authorization') || '')?.[1];
+  if (candidate) {
+    const nodeId = getStore().enrolledRunnerNode(candidate);
+    if (nodeId) {
+      if (runners.has(nodeId) || [...runners.values()].includes(candidate)
+        || candidate === process.env.HARNESS_OPERATOR_TOKEN || candidate === process.env.HARNESS_APK_PUBLISH_TOKEN) return;
+      return nodeId;
+    }
+  }
+  for (const [nodeId, token] of runners) {
+    if (matchesToken(request, token)) return nodeId;
+  }
+}
+
+async function sessionAccessError(session: Pick<NonNullable<ReturnType<typeof adminSession>>, 'subject'>) {
+  const settings = loginSettings();
+  if (!settings && !session.subject) return;
+  if (!session.subject) return json({ error: 'Unauthorized' }, 401);
+  if (!settings) return json({ error: '统一登录暂不可用' }, 503);
+  try {
+    await currentBusinessRole(settings, feishuClient, session.subject);
+  } catch (error) {
+    if (error instanceof FeishuLoginError && error.status === 403) {
+      return json({ code: 'ACCESS_DENIED', error: '此账号没有当前环境的 Harness 登录权限。' }, 403);
+    }
+    return json({ error: '暂时无法核对登录权限，请稍后重试。' }, 503);
+  }
+}
+
+export async function operatorAuthorizationError(request: Request) {
+  const { HARNESS_OPERATOR_TOKEN, HARNESS_RUNNER_TOKEN, HARNESS_RUNNER_NODES } = process.env;
+  const separated = HARNESS_RUNNER_NODES ? runnerTokens() !== undefined : HARNESS_OPERATOR_TOKEN !== HARNESS_RUNNER_TOKEN;
+  if (separated && matchesToken(request, HARNESS_OPERATOR_TOKEN)) return;
+  const session = adminSession(request);
+  if (!session) return json({ error: 'Unauthorized' }, 401);
+  if (request.method !== 'GET' && !browserMutationOrigin(request)) {
+    return json({ error: 'Same-origin request required' }, 403);
+  }
+  return sessionAccessError(session);
+}
+
+function buildPublisher(request: Request) {
+  const token = process.env.HARNESS_APK_PUBLISH_TOKEN;
+  const runners = runnerTokens();
+  return token && runners && token !== process.env.HARNESS_OPERATOR_TOKEN && ![...runners.values()].includes(token) && matchesToken(request, token);
+}
+
+function personalPublisherToken(request: Request) {
+  return /^Bearer (hhp_[a-f0-9]{64})$/.exec(request.headers.get('authorization') || '')?.[1];
+}
+
+async function apkAuthorizationError(request: Request) {
+  if (buildPublisher(request)) return;
+  const token = personalPublisherToken(request);
+  if (token) {
+    const subject = getStore().apkPublisherAccount(token);
+    if (subject) return sessionAccessError({ subject });
+  }
+  return operatorAuthorizationError(request);
+}
+
+export async function postTaskApk(request: Request) {
+  const publish = new URL(request.url).searchParams.get('publish') === '1';
+  const denied = await (publish ? apkAuthorizationError(request) : operatorAuthorizationError(request));
+  if (denied) return denied;
+  try {
+    if (publish) {
+      let manifest: AndroidManifest | undefined;
+      const apkId = await saveTaskApk(request, apkDirectory(), async path => { manifest = await inspectAndroidBuild(path); });
+      return json({ build: getStore().publishAndroidBuild(apkId, manifest!) }, 201);
+    }
+    return json({ apkId: await saveTaskApk(request, apkDirectory()) }, 201);
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+function macBuild(request: Request) {
+  const match = /^((?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2})\/(arm64|amd64)$/.exec(request.headers.get('X-Harness-Mac-Build') ?? '');
+  return match ? { version: match[1]!, arch: match[2]! } : undefined;
+}
+
+function heartbeatNodeName(request: Request) {
+  const encoded = request.headers.get('X-Harness-Runner-Name');
+  if (!encoded || encoded.length > 1536) return undefined;
+  try {
+    const parsed = deviceReportSchema.shape.nodeName.safeParse(decodeURIComponent(encoded));
+    return parsed.success ? parsed.data : undefined;
+  } catch { return undefined; }
 }
 
 function post<T extends z.ZodType>(
   path: string, role: Role, schema: T,
-  handle: (input: z.output<T>, id: string) => Response | Promise<Response>, limit = 768_000,
+  handle: (input: z.output<T>, id: string, request: Request) => Response | Promise<Response>, limit = 768_000,
 ): ApiRoute {
   return registerApiRoute(`${apiPrefix}${path}`, {
     method: 'POST',
     requiresAuth: false,
     async handler(c) {
       const request = c.req.raw;
-      if (!authorized(request, role)) return json({ error: 'Unauthorized' }, 401);
+      const runnerNode = role === 'runner' ? authenticatedRunnerNode(request) : undefined;
+      if (role === 'runner' && !runnerNode) return json({ error: 'Unauthorized' }, 401);
+      if (role === 'operator') {
+        const denied = await operatorAuthorizationError(request);
+        if (denied) return denied;
+      }
       try {
         const parsed = schema.safeParse(await readJson(request, limit));
         if (!parsed.success) {
           return json({ error: 'Invalid request', issues: parsed.error.issues.slice(0, 8).map(({ path, message }) => ({ path, message })) }, 400);
         }
-        if (role === 'runner' && (parsed.data as { nodeId?: string }).nodeId !== (process.env.HARNESS_NODE_ID || 'huahuo-mac')) {
+        if (runnerNode && (parsed.data as { nodeId?: string }).nodeId !== runnerNode) {
           return json({ error: 'Unknown node' }, 403);
         }
-        return await handle(parsed.data, c.req.param('id') ?? '');
+        return await handle(parsed.data, c.req.param('id') ?? '', request);
       } catch (error) {
         return errorResponse(error);
       }
@@ -114,14 +346,47 @@ function post<T extends z.ZodType>(
   });
 }
 
-function get(path: string, handle: (id: string) => Response): ApiRoute {
+function screenshotResponse(encoded: string | undefined): Response {
+  if (!encoded || encoded.length > 5_500_000) return json({ error: '没有可显示的现场截图。' }, 404);
+  const png = Buffer.from(encoded, 'base64');
+  if (!png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return json({ error: '现场截图无法读取。' }, 422);
+  return new Response(png, { headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-store',
+    'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' } });
+}
+
+function get(path: string, handle: (id: string, request: Request) => Response, allowPublisher = false): ApiRoute {
   return registerApiRoute(`${apiPrefix}${path}`, {
     method: 'GET',
     requiresAuth: false,
-    handler(c) {
-      if (!authorized(c.req.raw, 'operator')) return json({ error: 'Unauthorized' }, 401);
-      try { return handle(c.req.param('id') ?? ''); }
+    async handler(c) {
+      const denied = await (allowPublisher ? apkAuthorizationError(c.req.raw) : operatorAuthorizationError(c.req.raw));
+      if (denied) return denied;
+      try { return handle(c.req.param('id') ?? '', c.req.raw); }
       catch (error) { return errorResponse(error); }
+    },
+  });
+}
+
+function desktopReleaseRoute(path: string, channel: 'runner' | 'menu-preview' | 'operator' | 'operator-preview', artifact = false): ApiRoute {
+  return registerApiRoute(`${apiPrefix}${path}`, {
+    method: 'GET',
+    requiresAuth: false,
+    async handler(c) {
+      const request = c.req.raw;
+      const directory = process.env.HARNESS_DESKTOP_RELEASE_DIR || resolve(dirname(statePath(process.env.HARNESS_DB_PATH, '.harness/cloud.sqlite')), 'desktop-previews');
+      if (channel === 'operator' || channel === 'operator-preview') {
+        const response = await operatorAuthorizationError(request) ?? await serveDesktopRelease(request,
+          directory, artifact, channel === 'operator-preview');
+        response.headers.set('Cache-Control', 'private, no-store');
+        response.headers.set('Vary', 'Cookie, Authorization');
+        return response;
+      }
+      const runnerNode = authenticatedRunnerNode(request);
+      if (!runnerNode) return json({ error: 'Unauthorized' }, 401, desktopReleaseHeaders);
+      if (request.headers.get('X-Harness-Runner-Node') !== runnerNode) {
+        return json({ error: 'Unknown node' }, 403, desktopReleaseHeaders);
+      }
+      return serveDesktopRelease(request, directory, artifact, channel === 'menu-preview');
     },
   });
 }
@@ -133,11 +398,30 @@ const prepareBatch = createStep({
 });
 export const batchWorkflow = createWorkflow({
   id: 'prepare-huahuo-batch', inputSchema: batchSchema, outputSchema: batchSchema,
+  options: { shouldPersistSnapshot: () => false },
 }).then(prepareBatch).commit();
+
+const regressionTarget = { batchId: idSchema, deviceId: hardwareHashSchema };
+const diagnosticQuery = z.strictObject({
+  runId: idSchema.optional(), deviceId: hardwareHashSchema.optional(), platform: platformSchema.optional(),
+  component: diagnosticComponentSchema.optional(), code: diagnosticCodeSchema.optional(),
+  model: deviceReportSchema.shape.model.optional(), osVersion: deviceReportSchema.shape.osVersion,
+  runnerVersion: z.string().regex(/^(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}$/).optional(),
+  limit: z.string().regex(/^(?:[1-9][0-9]?|100)$/).transform(Number).optional(),
+});
+const regressionSchema = z.discriminatedUnion('versionMode', [
+  z.strictObject({ ...regressionTarget, versionMode: z.literal('original') }),
+  z.strictObject({ ...regressionTarget, versionMode: z.literal('installed') }),
+  z.strictObject({ ...regressionTarget, versionMode: z.literal('hosted'), androidBuild: androidBuildChoice }),
+  z.strictObject({ ...regressionTarget, versionMode: z.literal('previous'), versionBatchId: idSchema }),
+  z.strictObject({ ...regressionTarget, versionMode: z.literal('apk'), apkId: apkIdSchema }),
+  z.strictObject({ ...regressionTarget, versionMode: z.literal('configured'), versionConfig: versionConfigSchema }),
+]);
 
 let chat: HarnessChat | undefined;
 function getChat() {
   return chat ??= new HarnessChat(statePath(process.env.HARNESS_CHAT_DB_PATH, '.harness/chat.sqlite'), getStore(), async (batch) => {
+    await requireTaskApk(batch.apkId);
     const run = await batchWorkflow.createRun();
     const result = await run.start({ inputData: batch });
     if (result.status !== 'success') throw new Error('Could not prepare batch');
@@ -152,12 +436,108 @@ function refreshBatchReport(batchId: string) {
   return batch;
 }
 
+const feishuClient = 'huahuo-harness';
+const feishuCallbackPath = `${apiPrefix}/session/feishu/callback`;
+const loginSettings = () => feishuLoginConfig(process.env, process.env.HARNESS_ADMIN_ORIGIN);
+const loginSchema = z.strictObject({
+  username: z.string().min(1).max(128),
+  password: z.string().min(1).max(1024),
+});
+
+const runnerEnrollmentSchema = z.strictObject({
+  reconfirmFrom: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  installationSecret: z.string().regex(/^[a-f0-9]{64}$/),
+  name: z.string().trim().min(1).max(128).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u),
+});
+
+function enrollmentConfirmation(approve: boolean, kind: 'runner' | 'apk' = 'runner'): ApiRoute {
+  const prefix = kind === 'apk' ? '/apk/publishers/' : '/runner/enroll/';
+  return registerApiRoute(apiPrefix + prefix + ':id' + (approve ? '/approve' : ''), {
+    method: approve ? 'POST' : 'GET', requiresAuth: false,
+    async handler(c) {
+      const request = c.req.raw;
+      try {
+        const session = adminSession(request);
+        if (!session?.subject) return json({error:'请先使用团队账号登录。'}, 401);
+        const settings = loginSettings();
+        if (!settings) return json({error:'团队登录暂不可用。'}, 503);
+        if (approve && browserMutationOrigin(request)?.origin !== settings.appOrigin) return json({error:'请在团队后台确认绑定。'}, 403);
+        const denied = await sessionAccessError(session);
+        if (denied) return denied;
+        const requestId = c.req.param('id') ?? '';
+        if (approve && !z.strictObject({}).safeParse(await readJson(request, 1024)).success) return json({error:'Invalid request'}, 400);
+        const enrollment = approve
+          ? getStore().approveRunnerEnrollment(requestId, JSON.stringify(session.subject), kind)
+          : getStore().runnerEnrollment(requestId, kind);
+        return enrollment ? json(enrollment) : json({error:'绑定请求已失效。请在这台 Mac 上重新发起绑定。'}, 410);
+      } catch (error) { return errorResponse(error); }
+    },
+  });
+}
+
 export const harnessRoutes = [
+  registerApiRoute(apiPrefix + '/runner/enroll/start', {
+    method: 'POST', requiresAuth: false,
+    async handler(c) {
+      try {
+        if (!loginSettings()) return json({error:'此后台尚未启用团队登录。'}, 503);
+        if (c.req.raw.headers.has('origin') || c.req.raw.headers.has('cookie')) return json({ error: '请从 Mac 上的 Runner 发起绑定。' }, 403);
+        const parsed = runnerEnrollmentSchema.safeParse(await readJson(c.req.raw, 2048));
+        if (!parsed.success) return json({error:'Invalid runner enrollment request'}, 400);
+        const result = getStore().startRunnerEnrollment(parsed.data.installationSecret, parsed.data.name, parsed.data.reconfirmFrom);
+        return result ? json(result) : json({error:'当前绑定请求较多，请稍后重试。'}, 429, {'Retry-After':'30'});
+      } catch (error) { return errorResponse(error); }
+    },
+  }),
+  enrollmentConfirmation(false),
+  enrollmentConfirmation(true),
+  registerApiRoute(apiPrefix + '/apk/publishers/start', {
+    method: 'POST', requiresAuth: false,
+    async handler(c) {
+      try {
+        const request = c.req.raw;
+        if (!loginSettings()) return json({ error: '团队登录暂不可用。' }, 503);
+        if (request.headers.has('origin') || request.headers.has('cookie')) return json({ error: '请从本机发布命令发起授权。' }, 403);
+        const token = personalPublisherToken(request);
+        if (!token || token === process.env.HARNESS_OPERATOR_TOKEN || token === process.env.HARNESS_APK_PUBLISH_TOKEN ||
+            [...(runnerTokens()?.values() ?? [])].includes(token)) return json({ error: '请使用这台 Mac 的独立发布凭据。' }, 400);
+        const payload = z.strictObject({ name: runnerEnrollmentSchema.shape.name }).safeParse(await readJson(request, 1024));
+        if (!payload.success) return json({ error: '请提供 Mac 名称。' }, 400);
+        const result = getStore().startApkPublisher(token, payload.data.name);
+        return result ? json(result, 200, { 'Cache-Control': 'no-store' }) : json({ error: '请稍后重试。' }, 429, { 'Retry-After': '30' });
+      } catch (error) { return errorResponse(error); }
+    },
+  }),
+  enrollmentConfirmation(false, 'apk'),
+  enrollmentConfirmation(true, 'apk'),
+  registerApiRoute(apiPrefix + '/roles', {
+    method: 'GET', requiresAuth: false,
+    handler(c) {
+      const settings = loginSettings();
+      if (!settings || !catalogAuthorized(settings, feishuClient, c.req.raw.headers)) return json({ error: 'Unauthorized' }, 401);
+      return json({ roles: businessRoles });
+    },
+  }),
+  registerApiRoute(`${apiPrefix}/runner/identity`, {
+    method: 'GET', requiresAuth: false,
+    handler(c) {
+      const nodeId = authenticatedRunnerNode(c.req.raw);
+      return nodeId ? json({ nodeId }) : json({ error: 'Unauthorized' }, 401);
+    },
+  }),
+  desktopReleaseRoute('/runner/desktop-release', 'runner'),
+  desktopReleaseRoute('/runner/desktop-release/package', 'runner', true),
+  desktopReleaseRoute('/runner/menu-preview', 'menu-preview'),
+  desktopReleaseRoute('/runner/menu-preview/package', 'menu-preview', true),
+  desktopReleaseRoute('/desktop/releases', 'operator'),
+  desktopReleaseRoute('/desktop/releases/package', 'operator', true),
+  desktopReleaseRoute('/desktop/previews', 'operator-preview'),
+  desktopReleaseRoute('/desktop/previews/package', 'operator-preview', true),
   registerApiRoute('/healthz', {
     method: 'GET', requiresAuth: false,
     handler() {
-      const { HARNESS_OPERATOR_TOKEN: operator, HARNESS_RUNNER_TOKEN: runner } = process.env;
-      if (!operator || operator.length < 32 || !runner || runner.length < 32 || operator === runner) {
+      const operator = process.env.HARNESS_OPERATOR_TOKEN;
+      if (!operator || operator.length < 32 || !runnerTokens()) {
         return json({ status: 'unavailable' }, 503);
       }
       try {
@@ -172,36 +552,282 @@ export const harnessRoutes = [
       }
     },
   }),
+  registerApiRoute(apiPrefix + '/setup/apk.md', {
+    method: 'GET', requiresAuth: false,
+    handler: () => new Response(apkPublisherGuide, { headers: { 'Content-Type': 'text/markdown; charset=utf-8', 'X-Content-Type-Options': 'nosniff' } }),
+  }),
+  registerApiRoute(macSetupPath, {
+    method: 'GET', requiresAuth: false,
+    handler: () => new Response(macSetupGuide, { headers: {
+      'Content-Type': 'text/markdown; charset=utf-8', 'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+    } }),
+  }),
   registerApiRoute('/admin', {
     method: 'GET', requiresAuth: false,
     handler: () => new Response(adminHtml, { headers: {
       'Content-Type': 'text/html; charset=utf-8',
       'Cache-Control': 'no-store',
-      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
     } }),
   }),
-  get('/devices', () => json({ devices: getStore().listDevices() })),
+  registerApiRoute(`${apiPrefix}/session`, {
+    method: 'GET', requiresAuth: false,
+    async handler(c) {
+      const session = adminSession(c.req.raw);
+      const settings = loginSettings();
+      const denied = session && await sessionAccessError(session);
+      if (denied && denied.status !== 403 && denied.status !== 401) return denied;
+      return json({ authenticated: Boolean(session) && !denied, ...(denied?.status === 403 ? { accessDenied: true } : {}), ...(settings ? { feishu: true, loginOrigin: settings.appOrigin,
+        ssoSignOutUrl: settings.publicOrigin + '/login/logout' } : {}), ...(!denied && session?.name ? { name: session.name } : {}) });
+    },
+  }),
+  registerApiRoute(`${apiPrefix}/session/feishu/start`, {
+    method: 'GET', requiresAuth: false,
+    async handler() {
+      const settings = loginSettings();
+      if (!settings) return json({ error: 'Feishu login disabled' }, 404);
+      try {
+        const start = await startFeishuLogin(settings, feishuClient, feishuCallbackPath);
+        return new Response(null, { status: 303, headers: { Location: start.location, 'Set-Cookie': start.cookie, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+      } catch (error) {
+        const reason = error instanceof FeishuLoginError && error.status === 429 ? 'limited' : 'unavailable';
+        return new Response(null, { status: 303, headers: { Location: '/admin?sso=' + reason, 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' } });
+      }
+    },
+  }),
+  registerApiRoute(feishuCallbackPath, {
+    method: 'GET', requiresAuth: false,
+    async handler(c) {
+      const settings = loginSettings();
+      if (!settings) return json({ error: 'Feishu login disabled' }, 404);
+      const request = c.req.raw;
+      const headers = new Headers({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'Set-Cookie': flowCookie(settings, feishuClient, feishuCallbackPath) });
+      try {
+        const tickets = new URL(request.url).searchParams.getAll('ticket');
+        const identity = await redeemFeishuLogin(settings, feishuClient, request.headers.get('cookie') ?? '', tickets.length === 1 ? tickets[0] : null);
+        headers.append('Set-Cookie', startAdminSession(request, new URL(settings.appOrigin), identity.name, { openId: identity.openId, tenantKey: identity.tenantKey }));
+        headers.set('Location', '/admin?sso=ok');
+      } catch (error) {
+        const denied = error instanceof FeishuLoginError && error.status === 403;
+        if (denied) headers.append('Set-Cookie', endAdminSession(request, new URL(settings.appOrigin)));
+        headers.set('Location', denied ? '/admin?sso=denied' : '/admin?sso=failed');
+      }
+      return new Response(null, { status: 303, headers });
+    },
+  }),
+  registerApiRoute(`${apiPrefix}/session/login`, {
+    method: 'POST', requiresAuth: false,
+    async handler(c) {
+      const request = c.req.raw;
+      const origin = browserMutationOrigin(request);
+      if (!origin) return json({ error: 'Same-origin request required' }, 403);
+      try {
+        if (loginSettings()) return json({ error: 'Feishu login required' }, 403);
+        const parsed = loginSchema.safeParse(await readJson(request, 8_192));
+        if (!parsed.success) return json({ error: 'Invalid username or password' }, 401);
+        const { username, password } = parsed.data;
+        const verification = await verifyAdminCredentials(username, password);
+        if (verification.status === 'limited') {
+          return json({ error: 'Too many login attempts' }, 429, { 'Retry-After': String(verification.retryAfter) });
+        }
+        if (verification.status === 'unavailable') return json({ error: 'Admin sign-in is unavailable' }, 503);
+        if (verification.status === 'invalid') return json({ error: 'Invalid username or password' }, 401);
+        return json({ authenticated: true }, 200, { 'Set-Cookie': startAdminSession(request, origin) });
+      } catch (error) {
+        return errorResponse(error);
+      }
+    },
+  }),
+  registerApiRoute(`${apiPrefix}/session/logout`, {
+    method: 'POST', requiresAuth: false,
+    handler(c) {
+      const request = c.req.raw;
+      const origin = browserMutationOrigin(request);
+      if (!origin) return json({ error: 'Same-origin request required' }, 403);
+      return json({ authenticated: false }, 200, { 'Set-Cookie': endAdminSession(request, origin) });
+    },
+  }),
+  get('/android-builds', (_, request) => {
+    const appId = new URL(request.url).searchParams.get('appId');
+    if (appId !== null && !appIdSchema.safeParse(appId).success) return json({ error: '应用包名无效。' }, 400);
+    return json({ defaultAppId: process.env.HARNESS_ANDROID_APP_ID || 'com.hangzhouchuda.huahuoai', builds: getStore().listAndroidBuilds(appId ?? undefined) });
+  }, true),
+  get('/devices', (_, request) => {
+    const nodeId = new URL(request.url).searchParams.get('nodeId') ?? undefined;
+    if (nodeId !== undefined && !idSchema.safeParse(nodeId).success) return json({ error: 'Invalid node ID' }, 400);
+    const store = getStore();
+    return json({ devices: store.listDevices(undefined, nodeId, true), nodes: store.listNodes(nodeId), pendingConnections: store.listPendingConnections(nodeId) });
+  }),
+  get('/overview', (_, request) => {
+    const node = new URL(request.url).searchParams.get('nodeId');
+    if (node !== null && !idSchema.safeParse(node).success) return json({ error: 'Invalid node ID' }, 400);
+    return json(getStore().overview(node ?? undefined));
+  }),
+  get('/devices/events', (_, request) => watchDeviceUpdates(request)),
+  get('/desktop/nodes/:id', (nodeId) => {
+    if (!idSchema.safeParse(nodeId).success) return json({ error: 'Invalid node ID' }, 400);
+    const store = getStore();
+    const runs = store.listRuns(nodeId);
+    const { totals, devices: deviceStats } = summarizeExecutions(runs);
+    return json({ nodes: store.listNodes(nodeId), devices: store.listDevices(undefined, nodeId, true),
+      pendingConnections: store.listPendingConnections(nodeId), batches: store.listBatches(nodeId), runs, totals, deviceStats });
+  }),
+  get('/desktop/nodes/:id/handoffs', (nodeId, request) => idSchema.safeParse(nodeId).success
+    ? json({ handoffs: getStore().listHandoffs(nodeId, new URL(request.url).searchParams.get('state') === 'waiting') }) : json({ error: 'Invalid node ID' }, 400)),
+  registerApiRoute(`${apiPrefix}/integrations/feishu/handoff`, {
+    method: 'POST', requiresAuth: false,
+    async handler(c) {
+      const request = c.req.raw;
+      try {
+        const config = feishuHandoffCallbackConfigFromEnv();
+        if (!config) return json({ error: 'Feishu callbacks disabled' }, 404);
+        const event = verifyFeishuHandoffCallback(config, request.headers, await readBody(request, 65_536));
+        if (!event) return json({ error: 'Unauthorized callback' }, 403);
+        if (event.kind === 'challenge') return json({ challenge: event.challenge });
+        const outcome = getStore().replyToHandoffOutcome(event.requestId, { decision: event.decision }, 'feishu');
+        await rememberAcceptedReply(outcome);
+        const content = !outcome ? '找不到这条请求。'
+          : outcome.accepted ? '已记录回复，Runner 会重新核对现场。'
+          : outcome.handoff.state === 'expired' || (outcome.handoff.state === 'waiting' && outcome.handoff.expiresAt <= Date.now()) ? '请求已超时，这次答复未采用。'
+          : outcome.handoff.state === 'waiting' ? '已收到先前回复，这次答复未采用。'
+          : '请求已结束，这次答复未采用。';
+        return json({ toast: { type: 'info', content } });
+      } catch (error) {
+        return errorResponse(error);
+      }
+    },
+  }),
+  get('/handoffs', (_, request) => json({ handoffs: getStore().listHandoffs(undefined, new URL(request.url).searchParams.get('state') === 'waiting') })),
+  get('/handoffs/:id/observations', id => z.uuid().safeParse(id).success
+    ? fieldThreadResponse(getStore().handoffObservationContext(id)) : json({ error: 'Invalid request ID' }, 400)),
+  post('/handoffs/:id/observations', 'operator', observationInput, async ({ turnId, note }, id) => {
+    if (!z.uuid().safeParse(id).success) return json({ error: 'Invalid request ID' }, 400);
+    const store = getStore();
+    const thread = store.handoffObservationContext(id);
+    if (!thread) return fieldThreadResponse(null);
+    const existing = thread.observations.find(item => item.turnId === turnId);
+    if (existing) {
+      if (existing.note !== note) throw new StoreConflict('同一条反馈的内容已变化，请刷新。');
+      return fieldThreadResponse(thread);
+    }
+    if (!thread.active) throw new StoreConflict('这一步已停止接收现场反馈。');
+    const run = store.getRun(thread.request.runId);
+    const version = store.runObservationVersion(thread.request.runId);
+    thread.operatorObservations = store.runInputs(thread.request.runId, 5).map(row => row.note);
+    try { thread.agentNotes = await getCaseAgentMemory().context(thread.request.runId, run?.job.steps.map(s => s.id)); }
+    catch { /* The confirmed case, local evidence and earlier feedback still guide this turn. */ }
+    const guidance = await fieldGuidance(thread, note);
+    const current = store.handoffObservationContext(id);
+    const unchanged = current?.request.recheckRevision === thread.request.recheckRevision && current?.request.reply?.decision === thread.request.reply?.decision
+      && store.runObservationVersion(thread.request.runId) === version;
+    const saved = store.saveHandoffObservation(id, thread.observations.length, turnId, note,
+      unchanged ? guidance : '刚收到新的现场信息，请按当前待办的完成条件核对手机。');
+    if (saved) await rememberCaseEvent({ runId: saved.request.runId, stepId: saved.step.id, eventId: turnId, kind: 'human-observed' });
+    return fieldThreadResponse(saved);
+  }, 2_048),
+  post('/handoffs/:id/recheck', 'operator', z.strictObject({ turnId: z.uuid() }), ({ turnId }, id) => {
+    if (!z.uuid().safeParse(id).success) return json({ error: 'Invalid request ID' }, 400);
+    const outcome = getStore().requestHandoffRecheck(id, turnId);
+    return outcome ? json(outcome) : json({ error: 'Handoff not found' }, 404);
+  }, 1_024),
+  post('/handoffs/:id/reply', 'operator', handoffReplySchema, async (reply, id) => {
+    if (!z.uuid().safeParse(id).success) return json({ error: 'Invalid request ID' }, 400);
+    const outcome = getStore().replyToHandoffOutcome(id, reply, 'admin');
+    await rememberAcceptedReply(outcome);
+    return outcome ? json(outcome) : json({ error: 'Handoff not found' }, 404);
+  }, 2_048),
   get('/chat/:id', (id) => z.uuid().safeParse(id).success
     ? json({ conversation: getChat().read(id) }) : json({ error: 'Invalid conversation ID' }, 400)),
-  post('/chat/messages', 'operator', chatRequestSchema, (input) => json({ conversation: getChat().accept(input) }, 202), 11_500_000),
-  post('/devices/:id/prepare', 'operator', z.strictObject({}), (_, deviceId) => {
-    if (!idSchema.safeParse(deviceId).success) return json({ error: 'Invalid device ID' }, 400);
-    const preparation = getStore().requestDevicePreparation(process.env.HARNESS_NODE_ID || 'huahuo-mac', deviceId);
+  post('/chat/messages', 'operator', chatRequestSchema, (input) => json({ conversation: getChat().accept(input) }, 202), 12_000_000),
+  post('/devices/:id/wireless-connect', 'operator', z.strictObject({ nodeId: idSchema, cancelExpiresAt: z.number().int().positive().optional() }), ({ nodeId, cancelExpiresAt }, deviceId) => {
+    if (!hardwareHashSchema.safeParse(deviceId).success) return json({ error: 'Invalid device ID' }, 400);
+    getStore().requestWirelessConnection(deviceId, nodeId, cancelExpiresAt);
+    notifyDeviceWatchers();
+    return json({ accepted: true }, 202);
+  }, 1_024),
+  post('/devices/:id/prepare', 'operator', z.strictObject({ nodeId: idSchema.optional() }), ({ nodeId }, deviceId) => {
+    if (!hardwareHashSchema.safeParse(deviceId).success) return json({ error: 'Invalid device ID' }, 400);
+    const preparation = getStore().requestDevicePreparation(deviceId, nodeId);
     return preparation ? json({ preparation }, 202) : json({ error: 'Device not found' }, 404);
   }, 1_024),
-  get('/runs', () => json({ runs: getStore().listRuns() })),
+  post('/devices/:id/retry-test-connection', 'operator', z.strictObject({ sourceRunId: idSchema, mode: z.enum(['current','usb','wifi']).default('current') }), ({ sourceRunId, mode }, deviceId) => {
+    if (!hardwareHashSchema.safeParse(deviceId).success) return json({ error: 'Invalid device ID' }, 400);
+    return json(getStore().retryIosTestConnection(deviceId, sourceRunId, mode), 202);
+  }, 1024),
+  get('/diagnostics', (_, request) => {
+    const query = new URL(request.url).searchParams;
+    const values = Object.fromEntries(query);
+    const parsed = diagnosticQuery.safeParse(values);
+    if (!parsed.success || query.size !== Object.keys(values).length) return json({ error: 'Invalid diagnostic filters' }, 400);
+    const { limit = 50, ...filters } = parsed.data;
+    return json({ diagnostics: getStore().listDiagnostics(filters, limit) });
+  }),
+  get('/runs', () => {
+    const runs = getStore().listRuns();
+    return json({ runs, summary: summarizeExecutions(runs) });
+  }),
   get('/runs/:id', (runId) => {
     if (!idSchema.safeParse(runId).success) return json({ error: 'Invalid run ID' }, 400);
-    const run = getStore().getRun(runId);
-    return run ? json({ run }) : json({ error: 'Run not found' }, 404);
+    const store = getStore();
+    const run = store.getRun(runId);
+    return run ? json({ run: { ...run, batchId: run.batchId ?? null, timing: runTimingFields(run), handoffs: store.runHandoffs(runId), observations: store.runInputs(runId) } }) : json({ error: 'Run not found' }, 404);
   }),
-  get('/batches', () => json({ batches: getStore().listBatches() })),
-  get('/batches/:id', (batchId) => {
+  get('/runs/:id/review-screenshot', (runId, request) => {
+    if (!idSchema.safeParse(runId).success) return json({ error: 'Invalid run ID' }, 400);
+    const at = new URL(request.url).searchParams.get('at');
+    if (at !== null && !/^\d{1,15}$/.test(at)) return json({ error: 'Invalid review timestamp' }, 400);
+    const encoded = getStore().reviewScreenshot(runId, at === null ? undefined : Number(at));
+    return screenshotResponse(encoded);
+  }),
+  get('/runs/:id/screenshot', (runId) => {
+    if (!idSchema.safeParse(runId).success) return json({ error: 'Invalid run ID' }, 400);
+    return screenshotResponse(getStore().resultScreenshot(runId));
+  }),
+  post('/runs/:id/observations', 'operator', observationInput, async ({ turnId, note }, runId) => {
+    if (!idSchema.safeParse(runId).success) return json({ error: 'Invalid run ID' }, 400);
+    const receipt = getStore().addRunInput(runId, turnId, note);
+    if (!receipt) return json({ error: 'Run not found' }, 404);
+    if (!receipt.accepted) return json({ error: '本轮执行已结束，补充未采用。' }, 409);
+    void rememberCaseEvent({ runId, stepId: 'case', eventId: 'operator-' + turnId, kind: 'human-observed' });
+    return json(receipt);
+  }),
+  post('/runs/:id/resume', 'operator', z.strictObject({ confirmed: z.literal(true), reviewedAt: z.number().int().nonnegative().optional() }), ({ reviewedAt }, runId) => {
+    if (!idSchema.safeParse(runId).success) return json({ error: 'Invalid run ID' }, 400);
+    const store = getStore();
+    if (!store.resolveRunReview(runId, reviewedAt)) return json({ error: '这条用例已无需确认，请查看设备的最新状态。' }, 409);
+    const batchId = store.batchForRun(runId);
+    if (batchId) refreshBatchReport(batchId);
+    notifyDeviceWatchers();
+    return reviewedAt === undefined ? json({ run: store.getRun(runId) }) : json({ runId, confirmed: true });
+  }),
+  get('/batches', (_, request) => {
+    const params = new URL(request.url).searchParams;
+    const node = params.get('nodeId');
+    if (node !== null && !idSchema.safeParse(node).success) return json({ error: 'Invalid node ID' }, 400);
+    if (!params.has('page')) return json({ batches: getStore().listBatches(node ?? undefined) });
+    const page = Number(params.get('page')), query = (params.get('q') || '').trim(), status = params.get('status') || '';
+    if (!Number.isSafeInteger(page) || page < 1 || query.length > 256 || !['', 'queued', 'running', 'completed', 'needs-review'].includes(status)) {
+      return json({ error: '批次查询条件无效。' }, 400);
+    }
+    return json(getStore().batchPage(page, query, status, node ?? undefined));
+  }),
+  get('/batches/:id', (batchId, request) => {
     if (!idSchema.safeParse(batchId).success) return json({ error: 'Invalid batch ID' }, 400);
-    const batch = getStore().getBatch(batchId);
-    return batch ? json({ batch }) : json({ error: 'Batch not found' }, 404);
+    const includeRecoveryEvents = new URL(request.url).searchParams.get('view') === 'report';
+    const batch = getStore().getBatch(batchId, { includeRecoveryEvents });
+    if (!batch) return json({ error: 'Batch not found' }, 404);
+    if (!includeRecoveryEvents) return json({ batch });
+    return json({ batch: { ...batch, timing: batchTimingFields(batch), cases: batch.cases.map(entry => ({
+      ...entry, ...(entry.run ? { timing: runTimingFields(entry.run) } : {}), evidence: caseReportEvidence(entry),
+    })) } });
+  }),
+  get('/batches/:id/versions', (id, request) => {
+    const node = new URL(request.url).searchParams.get('nodeId');
+    if (!idSchema.safeParse(id).success || (node !== null && !idSchema.safeParse(node).success)) return json({ error: 'Invalid ID' }, 400);
+    return json({ versions: getStore().previousBatchBuilds(id, node ?? undefined) });
   }),
   get('/batches/:id/report', (batchId) => {
     if (!idSchema.safeParse(batchId).success) return json({ error: 'Invalid batch ID' }, 400);
@@ -214,10 +840,42 @@ export const harnessRoutes = [
     } }) : json({ error: 'Batch not found' }, 404);
   }),
   post('/batches', 'operator', batchSchema, async (input) => {
+    if (input.apkId && input.androidBuild) return json({ error: '请选择一种 APK 版本来源。' }, 400);
+    await requireTaskApk(input.apkId);
     const run = await batchWorkflow.createRun();
     const result = await run.start({ inputData: input });
     if (result.status !== 'success') return json({ error: 'Could not prepare batch' }, 422);
     getStore().enqueueBatch(result.result);
+    return json({ batch: refreshBatchReport(input.batchId) }, 202);
+  }),
+  post('/batches/:id/regressions', 'operator', regressionSchema, async (input, parentId) => {
+    if (!idSchema.safeParse(parentId).success || input.batchId === parentId) return json({ error: '需要独立的子批次编号。' }, 400);
+    const store = getStore();
+    const original = store.getBatchDefinition(parentId);
+    if (!original) return json({ error: '原批次不存在。' }, 404);
+    let apkId, versionConfig, androidBuild;
+    switch (input.versionMode) {
+      case 'previous': {
+        const source = store.getBatchDefinition(input.versionBatchId);
+        if (!source || source.appId !== original.appId || source.platform !== original.platform || !(source.apkId || source.versionConfig)) {
+          return json({ error: '请选择同一应用、同一平台已指定过的构建。' }, 400);
+        }
+        if (source.androidBuild) androidBuild = source.apkId;
+        else ({ apkId, versionConfig } = source);
+        break;
+      }
+      case 'original':
+        if (original.androidBuild) androidBuild = original.apkId;
+        else ({ apkId, versionConfig } = original);
+        break;
+      case 'hosted': androidBuild = input.androidBuild; break;
+      case 'apk': apkId = input.apkId; break;
+      case 'configured': versionConfig = input.versionConfig; break;
+    }
+    const batch = batchSchema.safeParse({ ...original, apkId, versionConfig, androidBuild, batchId: input.batchId, deviceId: input.deviceId });
+    if (!batch.success) return json({ error: '测试版本与原批次的平台或用例不匹配。' }, 400);
+    await requireTaskApk(batch.data.apkId);
+    store.enqueueBatch(batch.data, parentId);
     return json({ batch: refreshBatchReport(input.batchId) }, 202);
   }),
   post('/batches/normalize', 'operator', normalizeBatchSchema, async (input) => {
@@ -229,27 +887,287 @@ export const harnessRoutes = [
     if (!getStore().resolveBatch(batchId)) return json({ error: 'Batch is not waiting for review' }, 409);
     return json({ batch: refreshBatchReport(batchId) });
   }),
-  post('/runner/heartbeat', 'runner', heartbeatSchema, ({ nodeId, devices, heldRuns, preparedRequests }) => {
-    const preparations = getStore().heartbeat(nodeId, devices, preparedRequests);
-    return json({ ok: true, acknowledged: getStore().acknowledgedReviews(nodeId, heldRuns), preparations });
+  post('/runner/heartbeat', 'runner', heartbeatSchema, ({ nodeId, devices, heldRuns, preparedRequests }, _, request) => {
+    const store = getStore();
+    const incomplete = request.headers.get('X-Harness-Incomplete-Platforms')?.split(',') ?? [];
+    const incompletePlatforms = platformSchema.options.filter((platform) => incomplete.includes(platform));
+    const hints = new Set(request.headers.get('X-Harness-Unconfirmed-Hardware')?.split(',') ?? []);
+    const reports = devices.map(device => hints.has(device.id) && !device.hardwareHash && device.platform === 'android' && device.connection === 'connected' && hardwareHashSchema.safeParse(device.id).success
+      ? { ...device, identityUnconfirmed: true } : device);
+    const revision = request.headers.get('X-Harness-Inventory-Revision');
+    const inventoryRevision = revision === null ? undefined : Number(revision);
+    if (inventoryRevision !== undefined && (!Number.isSafeInteger(inventoryRevision) || inventoryRevision < 1)) {
+      return json({ error: 'Invalid inventory revision' }, 400);
+    }
+    const nodeName = heartbeatNodeName(request);
+    const build = macBuild(request);
+    const wirelessCapable = request.headers.get('X-Harness-Wireless-Reconnect') === '1';
+    const preparations = store.heartbeat(nodeId, reports, preparedRequests, nodeName, build, incompletePlatforms, inventoryRevision, wirelessCapable);
+    if (deviceWatchers.size) {
+      // Observation timestamps change on idle heartbeats even when the visible state is stable.
+      const reported = [...reports].sort((a, b) => a.id.localeCompare(b.id)).map(({ screen, ...device }) => {
+        const { observedAt, ...screenState } = screen ?? {};
+        return { ...device, screen: screen && screenState };
+      });
+      const signature = JSON.stringify([nodeName, build, incompletePlatforms, reported, wirelessCapable]);
+      if (signature !== deviceHeartbeatSignatures.get(nodeId) || preparedRequests.length) {
+        deviceHeartbeatSignatures.set(nodeId, signature);
+        notifyDeviceWatchers();
+      }
+    }
+    const checking = devices.filter((device) => device.hardwareHash && device.connection === 'connected'
+      && device.readiness === 'unverified' && device.verificationPhase === 'checking');
+    const recheckDeviceId = checking.length === 1 && store.canRecheckDevice(nodeId, checking[0].id)
+      ? checking[0].id : undefined;
+    const recheckHardwareHashes = store.devicesNeedingRecheck(nodeId);
+    return json({
+      ok: true, supportsClaimReceipts: true, acknowledged: store.acknowledgedReviews(nodeId, heldRuns), preparations,
+      ...(wirelessCapable ? { wirelessReconnect: store.wirelessPolicy(nodeId) } : {}),
+      ...(recheckDeviceId ? { recheckDeviceId } : {}),
+      ...(recheckHardwareHashes.length ? { recheckHardwareHashes } : {}),
+    });
   }),
-  post('/runner/claim', 'runner', claimRequestSchema, ({ nodeId }) =>
-    json({ assignment: getStore().claim(nodeId), serverTime: Date.now() })),
+  post('/runner/device-screen', 'runner', screenUpdateSchema, ({ nodeId, hardwareHash, connectionId, screen }) => {
+    const updated = getStore().updateDeviceScreen(nodeId, hardwareHash, connectionId, screen);
+    if (updated) notifyDeviceWatchers();
+    return json({ updated });
+  }),
+  post('/runner/claim', 'runner', claimRequestSchema, ({ nodeId, hardwareHashes, buildHardwareHashes, supportsBuildPhase, supportsHandoff, buildScope, supportsTestFlight, supportsClearData, supportsExternalCompletion, claimRequests, supportsPermissionChoice, supportsManualVerification }, _id, request) =>
+    json({ assignment: getStore().claim(nodeId, hardwareHashes, buildHardwareHashes, supportsBuildPhase, supportsHandoff, buildScope, supportsTestFlight, supportsClearData, supportsExternalCompletion, claimRequests,
+      supportsPermissionChoice && request.headers.get('X-Harness-Scoped-Permission') === '1' ? 'scoped' : supportsPermissionChoice, supportsManualVerification,
+      request.headers.get('X-Harness-Long-Handoff') === '1'), serverTime: Date.now() })),
+  post('/runner/accept-claim', 'runner', leaseSchema.extend({hardwareHash: hardwareHashSchema, connectionId: connectionIdSchema}),
+    ({nodeId, runId, leaseToken, hardwareHash, connectionId}, _id, request) => {
+      const grant = getStore().acceptClaim(nodeId, runId, hardwareHash, connectionId, leaseToken, request.headers.get('X-Harness-Scoped-Permission') === '1',
+        request.headers.get('X-Harness-Long-Handoff') === '1');
+      if (grant === 'device-unavailable') return json({error: 'Device route changed'}, 425);
+      return grant ? json({...grant, serverTime: Date.now()}) : json({error: 'Offer no longer current'}, 409);
+    }),
+  post('/runner/handoff', 'runner', handoffRequestSchema, async ({ nodeId, runId, leaseToken, stepId, mode, challenge, previousRequestId, supportsRecheck, observation }) => {
+    const store = getStore();
+    const update = store.handoff(nodeId, runId, leaseToken, stepId, mode, challenge, previousRequestId, observation);
+    if (!update) return json({ error: 'Handoff did not match the active run and step' }, 409);
+    const { handoff } = update;
+    if (update.created || (mode === 'observe' && handoff.state === 'completed')) {
+      await rememberCaseEvent({ runId, stepId, eventId: handoff.requestId + '-' + mode,
+        kind: update.created ? 'human-requested' : 'human-cleared' });
+    }
+    if (mode === 'observe' && handoff.state === 'completed') {
+      const job = store.activeJob(nodeId, runId, leaseToken);
+      const step = job?.steps.find((item) => item.id === stepId && item.action === 'handoff');
+      if (job && step?.action === 'handoff') {
+        try { getCaseMemory().rememberHandoff(job, step, handoff.requestId, getStore().batchForRun(job.runId)); }
+        catch { console.warn('Could not persist verified handoff history'); }
+      }
+    }
+    if (mode === 'open' && handoff.challenge !== 'manual-verification' && handoff.state === 'waiting' && handoff.reply?.decision !== 'blocked') {
+      try {
+        const appConfig = feishuHandoffAppConfigFromEnv();
+        const webhookConfig = appConfig ? undefined : feishuHandoffConfigFromEnv();
+        const kind = (appConfig || webhookConfig) && getCaseMemory().claimHandoffNotice(handoff);
+        if (kind) {
+          const deviceModel = store.observedDeviceModel(nodeId, handoff.deviceId);
+          const payload = { ...handoff, deviceModel, reminder: kind === 'reminder' };
+          const notice = appConfig ? notifyFeishuAppHandoff(appConfig, payload, fetch, () => getCaseMemory().handoffNoticeCurrent(handoff)) : webhookConfig && notifyFeishuHandoff(webhookConfig, payload);
+          void notice?.then(() => { if (kind === 'initial') getCaseMemory().markNoticeSent(handoff.requestId); })
+            .catch(() => console.warn('Feishu handoff notification could not be delivered; Admin remains available.'));
+        }
+      } catch { console.warn('Feishu handoff notification configuration is unavailable; Admin remains available.'); }
+    }
+    // Older Go clients strictly decode the original wire contract.
+    const { reminderCount, lastReminderAt, guidance, recheckRevision, ...legacy } = handoff;
+    return json({ handoff: supportsRecheck ? { ...legacy, recheckRevision } : legacy, serverTime: Date.now() });
+  }, 2_048),
+  post('/runner/reconnect', 'runner', reconnectRequestSchema, ({ nodeId, runId, leaseToken, hardwareHash }) => {
+    const lease = getStore().reconnect(nodeId, runId, leaseToken, hardwareHash);
+    return lease ? json({ ...lease, serverTime: Date.now() }) : json({ error: 'Lease cannot reconnect on this Runner' }, 409);
+  }),
+  post('/runner/resume-checkpoint', 'runner', resumeCheckpointSchema, (request) => {
+    const lease = getStore().resumeCheckpoint(request);
+    if (lease === 'settled') return json({ settled: true });
+    if (lease === 'device-unavailable') return json({ error: 'Waiting for a fresh phone connection' }, 425);
+    return lease ? json({ ...lease, serverTime: Date.now() }) : json({ error: 'Checkpoint cannot be resumed' }, 409);
+  }),
+  post('/runner/screen-restore', 'runner', screenRestoreRequestSchema, ({ nodeId, runId, hardwareHash, connectionId, releaseToken }) => {
+    const store = getStore();
+    if (releaseToken) return json({ ok: store.releaseScreenRestore(nodeId, runId, hardwareHash, releaseToken) });
+    const token = store.grantScreenRestore(nodeId, runId, hardwareHash, connectionId);
+    return token ? json({ token }) : json({ error: 'Device settings cannot be restored while another operation owns the device' }, 409);
+  }),
   post('/runner/renew', 'runner', leaseSchema, ({ nodeId, runId, leaseToken }) => {
     const lease = getStore().renew(nodeId, runId, leaseToken);
     return lease ? json({ ...lease, serverTime: Date.now() }) : json({ error: 'Lease expired or does not match' }, 409);
   }),
-  post('/runner/events', 'runner', eventRequestSchema, ({ nodeId, runId, leaseToken, event }) =>
-    getStore().appendEvent(nodeId, runId, leaseToken, event) ? json({ ok: true }) : json({ error: 'Event did not match run' }, 409)),
-  post('/runner/vision', 'runner', visualRequestSchema, async (input) => {
-    const job = getStore().activeJob(input.nodeId, input.runId, input.leaseToken);
-    const step = job?.steps.find(({ id }) => id === input.stepId);
-    if (!step) return json({ error: 'Visual request did not match an active step lease' }, 409);
-    return json({ assessment: await assessDeviceScreen(input, step) });
+  post('/runner/begin-case', 'runner', leaseSchema, ({ nodeId, runId, leaseToken }) => {
+    const lease = getStore().beginCase(nodeId, runId, leaseToken);
+    return lease ? json({ ...lease, serverTime: Date.now() }) : json({ error: 'Lease cannot begin case execution' }, 409);
+  }),
+  post('/runner/apk', 'runner', leaseSchema, async ({ nodeId, runId, leaseToken }) => {
+    const job = getStore().activeJob(nodeId, runId, leaseToken);
+    if (!job?.apkId) return json({ error: 'APK request did not match an active task lease' }, 409);
+    return await downloadTaskApk(apkDirectory(), job.apkId) ?? json({ error: 'Uploaded APK not found' }, 404);
+  }, 1_024),
+  post('/runner/events', 'runner', eventRequestSchema, async ({ nodeId, runId, leaseToken, event }) => {
+    if (!getStore().appendEvent(nodeId, runId, leaseToken, event)) return json({ error: 'Event did not match run' }, 409);
+    if (event.kind === 'step' && event.stepId && getStore().stepHasProofCondition(runId, event.stepId)) {
+      await rememberCaseEvent({ runId, stepId: event.stepId, eventId: 'event-' + event.sequence, kind: 'step-verified' });
+    }
+    return json({ ok: true });
+  }),
+  post('/runner/permission-vision', 'runner', permissionVisionRequestSchema, async (input, _, request) => {
+    const store = getStore();
+    const active = () => {
+      const job = store.activeJob(input.nodeId, input.runId, input.leaseToken, input.deviceId);
+      if (!job || job.buildCheckOnly || !store.isCurrentStep(job, input.stepId) ||
+        store.runHandoffs(job.runId).some(task => task.stepId === input.stepId)) return;
+      const step = job.steps.find(s => s.id === input.stepId);
+      if (step?.action === 'tap' && step.permission) return { permission: step.permission, platform: job.platform };
+    };
+    const stale = () => json({ error: 'Permission observation did not match an active step lease' }, 409);
+    const fresh = () => input.capturedAt >= Date.now() - 30_000 && input.capturedAt <= Date.now() + 5_000;
+    const policy = active();
+    if (!policy || !fresh()) return stale();
+    const revision = store.runObservationVersion(input.runId);
+    const png = Buffer.from(input.screenshot, 'base64');
+    if (png.length < 33 || !png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ||
+      png.toString('ascii', 12, 16) !== 'IHDR' || png.readUInt32BE(8) !== 13 ||
+      [png.readUInt32BE(16), png.readUInt32BE(20)].some(size => size === 0 || size > 4096)) {
+      return json({ error: 'Invalid permission screenshot' }, 400);
+    }
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]);
+    try {
+      const assessment = await assessPermissionScreen(input, policy.permission, policy.platform, signal);
+      if (!fresh() || signal.aborted || !active() || store.runObservationVersion(input.runId) !== revision) return stale();
+      return json({ assessment });
+    } catch {
+      return json({ error: 'Permission screenshot review unavailable' }, 503);
+    }
   }, 6_000_000),
-  post('/runner/result', 'runner', resultRequestSchema, ({ nodeId, runId, leaseToken, result }) => {
-    if (process.env.HARNESS_ALLOW_SCREENSHOTS !== '1') delete result.screenshot;
+  post('/runner/handoff-vision', 'runner', handoffVisionRequestSchema, async (input, _, request) => {
+    const { requestId, nodeId, runId, leaseToken, deviceId, stepId, capturedAt, recheckRevision } = input;
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]);
+    const store = getStore();
+    const active = () => {
+      const job = store.activeJob(nodeId, runId, leaseToken);
+      if (!job || !store.isCurrentStep(job, stepId)) return;
+      const thread = store.handoffObservationContext(requestId);
+      if (!thread?.active || thread.request.reply?.decision === 'blocked' || thread.request.challenge || thread.step.action !== 'handoff' ||
+        thread.request.deviceId !== deviceId || thread.request.runId !== runId || thread.step.id !== stepId) return;
+      // Older Runners keep a one-shot reply; newer ones also support
+      // repeated rechecks without closing the request.
+      const recheck = 'recheckRevision' in thread.request ? thread.request.recheckRevision : 0;
+      if ((recheck ?? 0) !== recheckRevision || capturedAt < thread.request.expiresAt - thread.step.waitMs) return;
+      return { job, step: thread.step, feedbackVersion: JSON.stringify([thread.observations.length, thread.request.reply?.decision ?? null, store.runObservationVersion(runId)]) };
+    };
+    const stale = () => json({ error: '人工待办或手机现场已变化，请重新观察。' }, 409);
+    const wait = () => json({ assessment: { decision: 'wait', reason: handoffVisionGuidance.wait } });
+    const fresh = () => capturedAt >= Date.now() - 30_000 && capturedAt <= Date.now() + 5_000;
+    const current = active();
+    if (!current || !fresh()) return stale();
+    if (privateHandoffTask(current.step)) return wait();
+    const png = Buffer.from(input.screenshot, 'base64');
+    if (!png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return json({ error: 'Invalid PNG' }, 400);
+    if (process.env.HARNESS_VISION_RECOVERY !== '1') return wait();
+    const memory = getCaseMemory();
+    const digest = createHash('sha256').update(png).digest('hex');
+    const { job, step } = current;
+    if (!memory.reserveHandoffFrame(requestId, recheckRevision, digest, capturedAt, job.recovery.maxAttempts)) return wait();
+    const pages = safeHandoffPages(input.navigationLabels, job.recovery.navigationLabels);
+    let assessment: Awaited<ReturnType<typeof assessHandoffScreen>>;
+    try {
+      assessment = await assessHandoffScreen(input, step, job.businessContext, pages, {
+        signal, operatorObservations: store.runInputs(runId, 5).map(row => row.note),
+        earlierSuggestions: memory.handoffSuggestions(requestId, job.recovery.navigationLabels ?? []), readNotes: async () => {
+          const notes = await getCaseAgentMemory().context(runId, job.steps.map(s => s.id));
+          if (!fresh() || active()?.feedbackVersion !== current.feedbackVersion) throw new StoreConflict('待办已变化。');
+          return notes;
+        },
+      });
+    } catch (error) {
+      if (error instanceof StoreConflict) return stale();
+      return json({ error: '等待中的截图辅助暂不可用。' }, 503);
+    }
+    if (signal.aborted || !fresh() || active()?.feedbackVersion !== current.feedbackVersion) return stale();
+    const pageIndex = assessment.decision === 'navigate' ? job.recovery.navigationLabels?.indexOf(assessment.targetText) : undefined;
+    const { cue, ...publicAssessment } = assessment;
+    if (!memory.finishHandoffFrame(requestId, recheckRevision, digest, cue, pageIndex)) return wait();
+    void rememberCaseEvent({ runId, stepId, eventId: requestId + '-' + digest, kind: 'visual-observed' });
+    return json({ assessment: publicAssessment });
+  }, 6_000_000),
+  post('/runner/vision', 'runner', visualRequestSchema, async (input, _, request) => {
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]);
+    const store = getStore();
+    const activeJob = () => store.activeJob(input.nodeId, input.runId, input.leaseToken);
+    const job = activeJob();
+    const step = job?.steps.find(({ id }) => id === input.stepId);
+    const stale = () => json({ error: 'Visual request did not match an active step lease' }, 409);
+    const report = (reason: string) => json({ assessment: { decision: 'report', reason } });
+    if (!job || !step || step.action === 'handoff' || store.hasCompletedStep(job.runId, step.id)) return stale();
+    if ((input.round ?? 1) > job.recovery.maxAttempts) return report('本步骤已达到用例允许的恢复次数。');
+    const observationVersion = store.runObservationVersion(job.runId);
+    const batchId = store.batchForRun(job.runId);
+    let context: ReturnType<HarnessCaseMemory['context']> | undefined;
+    let reservationToken: string | undefined;
+    let observationDigest: string | undefined;
+    // The turn receipt is durable already. Updating optional notes must not
+    // delay a verified reply, and a replay repairs a missed advisory write.
+    const noteObservedRound = () => {
+      if (input.round) void rememberCaseEvent({ runId: job.runId, stepId: step.id,
+        eventId: JSON.stringify(['visual', step.id, input.round]), kind: 'visual-observed' });
+    };
+    try {
+      const memory = getCaseMemory();
+      if (input.round) {
+        observationDigest = createHash('sha256').update(input.screenshot).update('\0')
+          .update(JSON.stringify([input.kind, input.previousOutcome, input.alertText, input.buttons, input.navigationLabels])).digest('hex');
+        const turn = memory.reserveVisualTurn(job, step.id, input.round, input.previousOutcome, batchId, input.kind, observationDigest);
+        if (turn.state === 'decided') {
+          noteObservedRound();
+          const assessment = constrainVisualDecision(input, turn.suggestion, job.recovery.navigationLabels);
+          // Stored waits can also be stale choices discarded after new operator input.
+          if (assessment.decision === 'wait') assessment.recheckIfUnchanged = true;
+          return json({ assessment });
+        }
+        if (turn.state === 'in-flight') return json({ error: 'Vision round is already in progress' }, 425);
+        if (turn.state === 'conflict') return json({ error: 'Visual observation changed or the round is out of sequence' }, 409);
+        reservationToken = turn.token;
+      }
+      context = memory.context(job, step.id, store.recentRunEvents(job.runId), batchId);
+    } catch {
+      if (input.round) {
+        if (reservationToken) getCaseMemory().releaseVisualReservation(job, step.id, input.round, reservationToken);
+        return json({ error: 'Vision memory temporarily unavailable' }, 503);
+      }
+      console.warn('Case history is temporarily unavailable');
+    }
+    let assessment: Awaited<ReturnType<typeof assessDeviceScreen>>;
+    try {
+      assessment = await assessDeviceScreen(input, step, context, job.recovery.navigationLabels, job.businessContext, {
+        signal, observationDigest, operatorObservations: store.runInputs(job.runId, 5).map(row => row.note), readNotes: () => getCaseAgentMemory().context(job.runId, job.steps.map(s => s.id)),
+      });
+    } catch (error) {
+      if (input.round && reservationToken) getCaseMemory().releaseVisualReservation(job, step.id, input.round, reservationToken);
+      if (error instanceof VisionUnavailable) return json({ error: error.message }, 503);
+      throw error;
+    }
+    if (!activeJob() || store.hasCompletedStep(job.runId, step.id)) return stale();
+    if (store.runObservationVersion(job.runId) !== observationVersion) {
+      assessment = { decision: 'wait', reason: '已收到新的现场信息，正在重新核对原步骤。', recheckIfUnchanged: true };
+    }
+    if (input.round && reservationToken && !getCaseMemory().finishVisualTurn(job, step.id, input.round, assessment, reservationToken)) {
+      return json({ error: 'Visual reservation expired' }, 409);
+    }
+    noteObservedRound();
+    return json({ assessment });
+  }, 6_000_000),
+  post('/runner/result', 'runner', resultRequestSchema, async ({ nodeId, runId, leaseToken, result }) => {
+    if (process.env.HARNESS_ALLOW_SCREENSHOTS !== '1') {
+      delete result.screenshot;
+      delete result.screenshotScope;
+    }
     if (!getStore().complete(nodeId, runId, leaseToken, result)) return json({ error: 'Result did not match run' }, 409);
+    const accepted = getStore().getRun(runId)?.result;
+    if (accepted) await rememberCaseEvent({ runId, stepId: accepted.stepId || 'case', eventId: 'result', kind: `run-${accepted.verdict}` });
     const batchId = getStore().batchForRun(runId);
     if (batchId) refreshBatchReport(batchId);
     return json({ ok: true });

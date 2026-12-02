@@ -1,6 +1,10 @@
+import { harnessModels } from './model-selection.js';
+import { applyHumanWait, readHumanWait } from './case-human-wait.js';
 import { Agent } from '@mastra/core/agent';
 import { z } from 'zod';
-import { batchCaseSchema, jobStepSchema, normalizeBatchSchema, type BatchCase, type JobStep } from '../shared/protocol.js';
+import { stateOnlyMaterial, systemSurfaceMaterial } from './chat-planner.js';
+import { mentionsSystemSurface, systemDecisionControl } from './case-system-surface.js';
+import { batchCaseSchema, handoffWaitMs, jobStepSchema, normalizeBatchSchema, stateOnlyIssue, type BatchCase, type JobStep } from '../shared/protocol.js';
 
 type Source = z.infer<typeof normalizeBatchSchema>;
 const compiledSchema = z.object({ cases: z.array(z.object({
@@ -63,7 +67,11 @@ function isVerifiedLocator(step: JobStep, references: string) {
 
 export async function normalizeCases(input: Source): Promise<BatchCase[]> {
   if (input.sourceText.startsWith('[')) {
-    try { return z.array(batchCaseSchema).min(1).max(60).parse(JSON.parse(input.sourceText)); }
+    try {
+      const entries = z.array(batchCaseSchema).min(1).max(60).parse(JSON.parse(input.sourceText));
+      if (entries.some(entry => stateOnlyIssue(entry.steps, input.platform, input.appId))) throw new Error('Invalid state-only case');
+      return entries;
+    }
     catch { throw new Error('Structured case JSON is invalid'); }
   }
 
@@ -71,8 +79,25 @@ export async function normalizeCases(input: Source): Promise<BatchCase[]> {
   if (blocks.length > 60 || blocks.some((block) => block.length > 8_000)) {
     throw new Error('Provide at most 60 cases per batch and 8,000 characters per case');
   }
-  const cases = blocks.map((sourceText, index) => {
-    const steps = explicitSteps(sourceText);
+  const policies = blocks.map(readHumanWait);
+  const withWait = (entries: BatchCase[]) => entries.map((entry, index) => {
+    const policy = policies[index];
+    if (!policy.limits.length) return entry;
+    const withSource = { ...entry, sourceText: blocks[index] };
+    try {
+      if (policy.error) throw new Error(policy.error);
+      return applyHumanWait(withSource, policy.limits);
+    } catch (error) {
+      return { ...withSource, steps: [], beforeRunIssue: error instanceof Error ? error.message : '请核对人工等待时限。' };
+    }
+  });
+  const cases = policies.map(({ clean: sourceText }, index) => {
+    const surface = systemSurfaceMaterial({ ...input, text: sourceText, files: [] }, sourceText, index);
+    if (surface) return surface;
+    const stateOnly = stateOnlyMaterial({ ...input, text: sourceText, files: [] }, sourceText, index);
+    if (stateOnly) return stateOnly;
+    const explicit = explicitSteps(sourceText);
+    const steps = explicit.some(step => step.action === 'tap' && systemDecisionControl(step.target.value)) ? [] : explicit;
     return batchCaseSchema.parse({
       caseId: `case-${index + 1}`,
       title: sourceText.split('\n')[0].replace(/^(?:#+|\d+[.、)]|[-*+])\s*/, '').slice(0, 160) || `用例 ${index + 1}`,
@@ -81,9 +106,9 @@ export async function normalizeCases(input: Source): Promise<BatchCase[]> {
     });
   });
 
-  const model = process.env.HARNESS_PLANNER_MODEL;
-  const pending = cases.filter((entry) => entry.beforeRunIssue);
-  if (!model || !/^[\w-]+\/.+$/.test(model) || pending.length === 0) return cases;
+  const model = harnessModels().planner;
+  const pending = cases.filter((entry) => entry.beforeRunIssue && !mentionsSystemSurface(entry.sourceText ?? '') && !/(?:只验结果|只核对结果)\s*[：:]/u.test(entry.sourceText ?? ''));
+  if (!model || !/^[\w-]+\/.+$/.test(model) || pending.length === 0) return withWait(cases);
 
   const planner = new Agent({
     id: 'huahuo-case-planner', name: '花火用例整理', model: model as `${string}/${string}`,
@@ -94,15 +119,16 @@ export async function normalizeCases(input: Source): Promise<BatchCase[]> {
     cases: pending.map(({ caseId, sourceText }) => ({ caseId, sourceText })),
   }), { structuredOutput: { schema: compiledSchema }, maxSteps: 1, abortSignal: AbortSignal.timeout(30_000) });
   const compiled = new Map(compiledSchema.parse(generation.object).cases.map((entry) => [entry.caseId, entry]));
-  return cases.map((entry) => {
-    if (!entry.beforeRunIssue) return entry;
+  return withWait(cases.map((entry) => {
+    if (!pending.includes(entry)) return entry;
     const candidate = compiled.get(entry.caseId);
     const references = [entry.sourceText, input.screenMap].filter(Boolean).join('\n');
     const hasAssertion = candidate?.steps.some((step) => step.action === 'assertVisible' || step.action === 'assertText' || (step.action === 'tap' && step.after));
-    if (!candidate || candidate.issue || !hasAssertion || !candidate.steps.every((step) => isVerifiedLocator(step, references))) {
+    if (!candidate || candidate.steps.some(s => s.action === 'tap' && (s.externalCompletion || s.permission || s.picker || systemDecisionControl(s.target.value))) || candidate.issue || !hasAssertion || !candidate.steps.every((step) => isVerifiedLocator(step, references))) {
       return candidate?.issue ? { ...entry, beforeRunIssue: candidate.issue } : entry;
     }
-    const steps = candidate.steps.map((step) => step.action === 'tap' ? { ...step, repeatSafe: false } : step);
+    const steps = candidate.steps.map((step) => step.action === 'tap' ? { ...step, repeatSafe: false }
+      : step.action === 'handoff' ? { ...step, waitMs: handoffWaitMs } : step);
     return batchCaseSchema.safeParse({ ...entry, steps, beforeRunIssue: undefined }).data ?? entry;
-  });
+  }));
 }

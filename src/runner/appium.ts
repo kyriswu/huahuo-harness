@@ -1,3 +1,4 @@
+import { challengeMessage } from '../shared/business-alert.js';
 import type { Platform } from './discover.ts';
 
 export interface Locator {
@@ -15,17 +16,22 @@ interface SessionOptions {
   port?: number;
   signal?: AbortSignal;
   autoLaunch?: boolean;
+  deviceOnly?: boolean;
+  verifyExisting?: boolean;
   wdaConfigFile?: string;
   wdaBundleId?: string;
+  wdaPreinstalled?: boolean;
+  wdaBaseUrl?: string;
 }
 
 interface Alert {
+  kind?: 'permission' | 'passive';
   text: string;
   buttons: string[];
 }
 
 interface AndroidAlert {
-  kind: 'app' | 'permission';
+  kind: 'app' | 'permission' | 'passive';
   text: string;
   buttons: Map<string, string[]>;
 }
@@ -38,6 +44,10 @@ export class AppiumCommandError extends Error {
     this.name = 'AppiumCommandError';
     this.code = code;
   }
+}
+
+export function isAppiumSessionLost(error: unknown): error is AppiumCommandError & { code: 'invalid session id' | 'no such driver' } {
+  return error instanceof AppiumCommandError && (error.code === 'invalid session id' || error.code === 'no such driver');
 }
 
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
@@ -65,6 +75,13 @@ function loopbackUrl(value: string): string {
     throw new Error('Appium must use a local loopback URL');
   }
   return url.href.replace(/\/+$/, '');
+}
+
+function sessionUrl(baseUrl: string, sessionId: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(sessionId)) {
+    throw new AppiumCommandError('invalid response', 'Appium did not return a valid session ID');
+  }
+  return `${loopbackUrl(baseUrl)}/session/${encodeURIComponent(sessionId)}`;
 }
 
 type Method = 'GET' | 'POST' | 'DELETE';
@@ -104,7 +121,7 @@ function capabilities(options: SessionOptions): Record<string, string | number |
     'appium:udid': options.deviceId,
     'appium:noReset': true,
     'appium:newCommandTimeout': 90,
-    'appium:autoLaunch': options.autoLaunch ?? true,
+    'appium:autoLaunch': options.deviceOnly ? false : options.autoLaunch ?? true,
     'appium:shouldTerminateApp': false,
   };
   if (options.platform === 'android') {
@@ -112,12 +129,20 @@ function capabilities(options: SessionOptions): Record<string, string | number |
       ...shared,
       platformName: 'Android',
       'appium:automationName': 'UiAutomator2',
-      'appium:appPackage': options.appId,
       'appium:autoGrantPermissions': false,
       'appium:settings[waitForIdleTimeout]': 1000,
       'appium:settings[waitForSelectorTimeout]': 1000,
       'appium:uiautomator2ServerReadTimeout': 15000,
-      ...(options.appActivity ? { 'appium:appActivity': options.appActivity } : {}),
+      'appium:ignoreHiddenApiPolicyError': true,
+      // These sessions use UiAutomator2 directly. Appium Settings starts a location service.
+      'appium:skipDeviceInitialization': true,
+      'appium:mockLocationApp': '',
+      'appium:skipUnlock': true,
+      ...(options.verifyExisting ? { 'appium:skipServerInstallation': true } : {}),
+      ...(options.deviceOnly ? {} : {
+        'appium:appPackage': options.appId,
+        ...(options.appActivity ? { 'appium:appActivity': options.appActivity } : {}),
+      }),
       ...(options.port ? { 'appium:systemPort': options.port } : {}),
     };
   }
@@ -125,13 +150,16 @@ function capabilities(options: SessionOptions): Record<string, string | number |
     ...shared,
     platformName: 'iOS',
     'appium:automationName': 'XCUITest',
-    'appium:bundleId': options.appId,
+    ...(options.deviceOnly ? {} : { 'appium:bundleId': options.appId }),
     'appium:autoAcceptAlerts': false,
     'appium:autoDismissAlerts': false,
     'appium:screenshotQuality': 0,
     'appium:settings[respectSystemAlerts]': true,
     ...(options.port ? { 'appium:wdaLocalPort': options.port } : {}),
-    ...(options.wdaConfigFile ? { 'appium:xcodeConfigFile': options.wdaConfigFile } : {}),
+    ...(options.wdaBaseUrl ? { 'appium:wdaBaseUrl': options.wdaBaseUrl } : {}),
+    ...(options.wdaPreinstalled || options.verifyExisting
+      ? { 'appium:usePreinstalledWDA': true }
+      : (options.wdaConfigFile ? { 'appium:xcodeConfigFile': options.wdaConfigFile } : {})),
     ...(options.wdaBundleId ? { 'appium:updatedWDABundleId': options.wdaBundleId } : {}),
   };
 }
@@ -140,8 +168,8 @@ export class AppiumSession {
   private readonly url: string;
   private readonly options: SessionOptions;
 
-  private constructor(url: string, options: SessionOptions) {
-    this.url = url;
+  private constructor(readonly id: string, options: SessionOptions) {
+    this.url = sessionUrl(options.baseUrl, id);
     this.options = options;
   }
 
@@ -153,26 +181,34 @@ export class AppiumSession {
     if (!result?.sessionId) {
       throw new AppiumCommandError('invalid response', 'Appium did not return a session ID');
     }
-    return new AppiumSession(`${baseUrl}/session/${encodeURIComponent(result.sessionId)}`, options);
+    return new AppiumSession(result.sessionId, options);
   }
 
   async close(): Promise<void> {
+    await AppiumSession.closeById(this.options.baseUrl, this.id);
+  }
+
+  static async closeById(baseUrl: string, sessionId: string, signal?: AbortSignal): Promise<void> {
     try {
-      await request(this.url, 'DELETE');
+      await request(sessionUrl(baseUrl, sessionId), 'DELETE', undefined, signal);
     } catch (error) {
-      if (!(error instanceof AppiumCommandError) || error.code !== 'invalid session id') throw error;
+      if (!isAppiumSessionLost(error)) throw error;
     }
   }
 
-  private request<T>(suffix: string, method: Method, body?: object): Promise<T> {
-    return request<T>(`${this.url}${suffix}`, method, body, this.options.signal);
+  private request<T>(suffix: string, method: Method, body?: object, limits?: { signal?: AbortSignal; timeout: number }): Promise<T> {
+    const sessionSignal = this.options.signal;
+    const callerSignal = limits?.signal;
+    const signal = sessionSignal && callerSignal
+      ? AbortSignal.any([sessionSignal, callerSignal]) : sessionSignal ?? callerSignal;
+    return request<T>(`${this.url}${suffix}`, method, body, signal, limits?.timeout);
   }
 
-  private mobile<T>(method: string, args?: object): Promise<T> {
+  private mobile<T>(method: string, args?: object, limits?: { signal?: AbortSignal; timeout: number }): Promise<T> {
     return this.request<T>('/execute/sync', 'POST', {
       script: `mobile: ${method}`,
       args: args ? [args] : [],
-    });
+    }, limits);
   }
 
   private appIdentifier(): { appId: string } | { bundleId: string } {
@@ -207,6 +243,11 @@ export class AppiumSession {
     return elements.map((element) => element[elementKey]).filter(Boolean);
   }
 
+  async findUnique(locator: Locator): Promise<string | null> {
+    const matches = await this.findAll(locator);
+    return matches.length === 1 ? matches[0] : null;
+  }
+
   text(elementId: string): Promise<string> {
     return this.request(`/element/${encodeURIComponent(elementId)}/text`, 'GET');
   }
@@ -223,6 +264,21 @@ export class AppiumSession {
     if (this.options.platform === 'android') return this.mobile('getCurrentPackage');
     const info = await this.mobile<{ bundleId: string }>('activeAppInfo');
     return info?.bundleId ?? null;
+  }
+
+  async checkDevice(): Promise<boolean> {
+    const rect = await this.request<{ width?: number; height?: number } | null>('/window/rect', 'GET');
+    return typeof rect?.width === 'number' && rect.width > 0 && typeof rect.height === 'number' && rect.height > 0;
+  }
+
+  async isLocked(signal?: AbortSignal): Promise<boolean> {
+    const locked = await this.mobile<unknown>('isLocked', undefined, { signal, timeout: 5_000 });
+    if (typeof locked !== 'boolean') throw new AppiumCommandError('invalid response', 'Appium did not return a boolean lock status');
+    return locked;
+  }
+
+  async openLink(url: string): Promise<void> {
+    await this.mobile('deepLink', { url });
   }
 
   appState(): Promise<number> {
@@ -245,8 +301,8 @@ export class AppiumSession {
     }
   }
 
-  private async androidAppAlert(app: string): Promise<AndroidAlert | null> {
-    if (process.env.HARNESS_VISION_RECOVERY !== '1' || !/^[A-Za-z0-9_.-]+$/.test(app)) return null;
+  private async androidAppAlert(app: string, inspectBusiness: boolean): Promise<AndroidAlert | null> {
+    if ((!inspectBusiness && process.env.HARNESS_VISION_RECOVERY !== '1') || !/^[A-Za-z0-9_.-]+$/.test(app)) return null;
     const [panel, duplicate] = await this.findAll({ using: 'id', value: 'android:id/parentPanel' });
     if (!panel || duplicate || !await this.displayed(panel)) return null;
 
@@ -260,12 +316,13 @@ export class AppiumSession {
       value: `${section('buttonPanel')}//android.widget.Button[${owner} and @enabled='true' and @clickable='true' and (${buttonIds})]`,
     });
     const buttons = new Map<string, string[]>();
+    const otherChoices: string[] = [];
     for (const button of controls) {
       if (!await this.displayed(button)) continue;
       const label = await this.text(button);
       if (appDialogClose.has(label.toLowerCase())) buttons.set(label, [...(buttons.get(label) ?? []), button]);
+      else if (label.trim()) otherChoices.push(label);
     }
-    if (!buttons.size) return null;
 
     const text: string[] = [];
     for (const [panelId, fieldId] of [['topPanel', 'alertTitle'], ['contentPanel', 'message']]) {
@@ -278,16 +335,17 @@ export class AppiumSession {
         if (value.trim()) text.push(value);
       }
     }
-    return text.length ? { kind: 'app', text: text.join('\n'), buttons } : null;
+    const body = [...text, ...otherChoices].join('\n');
+    return body ? { kind: buttons.size || otherChoices.length ? 'app' : 'passive', text: body, buttons } : null;
   }
 
-  private async androidAlert(): Promise<AndroidAlert | null> {
+  private async androidAlert(inspectBusiness = false): Promise<AndroidAlert | null> {
     const app = await this.foregroundApp();
     if (!app) return null;
     if (!permissionPackages.has(app)) {
       if (app !== this.options.appId) return null;
       try {
-        return await this.androidAppAlert(app);
+        return await this.androidAppAlert(app, inspectBusiness);
       } catch (error) {
         if (error instanceof AppiumCommandError && ['stale element reference', 'no such element'].includes(error.code)) return null;
         throw error;
@@ -306,10 +364,10 @@ export class AppiumSession {
     return { kind: 'permission', text, buttons };
   }
 
-  async alert(): Promise<Alert | null> {
+  async alert(inspectBusiness = false): Promise<Alert | null> {
     if (this.options.platform === 'android') {
-      const alert = await this.androidAlert();
-      return alert && { text: alert.text, buttons: [...alert.buttons.keys()] };
+      const alert = await this.androidAlert(inspectBusiness);
+      return alert && { text: alert.text, buttons: [...alert.buttons.keys()], ...(alert.kind === 'app' ? {} : { kind: alert.kind }) };
     }
     try {
       const text = await this.request<string>('/alert/text', 'GET');
@@ -321,11 +379,11 @@ export class AppiumSession {
     }
   }
 
-  async clickAlert(buttonLabel: string, expectedText?: string): Promise<void> {
+  async clickAlert(buttonLabel: string, expectedText?: string, inspectBusiness = false): Promise<void> {
     if (this.options.platform === 'android') {
-      const alert = await this.androidAlert();
+      const alert = await this.androidAlert(inspectBusiness);
       const buttons = alert?.buttons.get(buttonLabel);
-      if (!alert || !buttons || buttons.length !== 1 || (expectedText !== undefined && alert.text !== expectedText)
+      if (!alert || challengeMessage(alert.text, [...alert.buttons.keys()], alert.kind) || !buttons || buttons.length !== 1 || (expectedText !== undefined && alert.text !== expectedText)
         || (alert.kind === 'app' && (expectedText === undefined || await this.foregroundApp() !== this.options.appId))) {
         throw new AppiumCommandError('unexpected alert', 'Expected Android alert is no longer visible');
       }
@@ -333,7 +391,7 @@ export class AppiumSession {
       return;
     }
     const alert = await this.alert();
-    if (!alert || alert.buttons.filter((label) => label === buttonLabel).length !== 1
+    if (!alert || challengeMessage(alert.text, alert.buttons, alert.kind) || alert.buttons.filter((label) => label === buttonLabel).length !== 1
       || (expectedText !== undefined && alert.text !== expectedText)) {
       throw new AppiumCommandError('unexpected alert', 'Expected iOS alert is no longer visible');
     }

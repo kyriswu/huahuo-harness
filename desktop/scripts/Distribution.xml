@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>花火 Runner</title>
+  <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="true"/>
+  <options customize="never" require-scripts="false" hostArchitectures="MACHO_ARCH"/>
+  <choices-outline><line choice="runner"/></choices-outline>
+  <choice id="runner" visible="false"><pkg-ref id="com.hangzhouchuda.huahuo-runner.pkg"/></choice>
+  <pkg-ref id="com.hangzhouchuda.huahuo-runner.pkg">Runner.pkg</pkg-ref>
+</installer-gui-script>

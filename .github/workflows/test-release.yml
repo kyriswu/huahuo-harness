@@ -1,0 +1,70 @@
+name: Test Harness release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: huahuo-harness-test-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'kyriswu/huahuo-harness' && github.ref == 'refs/heads/main'
+    environment: test
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.11.0'
+          package-manager-cache: false
+      - name: Require successful CI for this main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/verify-ci.mjs
+      - name: Check test deployment credentials
+        env:
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          ACR_REGISTRY: ${{ vars.ACR_REGISTRY }}
+          KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA }}
+        run: |
+          test -n "$ACR_USERNAME" && test -n "$ACR_PASSWORD"
+          test -n "$ACR_REGISTRY" && test -n "$KUBE_CONFIG_DATA"
+      - name: Build and publish immutable test image
+        env:
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          ACR_REGISTRY: ${{ vars.ACR_REGISTRY }}
+        run: |
+          set -euo pipefail
+          test -n "$ACR_USERNAME" && test -n "$ACR_PASSWORD" && test -n "$ACR_REGISTRY"
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" --username "$ACR_USERNAME" --password-stdin
+          image="$ACR_REGISTRY/huahuo/huahuo-harness:git-$GITHUB_SHA"
+          docker build --platform linux/arm64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
+          docker push "$image"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
+          test -n "$digest"
+          printf 'HARNESS_RELEASE_IMAGE=%s\n' "$digest" >> "$GITHUB_ENV"
+      - name: Install kubectl
+        run: |
+          set -euo pipefail
+          version="$(curl -fsS https://dl.k8s.io/release/stable.txt)"
+          curl -fsSLo kubectl "https://dl.k8s.io/release/$version/bin/linux/arm64/kubectl"
+          curl -fsSLo kubectl.sha256 "https://dl.k8s.io/release/$version/bin/linux/arm64/kubectl.sha256"
+          printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum --check
+          chmod +x kubectl
+      - name: Deploy and verify team test environment
+        env:
+          KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA }}
+        run: bash scripts/release/deploy-test.sh

@@ -9,7 +9,6 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
 mkdir -p .harness
 
-ensure_node
 
 usable_jdk() {
   local candidate=$1 version
@@ -17,23 +16,6 @@ usable_jdk() {
   version=$("$candidate/bin/javac" -version 2>&1) || return 1
   [[ "$version" =~ ^javac[[:space:]]+([0-9]+) && "${BASH_REMATCH[1]}" -ge 17 ]]
 }
-
-system_jdk=$(/usr/libexec/java_home -v '17+' 2>/dev/null || true)
-jdk=''
-for candidate in "${JAVA_HOME:-}" '/Applications/Android Studio.app/Contents/jbr/Contents/Home' "$system_jdk"; do
-  if usable_jdk "$candidate"; then
-    jdk=$candidate
-    break
-  fi
-done
-if [[ -z "$jdk" ]]; then
-  ensure_brew
-  "$brew_bin" install openjdk@21
-  jdk="$("$brew_bin" --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"
-fi
-usable_jdk "$jdk" || fail '找不到可用的 JDK 17 或更新版本。'
-export JAVA_HOME="$jdk"
-export PATH="$JAVA_HOME/bin:$PATH"
 
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 mkdir -p "$sdk"
@@ -61,6 +43,22 @@ sdk_packages=()
 if ! adb_ready; then sdk_packages+=(platform-tools); fi
 if ! build_tools_ready; then sdk_packages+=('build-tools;36.0.0'); fi
 if (( ${#sdk_packages[@]} > 0 )); then
+  system_jdk=$(/usr/libexec/java_home -v '17+' 2>/dev/null || true)
+  jdk=''
+  for candidate in "${JAVA_HOME:-}" '/Applications/Android Studio.app/Contents/jbr/Contents/Home' "$system_jdk"; do
+    if usable_jdk "$candidate"; then
+      jdk=$candidate
+      break
+    fi
+  done
+  if [[ -z "$jdk" ]]; then
+    ensure_brew
+    "$brew_bin" install openjdk@21
+    jdk="$("$brew_bin" --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"
+  fi
+  usable_jdk "$jdk" || fail '找不到可用的 JDK 17 或更新版本。'
+  export JAVA_HOME="$jdk"
+  export PATH="$JAVA_HOME/bin:$PATH"
   if [[ -x "$sdk/cmdline-tools/latest/bin/sdkmanager" ]]; then
     sdk_manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
   elif command -v sdkmanager >/dev/null; then
@@ -78,14 +76,17 @@ adb_ready || fail '当前 Android Platform-Tools 的 adb 尚无法执行无线�
 build_tools_ready || fail 'Android SDK 中找不到可运行的 aapt2。'
 export PATH="$sdk/platform-tools:$PATH"
 
-ensure_appium_dependencies appium-uiautomator2-driver
+
 
 env_file=$(mktemp .harness/mac-android.XXXXXX)
 {
   printf 'export ANDROID_HOME=%q\n' "$sdk"
   printf 'export ANDROID_SDK_ROOT=%q\n' "$sdk"
-  printf 'export JAVA_HOME=%q\n' "$jdk"
-  printf 'export PATH=%q:%q:"$ANDROID_HOME/platform-tools":"$JAVA_HOME/bin":"$PATH"\n' "$node_dir" "$npm_dir"
+  printf 'export HARNESS_ADB_PATH=%q\n' "$sdk/platform-tools/adb"
+  for tool in "$sdk"/build-tools/*/aapt2; do
+    if [[ -x "$tool" ]]; then printf 'export HARNESS_AAPT2_PATH=%q\n' "$tool"; break; fi
+  done
+  printf 'export PATH="$ANDROID_HOME/platform-tools":"$PATH"\n'
 } > "$env_file"
 mv "$env_file" .harness/mac-android.env
 

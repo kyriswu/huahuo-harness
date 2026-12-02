@@ -1,0 +1,9 @@
+[
+  {
+    "RootRelativeBundlePath": "Applications/花火 Runner.app",
+    "BundleHasStrictIdentifier": true,
+    "BundleIsRelocatable": false,
+    "BundleIsVersionChecked": true,
+    "BundleOverwriteAction": "upgrade"
+  }
+]

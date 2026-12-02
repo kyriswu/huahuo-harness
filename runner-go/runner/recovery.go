@@ -1,0 +1,949 @@
+package runner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"huahuo.dev/harness/runner/cloud"
+	"huahuo.dev/harness/runner/protocol"
+)
+
+type Alert struct {
+	Kind    string // Driver-attested system prompt when available.
+	Text    string
+	Buttons []string
+	// Signed locator evidence inside this modal. Never used to perform input.
+	ContainsTarget func(context.Context, protocol.Locator, *string) (bool, error)
+}
+
+type alertSession interface {
+	CurrentAlert(context.Context) (*Alert, error)
+	PressAlertButton(context.Context, string, string) error
+}
+
+type systemPromptSession interface {
+	OwnsSystemPrompt(context.Context) (bool, error)
+}
+
+type reactivatingSession interface {
+	Reactivate(context.Context) (*AppReactivation, error)
+}
+
+// Android supplies observations from the original case session and this
+// recovery. Zero means unobserved, never proof that a process exited.
+type AppReactivation struct {
+	PreviousPID, BeforePID, AfterPID int
+	LaunchState, ExitReason          string
+}
+
+const androidProcessExitWarning = "Android 应用进程已退出"
+const androidCrashEvidence = "Android 系统确认应用崩溃"
+
+func (a AppReactivation) event(stepID string) protocol.Event {
+	event := protocol.Event{Kind: "warning", StepID: stepID}
+	previous := a.PreviousPID
+	if previous == 0 {
+		previous = a.BeforePID
+	}
+	switch {
+	case previous != 0 && a.AfterPID != 0 && previous != a.AfterPID:
+		reason := a.ExitReason
+		if reason == "" {
+			reason = "退出原因未确认"
+		}
+		event.AppProcess = "restarted"
+		if reason == androidCrashEvidence {
+			event.AppProcess = "crashed"
+		}
+		event.Message = fmt.Sprintf("%s，应用已重新启动（PID %d → %d）。%s。", androidProcessExitWarning, previous, a.AfterPID, reason)
+	case previous != 0 && previous == a.BeforePID && previous == a.AfterPID && a.LaunchState != "COLD":
+		event.Kind, event.AppProcess = "recovery", "same"
+		event.Message = fmt.Sprintf("Android 应用切后台，恢复前后为同一进程（PID %d）。", previous)
+	default:
+		detail := ""
+		if a.LaunchState == "COLD" {
+			detail = "，系统报告本次为冷启动"
+		}
+		event.AppProcess = "unknown"
+		event.Message = "Android 应用进程状态未知" + detail + "。缺少能区分切后台与进程退出的证据。"
+	}
+	return event
+}
+
+type AssessVision func(context.Context, protocol.VisionRequest) (protocol.VisionAssessment, error)
+
+var errSeenRecoveryScene = errors.New("this step already received a decision for the current scene")
+var errVisualUnavailable = errors.New("截图或云端视觉判断暂不可用，原步骤尚未核实")
+var errInterrupted = errors.New("an unexpected dialog obscured the current step")
+var errNewOverlay = errors.New("another dialog appeared before the proposed action")
+
+type stepRecovery struct {
+	executor    Executor
+	journal     *Journal
+	step        protocol.Step
+	session     Session
+	observation []byte // Only kept in memory until the proposed navigation has been verified.
+}
+
+func (r stepRecovery) policy() protocol.Recovery { return r.journal.Assignment.Job.Recovery }
+
+var standardNavigation = []string{"去登录", "手机号登录", "验证码登录", "返回"}
+var protectedNavigationAction = regexp.MustCompile(`(?i)同意|允许|编辑|修改|新建|创建|重置|启用|禁用|开启|关闭|删除|绑定|切换|清除|取消|授权|验证|发送|提交|支付|购买|付款|清空|移除|退出|登出|注销|注册|登录|确认|保存|上传|下载|发布|录制|暂停|停止|拨打|密码|验证码|edit|change|create|reset|enable|disable|start|stop|clear|cancel|accept|allow|authorize|verify|send|submit|pay|buy|purchase|delete|erase|remove|logout|sign.?out|register|login|confirm|save|upload|download|publish|password`)
+var navigationPageName = regexp.MustCompile(`(?i)^(?:[\p{Han}]{0,14}(?:列表|详情|中心|页面|设置|首页|帮助|记录|历史|分类|概览)|(?:[a-z]+ ){0,3}(?:list|details|center|page|settings|home|help|history|overview))$`)
+
+func (r stepRecovery) navigationLabels() []string {
+	labels := slices.Clone(standardNavigation)
+	custom := r.policy().NavigationLabels
+	if len(custom) > 8 {
+		return labels
+	}
+	for _, label := range custom {
+		if len([]rune(label)) <= 32 && navigationPageName.MatchString(label) &&
+			!protectedNavigationAction.MatchString(label) && !slices.Contains(labels, label) {
+			labels = append(labels, label)
+		}
+	}
+	return labels
+}
+
+func (r stepRecovery) useAttempt(message string) error {
+	if r.journal.RecoveryAttempts >= r.policy().MaxAttempts {
+		return errInterrupted
+	}
+	r.journal.RecoveryAttempts++
+	return r.executor.append(r.journal, "recovery", r.step.ID, message, false)
+}
+
+func (r *stepRecovery) assess(ctx context.Context, kind string, alert *Alert) (protocol.VisionAssessment, error) {
+	var empty protocol.VisionAssessment
+	state := &r.journal.VisualRecovery
+	used := state.Round
+	if state.AwaitingDecision {
+		used-- // No decision from the reserved round has reached a device action.
+	} else if r.journal.VisionRequested && used == 0 {
+		used = 1 // Older journals reserved their sole vision request before sending it.
+	}
+	limit := min(3, r.policy().MaxAttempts)
+	if r.executor.Vision == nil || used >= limit || state.Pending || r.journal.PendingStep != "" ||
+		r.journal.RecoveryAttempts >= limit || ctx.Err() != nil {
+		return empty, nil
+	}
+	app := r.journal.Assignment.Job.AppID
+	scope := func(read context.Context) error {
+		if alert == nil {
+			return verifyForeground(read, r.session, app)
+		}
+		if err := r.alertScope(read); err != nil {
+			return err
+		}
+		current, err := r.session.(alertSession).CurrentAlert(read)
+		if err != nil {
+			return err
+		}
+		if current == nil || current.Kind != alert.Kind || current.Text != alert.Text || !slices.Equal(current.Buttons, alert.Buttons) {
+			return errInterrupted
+		}
+		return nil
+	}
+	request := protocol.VisionRequest{StepID: r.step.ID, Kind: kind, Round: used + 1, Resume: state.AwaitingDecision}
+	if request.Resume {
+		request.PreviousOutcome = state.RequestOutcome
+	} else if used > 0 {
+		request.PreviousOutcome = state.Outcome
+		if request.PreviousOutcome == "" {
+			request.PreviousOutcome = "action-unavailable"
+		}
+	}
+	if alert != nil {
+		request.AlertText = shortText(alert.Text, 1200)
+		for _, label := range alert.Buttons {
+			if len([]rune(label)) <= 150 && len(request.Buttons) < 20 {
+				request.Buttons = append(request.Buttons, label)
+			}
+		}
+	} else {
+		request.NavigationLabels = r.navigationLabels()
+	}
+	// Same pixels may describe a different obstruction. Bind the local memory to
+	// the signed step and verified dialog. A transient read error is not a new screen.
+	var alertKind, alertText string
+	var alertButtons []string
+	if alert != nil {
+		alertKind, alertText, alertButtons = alert.Kind, alert.Text, alert.Buttons
+	}
+	contextKey, err := json.Marshal([]any{r.journal.Assignment.Job.RunID, r.step.ID, kind, alertKind, alertText, alertButtons, request.NavigationLabels})
+	if err != nil {
+		return empty, err
+	}
+	readScene := func() (recoveryScene, error) {
+		snapshot, done := context.WithTimeout(ctx, 4*time.Second)
+		defer done()
+		screenshot, err := captureScoped(snapshot, r.session, scope)
+		if err != nil && snapshot.Err() == nil && !errors.Is(err, errInterrupted) && !errors.Is(err, ErrAppNotForeground) &&
+			!errors.Is(err, ErrSessionLost) && !errors.Is(err, ErrDeviceDisconnected) {
+			screenshot, err = captureScoped(snapshot, r.session, scope)
+		}
+		if err != nil {
+			if errors.Is(err, ErrSessionLost) || errors.Is(err, ErrDeviceDisconnected) ||
+				errors.Is(err, ErrAppNotForeground) || errors.Is(err, errInterrupted) || ctx.Err() != nil {
+				return recoveryScene{}, err
+			}
+			return recoveryScene{}, errVisualUnavailable
+		}
+		scene, err := newRecoveryScene(screenshot, string(contextKey))
+		if err != nil {
+			return recoveryScene{}, errVisualUnavailable
+		}
+		request.Screenshot = screenshot
+		return scene, nil
+	}
+	scene, err := readScene()
+	if err != nil {
+		return empty, err
+	}
+	// The cloud still owns any unanswered decision. A cached scene is never an action.
+	if !state.AwaitingDecision {
+		match := matchRecoveryScene(state.Seen, scene, nil)
+		if match == confirmLocalChange {
+			if err := wait(ctx, 200*time.Millisecond); err != nil {
+				return empty, err
+			}
+			first := scene
+			scene, err = readScene()
+			if err != nil {
+				return empty, err
+			}
+			match = matchRecoveryScene(state.Seen, scene, &first)
+		}
+		if match == knownScene {
+			state.AppliedRound = 0
+			return empty, errSeenRecoveryScene
+		}
+	}
+	state.Round, state.RequestOutcome, state.AwaitingDecision = request.Round, request.PreviousOutcome, true
+	state.Outcome, state.AppliedRound = "action-unavailable", 0
+	r.journal.VisionRequested = true
+	if err := r.executor.append(r.journal, "recovery", r.step.ID, fmt.Sprintf("已保存第 %d 轮观察，正在请求云端判断当前中断。", request.Round), false); err != nil {
+		return empty, err
+	}
+	requestCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := requestCtx.Err(); err != nil {
+		return empty, err
+	}
+	assessment, err := requestVisionDecision(requestCtx, r.executor.Vision, request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return empty, ctx.Err()
+		}
+		return empty, errors.Join(errVisualUnavailable, r.executor.append(r.journal, "warning", r.step.ID, "云端视觉判断未返回可用结果，正在按原条件复核。", false))
+	}
+	if assessment.Decision == "navigate" {
+		r.observation = request.Screenshot
+	}
+	reason := shortText(strings.Join(strings.Fields(assessment.Reason), " "), 360)
+	if reason != "" {
+		if err := r.executor.append(r.journal, "recovery", r.step.ID, "视觉判断："+reason, false); err != nil {
+			return empty, err
+		}
+	}
+	// Save this together with the action intent or step outcome. If we crash
+	// first, the cloud may replay the decision; the phone has not been touched.
+	state.AwaitingDecision = false
+	if assessment.RecheckIfUnchanged {
+		// New operator evidence supersedes the opinions made before it arrived.
+		state.Seen = nil
+		state.LocalRechecks = 0
+	} else {
+		state.Seen = append(state.Seen, scene)
+	}
+	return assessment, nil
+}
+
+// All deliveries share the deadline and observation of one durable round.
+func requestVisionDecision(ctx context.Context, send AssessVision, request protocol.VisionRequest) (protocol.VisionAssessment, error) {
+	pollDelay := [...]time.Duration{time.Second, 4 * time.Second, 8 * time.Second}
+	polls, retriedTransport := 0, false
+	for {
+		assessment, err := send(ctx, request)
+		if err == nil || ctx.Err() != nil {
+			return assessment, err
+		}
+		var status *cloud.StatusError
+		delay := 350 * time.Millisecond
+		switch {
+		case errors.As(err, &status) && status.Status == 425:
+			if polls == len(pollDelay) {
+				return assessment, err
+			}
+			delay = pollDelay[polls]
+			polls++
+		case !retriedTransport && transientIOError(err):
+			retriedTransport = true
+		default:
+			// A 409 means the evidence/lease has changed. Observe the original target.
+			return assessment, err
+		}
+		if err := wait(ctx, delay); err != nil {
+			return assessment, err
+		}
+	}
+}
+
+func shortText(value string, max int) string {
+	runes := []rune(value)
+	if len(runes) > max {
+		return string(runes[:max])
+	}
+	return value
+}
+
+func buttonOccursOnce(alert *Alert, label string) bool {
+	if alert == nil || label == "" {
+		return false
+	}
+	count := 0
+	for _, button := range alert.Buttons {
+		if button == label {
+			count++
+		}
+	}
+	return count == 1
+}
+
+func harmlessDismiss(label string) bool {
+	return slices.Contains([]string{"关闭", "取消", "稍后", "稍后再说", "以后再说", "close", "cancel", "not now", "dismiss"}, strings.ToLower(label))
+}
+
+type HumanChallenge = protocol.HumanChallenge
+
+func (a Alert) humanChallenge() *HumanChallenge {
+	if kind := protocol.HumanPromptKind(a.Kind, a.Text, a.Buttons); kind != "" {
+		return &HumanChallenge{Kind: kind}
+	}
+	return nil
+}
+
+func (a Alert) shows(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return false
+	}
+	if slices.Contains(a.Buttons, text) || strings.TrimSpace(a.Text) == text {
+		return true
+	}
+	for _, line := range strings.Split(a.Text, "\n") {
+		if strings.TrimSpace(line) == text {
+			return true
+		}
+	}
+	return false
+}
+
+// Only an element selected by the original read-only step, visible in this
+// dialog, can satisfy the assertion. A similarly named item behind it cannot.
+func (r stepRecovery) readAlertProof(ctx context.Context, ui alertSession, alert *Alert) (*Element, error) {
+	if r.step.Action != "wait" && r.step.Action != "assertVisible" && r.step.Action != "assertText" {
+		return nil, nil
+	}
+	// Native permission prompts may be owned by the OS, outside app selectors.
+	// In that case preserve the original scope restriction.
+	app := r.journal.Assignment.Job.AppID
+	proof, err := readProof(ctx, r.session, app, r.step.Target, r.step.ExpectedText, true)
+	if errors.Is(err, ErrAppNotForeground) {
+		return nil, nil
+	}
+	if err != nil || proof == nil || !alert.shows(proof.Text) {
+		return nil, err
+	}
+	current, err := ui.CurrentAlert(ctx)
+	if err != nil || current == nil || current.Text != alert.Text || !current.shows(proof.Text) {
+		return nil, err
+	}
+	if err := verifyForeground(ctx, r.session, app); err != nil {
+		return nil, err
+	}
+	return proof, nil
+}
+
+func (r stepRecovery) alertButton(ctx context.Context, alert *Alert) (string, error) {
+	var configured string
+	for _, rule := range r.policy().Alerts {
+		if rule.StepID != r.step.ID || !strings.Contains(alert.Text, rule.TextIncludes) {
+			continue
+		}
+		if configured != "" && configured != rule.ButtonLabel {
+			return "", errInterrupted
+		}
+		configured = rule.ButtonLabel
+	}
+	if buttonOccursOnce(alert, configured) && !r.journal.VisualRecovery.AwaitingDecision {
+		return configured, nil
+	}
+	assessment, err := r.assess(ctx, "unexpected-alert", alert)
+	if err != nil {
+		return "", err
+	}
+	if assessment.Decision == "dismiss" && harmlessDismiss(assessment.ButtonLabel) && buttonOccursOnce(alert, assessment.ButtonLabel) {
+		r.journal.VisualRecovery.LastAction = "dismiss"
+		return assessment.ButtonLabel, nil
+	}
+	if assessment.Decision == "wait" {
+		r.journal.VisualRecovery.LastAction = "wait"
+		return "", nil
+	}
+	return "", errInterrupted
+}
+
+func (r stepRecovery) alertScope(ctx context.Context) error {
+	err := verifyForeground(ctx, r.session, r.journal.Assignment.Job.AppID)
+	ios, isSystemPrompt := r.session.(systemPromptSession)
+	if errors.Is(err, ErrAppNotForeground) && isSystemPrompt {
+		owned, scopeErr := ios.OwnsSystemPrompt(ctx)
+		if scopeErr != nil {
+			return scopeErr
+		}
+		if owned {
+			return nil
+		}
+	}
+	return err
+}
+
+func (r stepRecovery) clearAlert(ctx context.Context, ui alertSession, alert *Alert) error {
+	if r.journal.PendingStep != "" || r.journal.VisualRecovery.Pending || r.journal.RecoveryAttempts >= r.policy().MaxAttempts {
+		return errInterrupted
+	}
+	oldRound := r.journal.VisualRecovery.Round
+	var label string
+	var err error
+	if alert.Kind != "passive" {
+		label, err = r.alertButton(ctx, alert)
+	}
+	// A temporarily unavailable model cannot tell us whether a banner will
+	// disappear by itself. Spend the existing recovery budget observing only.
+	seen := errors.Is(err, errSeenRecoveryScene)
+	if seen || errors.Is(err, errVisualUnavailable) || (r.executor.Vision == nil && errors.Is(err, errInterrupted)) {
+		label, err = "", nil
+	}
+	if err != nil {
+		return err
+	}
+	current, err := ui.CurrentAlert(ctx)
+	if err != nil || current == nil {
+		return err
+	}
+	if current.Text != alert.Text {
+		return errInterrupted
+	}
+	if label == "" {
+		if r.journal.VisualRecovery.AwaitingDecision {
+			// No device action was taken from this observation. Retire the
+			// unanswered round before collecting evidence on the next page.
+			r.journal.VisualRecovery.AwaitingDecision = false
+		} else if !seen && r.journal.VisualRecovery.LastAction == "wait" {
+			r.journal.VisualRecovery.AppliedRound = r.journal.VisualRecovery.Round
+		}
+		r.journal.VisualRecovery.Outcome = "alert-still-present"
+		if seen {
+			if !r.canRecheckScene() {
+				return errInterrupted
+			}
+			err = r.recheckScene()
+		} else {
+			err = r.useAttempt("短暂等待弹窗消失后核对原步骤。")
+		}
+		if err != nil {
+			return err
+		}
+		deadline, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		for wait(deadline, 200*time.Millisecond) == nil {
+			current, err := ui.CurrentAlert(deadline)
+			if err != nil || current == nil {
+				return err
+			}
+			if current.Text != alert.Text {
+				break
+			}
+		}
+		return ctx.Err() // Observe the alert again before considering a further decision.
+	}
+	if challenge := current.humanChallenge(); challenge != nil {
+		return challenge
+	}
+	if !buttonOccursOnce(current, label) {
+		return errInterrupted
+	}
+	if err := r.alertScope(ctx); err != nil {
+		return err
+	}
+	r.journal.PendingStep, r.journal.PendingAlert = r.step.ID, true
+	if err := r.useAttempt("按已核对的按钮处理弹窗，然后检查原目标。"); err != nil {
+		return err
+	}
+	if err := r.alertScope(ctx); err != nil {
+		r.journal.PendingStep, r.journal.PendingAlert = "", false
+		return errors.Join(err, r.executor.Store.Save(r.journal))
+	}
+	if err := ui.PressAlertButton(ctx, label, current.Text); err != nil {
+		var challenge *HumanChallenge
+		if errors.As(err, &challenge) {
+			// The driver detected a personal prompt on its final read and
+			// explicitly did not dispatch the recorded recovery click.
+			r.journal.PendingStep, r.journal.PendingAlert = "", false
+			return errors.Join(err, r.executor.Store.Save(r.journal))
+		}
+		return err
+	}
+	remaining, err := ui.CurrentAlert(ctx)
+	if err != nil {
+		return err
+	}
+	if remaining != nil && remaining.Text == current.Text {
+		return errInterrupted
+	}
+	r.journal.PendingStep, r.journal.PendingAlert = "", false
+	if r.journal.VisualRecovery.Round > oldRound {
+		r.journal.VisualRecovery.AppliedRound = r.journal.VisualRecovery.Round
+		r.journal.VisualRecovery.Outcome = "screen-changed"
+	}
+	return r.executor.Store.Save(r.journal)
+}
+
+func (r stepRecovery) foreground(ctx context.Context) (*Element, error) {
+	changes := 0
+	if ui, ok := r.session.(alertSession); ok {
+		retriedProof := false
+		for {
+			alert, err := ui.CurrentAlert(ctx)
+			// A hierarchy read can start in the app and finish on the launcher.
+			// That invalidates the dialog snapshot. Re-read the foreground below.
+			if errors.Is(err, ErrAppNotForeground) {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			if alert == nil {
+				break
+			}
+			proof, readErr := r.readAlertProof(ctx, ui, alert)
+			if proof != nil {
+				return proof, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if errors.Is(readErr, ErrSessionLost) || errors.Is(readErr, ErrDeviceDisconnected) {
+				return nil, readErr
+			}
+			// The dialog may itself be the expected result. Observe it afresh
+			// before dismissing it or asking the operator to intervene.
+			if !retriedProof && interruptedPageRead(readErr) {
+				retriedProof = true
+				continue
+			}
+			if challenge := alert.humanChallenge(); challenge != nil {
+				if err := r.alertScope(ctx); err != nil {
+					return nil, err
+				}
+				current, err := ui.CurrentAlert(ctx)
+				if err != nil {
+					return nil, err
+				}
+				if current == nil {
+					break
+				}
+				if current.Text != alert.Text || current.Kind != alert.Kind || !slices.Equal(current.Buttons, alert.Buttons) {
+					changes++
+					if changes > max(1, r.policy().MaxAttempts) {
+						return nil, errInterrupted
+					}
+					continue
+				}
+				return nil, challenge
+			}
+			if err := r.clearAlert(ctx, ui, alert); err != nil {
+				if r.journal.PendingStep == "" && !r.journal.VisualRecovery.Pending && (errors.Is(err, errInterrupted) || errors.Is(err, errVisualUnavailable)) {
+					if scopeErr := r.alertScope(ctx); scopeErr != nil {
+						return nil, scopeErr
+					}
+					now, readErr := ui.CurrentAlert(ctx)
+					if readErr != nil {
+						return nil, readErr
+					}
+					if now == nil {
+						break
+					}
+					if now.Text == alert.Text && slices.Equal(now.Buttons, alert.Buttons) {
+						if now.Kind == "passive" {
+							return nil, ErrUIUnavailable
+						}
+						return nil, &HumanChallenge{Kind: "unexpected-prompt"}
+					}
+				}
+				return nil, err
+			}
+		}
+	}
+	return nil, r.ensureAppForeground(ctx)
+}
+func (r stepRecovery) ensureAppForeground(ctx context.Context) error {
+	app := r.journal.Assignment.Job.AppID
+	err := verifyForeground(ctx, r.session, app)
+	ui, canReactivate := r.session.(reactivatingSession)
+	if !errors.Is(err, ErrAppNotForeground) || !canReactivate || !r.policy().Reactivate || r.journal.PendingStep != "" {
+		return err
+	}
+	if pause := time.Duration(r.policy().BannerWaitMs) * time.Millisecond; pause > 0 {
+		if err := wait(ctx, pause); err != nil {
+			return err
+		}
+		err = verifyForeground(ctx, r.session, app)
+		if !errors.Is(err, ErrAppNotForeground) {
+			return err
+		}
+	}
+	if err := r.useAttempt("目标应用已跳出，正在恢复前台。"); err != nil {
+		return err
+	}
+	observation, err := ui.Reactivate(ctx)
+	if observation != nil {
+		if saveErr := r.executor.appendEvent(r.journal, observation.event(r.step.ID), false); saveErr != nil {
+			return errors.Join(err, saveErr)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return verifyForeground(ctx, r.session, app)
+}
+
+// navigationScope is read-only; an overlay or foreign app vetoes a model tap.
+func (r stepRecovery) navigationScope(ctx context.Context) error {
+	if err := verifyForeground(ctx, r.session, r.journal.Assignment.Job.AppID); err != nil {
+		return err
+	}
+	if ui, ok := r.session.(alertSession); ok {
+		alert, err := ui.CurrentAlert(ctx)
+		if err != nil {
+			return err
+		}
+		if alert != nil {
+			return errNewOverlay
+		}
+	}
+	return nil
+}
+
+func (r stepRecovery) navigate(ctx context.Context, label string) error {
+	state := &r.journal.VisualRecovery
+	if !slices.Contains(r.navigationLabels(), label) || slices.Contains(state.Navigation, label) {
+		return errInterrupted
+	}
+	var locator protocol.Locator
+	switch r.journal.Assignment.Job.Platform {
+	case protocol.Android:
+		locator = protocol.Locator{Using: "-android uiautomator", Value: fmt.Sprintf(`new UiSelector().text("%s");new UiSelector().description("%s")`, label, label)}
+	case protocol.IOS:
+		locator = protocol.Locator{Using: "-ios predicate string", Value: fmt.Sprintf(`visible == 1 AND enabled == 1 AND (label == "%s" OR name == "%s")`, label, label)}
+	default:
+		return errInterrupted
+	}
+	probe, stopProbe := context.WithTimeout(ctx, 12*time.Second)
+	defer stopProbe()
+	latest, err := scopedScreenshot(probe, r.session, r.journal.Assignment.Job.AppID)
+	if err != nil {
+		if probe.Err() != nil || errors.Is(err, ErrSessionLost) || errors.Is(err, ErrDeviceDisconnected) || errors.Is(err, ErrAppNotForeground) {
+			return err
+		}
+		return errVisualUnavailable
+	}
+	if !sameRecoveryView(r.observation, latest) {
+		state.Outcome = "screen-changed"
+		return r.executor.append(r.journal, "recovery", r.step.ID, "截图显示当前页面发生变化，已跳过旧导航建议。", false)
+	}
+	// Bind the unique control to the freshly checked page.
+	target, err := readProof(probe, r.session, r.journal.Assignment.Job.AppID, locator, nil, true)
+	if err != nil {
+		return err
+	}
+	if target == nil {
+		state.Outcome = "action-unavailable"
+		return r.executor.append(r.journal, "recovery", r.step.ID, "手机上未找到唯一可见的已授权导航入口，重新观察。", false)
+	}
+	if err := r.navigationScope(probe); err != nil {
+		return err
+	}
+	state.Navigation = append(state.Navigation, label)
+	state.LastAction, state.Pending = "navigate:"+label, true
+	if err := r.useAttempt("已记录导航意图，定位到唯一的“" + label + "”入口。"); err != nil {
+		return err
+	}
+	// A slow screenshot or journal sync must not consume the tap's allowance.
+	action, stopAction := context.WithTimeout(ctx, 12*time.Second)
+	defer stopAction()
+	if err := r.session.Tap(action, target.Ref); err != nil {
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) &&
+			!errors.Is(err, ErrDeviceDisconnected) && !errors.Is(err, ErrSessionLost) {
+			// Pending makes the next observation read-only, even across a restart.
+			return r.executor.append(r.journal, "recovery", r.step.ID, "导航回执超时，正在重新读取原步骤的目标。", false)
+		}
+		return err
+	}
+	state.AppliedRound, state.Pending = state.Round, false
+	state.Outcome = "target-still-missing"
+	return r.executor.Store.Save(r.journal)
+}
+
+// Local reads have their own bounded allowance. An unchanged frame must not
+// spend the last recovery action that a newly visible page may still need.
+func (r stepRecovery) canRecheckScene() bool {
+	return r.journal.VisualRecovery.LocalRechecks < min(3, r.policy().MaxAttempts)-1
+}
+
+func (r stepRecovery) recheckScene() error {
+	r.journal.VisualRecovery.LocalRechecks++
+	return r.executor.append(r.journal, "recovery", r.step.ID, "当前步骤已分析过这个画面，继续在手机上核对原目标。", false)
+}
+
+func missingProof(err error) bool {
+	return errors.Is(err, errMissing) || interruptedPageRead(err)
+}
+
+// Appium can report an underlying control as displayed after an in-app dialog
+// has covered it. Both a positive and a negative observation need a current view.
+func (r stepRecovery) checkObservedView(ctx context.Context, element *Element, observed error) (*Element, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ui, ok := r.session.(alertSession)
+	if !ok || (observed != nil && !missingProof(observed)) || errors.Is(observed, ErrSessionLost) || errors.Is(observed, ErrDeviceDisconnected) {
+		return element, observed
+	}
+	alert, err := ui.CurrentAlert(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if alert != nil {
+		return nil, errNewOverlay
+	}
+	if err := verifyForeground(ctx, r.session, r.journal.Assignment.Job.AppID); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return element, observed
+}
+
+func (r stepRecovery) waitForCurrentView(ctx context.Context, timeout time.Duration, expected *string, unique bool) (*Element, error) {
+	probe, stop := context.WithTimeout(ctx, timeout)
+	element, observed := waitProof(probe, r.session, r.journal.Assignment.Job.AppID, r.step.Target, expected, unique)
+	stop()
+	// The probe's timeout may be the negative observation itself. Check the
+	// surrounding view under the still-live case context before accepting it.
+	return r.checkObservedView(ctx, element, observed)
+}
+
+// Every recovery turn starts with the original assertion. A model cannot
+// change its locator, expected value, or the application's foreground scope.
+func (r stepRecovery) find(ctx context.Context, timeout time.Duration, expected *string, unique bool) (*Element, error) {
+	for changedDialogs := 0; ; {
+		element, err := r.findInApp(ctx, timeout, expected, unique)
+		if err == errMissing {
+			if reader, ok := r.session.(interface{ CheckReadablePage(context.Context) error }); ok {
+				verify, cancel := context.WithTimeout(ctx, timeout)
+				err = reader.CheckReadablePage(verify)
+				if err == nil {
+					// The target may have appeared while checking page readability.
+					element, err = observeTarget(verify, r.session, r.journal.Assignment.Job.AppID, r.step.Target, expected, unique)
+					if element == nil && err == nil {
+						err = errMissing
+					}
+					element, err = r.checkObservedView(verify, element, err)
+				}
+				cancel()
+			}
+		}
+		if errors.Is(err, errNewOverlay) && ctx.Err() == nil && r.journal.PendingStep == "" && !r.journal.VisualRecovery.Pending &&
+			changedDialogs < max(1, r.policy().MaxAttempts) {
+			changedDialogs++
+			if err := r.executor.append(r.journal, "recovery", r.step.ID, "读取控件时弹窗发生变化，已丢弃旧结果并重新核对原步骤。", false); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if !errors.Is(err, ErrAppNotForeground) || ctx.Err() != nil || !r.policy().Reactivate ||
+			r.journal.PendingStep != "" || r.journal.VisualRecovery.Pending ||
+			r.journal.RecoveryAttempts >= r.policy().MaxAttempts {
+			return element, err
+		}
+		used := r.journal.RecoveryAttempts
+		if proof, err := r.foreground(ctx); err != nil || proof != nil {
+			return proof, err
+		}
+		if r.journal.RecoveryAttempts == used {
+			// The operator may have returned before reactivation was needed.
+			// Charge that interruption too so a flapping foreground is bounded.
+			if err := r.useAttempt("读取控件时曾离开目标应用，已回到前台，重新核对原步骤。"); err != nil {
+				return nil, err
+			}
+		}
+	}
+}
+
+// Drivers can match a read-only target and exclude overlays in one fresh observation.
+var ErrSeparateObservation = errors.New("use the separate foreground and dialog checks")
+
+type assertionReader interface {
+	ReadAssertion(context.Context, protocol.Locator) ([]Element, error)
+}
+
+func (r stepRecovery) observeStep(ctx context.Context, timeout, readBudget time.Duration, expected *string, unique bool) (*Element, error) {
+	poll := func(observe func(context.Context) (*Element, error)) (*Element, error) {
+		window, stop := context.WithTimeout(ctx, timeout)
+		defer stop()
+		read := window
+		if readBudget > timeout {
+			var finish context.CancelFunc
+			read, finish = context.WithTimeout(ctx, readBudget)
+			defer finish()
+		}
+		return pollProofWhile(read, window, func() (*Element, error) { return observe(read) })
+	}
+	if reader, ok := r.session.(assertionReader); ok && !unique && !r.journal.VisualRecovery.Pending {
+		element, err := poll(func(probe context.Context) (*Element, error) {
+			elements, err := reader.ReadAssertion(probe, r.step.Target)
+			if err != nil {
+				return nil, err
+			}
+			return matchingElement(elements, expected, false)
+		})
+		if !errors.Is(err, ErrSeparateObservation) && !errors.Is(err, ErrAppNotForeground) {
+			return element, err
+		}
+	}
+	if r.journal.VisualRecovery.Pending {
+		if err := r.navigationScope(ctx); err != nil {
+			return nil, err
+		}
+	} else if proof, err := r.foreground(ctx); err != nil || proof != nil {
+		return proof, err
+	}
+	element, err := poll(func(probe context.Context) (*Element, error) {
+		return observeTarget(probe, r.session, r.journal.Assignment.Job.AppID, r.step.Target, expected, unique)
+	})
+	return r.checkObservedView(ctx, element, err)
+}
+
+func (r stepRecovery) findInApp(ctx context.Context, timeout time.Duration, expected *string, unique bool) (*Element, error) {
+	app := r.journal.Assignment.Job.AppID
+	state := &r.journal.VisualRecovery
+	retriedRead := false
+	readBudget := timeout
+	for ctx.Err() == nil {
+		element, err := r.observeStep(ctx, timeout, readBudget, expected, unique)
+		readBudget = timeout
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if r.journal.PendingStep == "" && !retriedRead && interruptedPageRead(err) {
+			// A full hierarchy read can take longer than the normal polling
+			// window. Only the existing local retry gets this extra time.
+			retriedRead = true
+			readBudget = max(timeout, 20*time.Second)
+			if err := r.executor.append(r.journal, "recovery", r.step.ID, "页面读取中断，正在本机重新读取并核对当前步骤。", false); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if !missingProof(err) {
+			if err == nil && element != nil && state.Pending {
+				// We only know the original target is present. Do not attribute
+				// that to a tap whose outcome was never acknowledged.
+				state.Pending = false
+				err = r.executor.Store.Save(r.journal)
+			}
+			return element, err
+		}
+		if state.Pending {
+			return nil, errInterrupted
+		}
+		if err == errTextMismatch {
+			return nil, err
+		}
+		// A completed negative observation can fail an assertion. A timeout or
+		// unreadable tree cannot, even if the visual budget is exhausted.
+		lastObservation := err
+		assessment, err := r.assess(ctx, "missing-target", nil)
+		if errors.Is(err, errSeenRecoveryScene) {
+			if !r.canRecheckScene() {
+				return nil, lastObservation
+			}
+			if err := r.recheckScene(); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if errors.Is(err, errVisualUnavailable) {
+			if err := r.navigationScope(ctx); err != nil {
+				return nil, err
+			}
+			element, proofErr := r.waitForCurrentView(ctx, timeout, expected, unique)
+			if proofErr == nil || !missingProof(proofErr) {
+				return element, proofErr
+			}
+			return nil, err
+		}
+		if err != nil {
+			return nil, err
+		}
+		switch assessment.Decision {
+		case "wait":
+			state.LastAction, state.Outcome, state.AppliedRound = "wait", "target-still-missing", state.Round
+			if err := r.useAttempt("等待界面稳定后按原定位核对。"); err != nil {
+				return nil, err
+			}
+		case "navigate":
+			// Re-observe after the network round trip. The operator may have
+			// already reached the target while cloud inference was running.
+			action, stop := context.WithTimeout(ctx, 12*time.Second)
+			if err = r.navigationScope(action); err == nil {
+				element, err = observeTarget(action, r.session, app, r.step.Target, expected, unique)
+				element, err = r.checkObservedView(action, element, err)
+			}
+			stop()
+			if element == nil && err == nil {
+				err = r.navigate(ctx, assessment.TargetText)
+			}
+			if !state.Pending && (errors.Is(err, errNewOverlay) || (errors.Is(err, ErrAppNotForeground) && r.policy().Reactivate)) {
+				state.Outcome = "screen-changed"
+				if err := r.executor.append(r.journal, "recovery", r.step.ID, "视觉判断期间前台应用或弹窗发生变化，已丢弃旧指令并重新核对原步骤。", false); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if element != nil {
+				return element, nil
+			}
+		case "report":
+			// The phone can change while the model is responding. Its report
+			// cannot settle the assertion without a final local observation.
+			return r.waitForCurrentView(ctx, timeout, expected, unique)
+		default:
+			return nil, lastObservation
+		}
+	}
+	return nil, ctx.Err()
+}

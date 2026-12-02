@@ -14,8 +14,8 @@ async function androidSession(t: TestContext, enabled = true) {
     else process.env.HARNESS_VISION_RECOVERY = previous;
   });
   const screen = {
-    foreground: appId, panel: true, buttons: ['close', 'allow'], hidden: [] as string[],
-    texts: { title: '活动提醒', message: '稍后可以继续浏览', close: '关闭', allow: '允许', permission: '允许使用相机？' } as Record<string, string>,
+    foreground: appId, panel: true, buttons: ['close', 'more'], hidden: [] as string[],
+    texts: { title: '活动提醒', message: '稍后可以继续浏览', close: '关闭', more: '更多', allow: '允许', permission: '允许使用相机？' } as Record<string, string>,
     changeForeground: undefined as string | undefined,
   };
   const clicks: string[] = [];
@@ -73,7 +73,7 @@ async function androidSession(t: TestContext, enabled = true) {
 
 test('an app-owned framework alert limits candidates to exact displayed native close buttons', async (t) => {
   const { session, screen, clicks } = await androidSession(t);
-  const expectedText = `${screen.texts.title}\n${screen.texts.message}`;
+  const expectedText = `${screen.texts.title}\n${screen.texts.message}\n更多`;
   assert.deepEqual(await session.alert(), { text: expectedText, buttons: ['关闭'] });
   await assert.rejects(session.clickAlert('允许', expectedText), AppiumCommandError);
   await assert.rejects(session.clickAlert('关闭'), AppiumCommandError);
@@ -82,7 +82,9 @@ test('an app-owned framework alert limits candidates to exact displayed native c
   assert.deepEqual(clicks, ['close']);
 
   screen.hidden.push('close');
-  assert.equal(await session.alert(), null);
+  assert.deepEqual(await session.alert(), { text: expectedText, buttons: [] });
+  screen.hidden.push('more');
+  assert.deepEqual(await session.alert(), { kind: 'passive', text: `${screen.texts.title}\n${screen.texts.message}`, buttons: [] });
 });
 
 test('a changed dialog, duplicate label, or switched app prevents closing', async (t) => {
@@ -114,13 +116,13 @@ test('arbitrary app views and unrelated apps never match a framework alert', asy
   assert.deepEqual(clicks, []);
 });
 
-test('opting out preserves the existing platform permission dialog handling', async (t) => {
+test('a platform permission prompt remains observable with vision off and cannot be clicked by recovery', async (t) => {
   const { session, screen, clicks, dialogProbes } = await androidSession(t, false);
   assert.equal(await session.alert(), null);
   screen.foreground = permissionApp;
   const alert = await session.alert();
-  assert.deepEqual(alert, { text: '允许使用相机？', buttons: ['允许'] });
-  await session.clickAlert('允许', alert?.text);
+  assert.deepEqual(alert, { kind: 'permission', text: '允许使用相机？', buttons: ['允许'] });
+  await assert.rejects(session.clickAlert('允许', alert?.text), AppiumCommandError);
   assert.equal(dialogProbes(), 0);
-  assert.deepEqual(clicks, ['allow']);
+  assert.deepEqual(clicks, []);
 });

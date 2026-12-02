@@ -1,0 +1,39 @@
+:root {
+  color-scheme: light dark;
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  color: CanvasText;
+  background: Canvas;
+  --line: color-mix(in srgb, CanvasText 19%, Canvas);
+  --muted: color-mix(in srgb, CanvasText 72%, Canvas);
+  --accent: #2363a2;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 760px; margin: auto; padding: 24px 32px 32px; }
+header { display: flex; align-items: center; gap: 18px; margin-bottom: 16px; }
+h1 { margin: 0; font-size: 26px; font-weight: 650; }
+h2 { font-size: 17px; margin: 0 0 14px; }
+section { border-top: 1px solid var(--line); padding: 18px 0; }
+p { color: var(--muted); font-size: 13px; line-height: 1.55; }
+.state { padding: 4px 9px; border: 1px solid var(--line); border-radius: 7px; margin: 0; }
+.state.running { border-color: #348263; color: light-dark(#155d41, #83d7b9); }
+form, .details-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+.full { grid-column: 1 / -1; }
+label { display: grid; gap: 5px; font-size: 13px; }
+input, textarea { width: 100%; padding: 8px 9px; min-height: 34px; border: 1px solid var(--line); border-radius: 5px; color: CanvasText; background: Canvas; font: inherit; }
+summary { cursor: pointer; width: fit-content; font-size: 14px; }
+details { margin: 2px 0 12px; }
+.details-grid, details > form + form { margin-top: 12px; }
+.actions { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+button { cursor: pointer; min-height: 32px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-size: 13px; }
+button:disabled { cursor: default; opacity: .6; }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid light-dark(#2363a2, #75b6f1); outline-offset: 2px; }
+#message { border: 1px solid var(--line); padding: 8px 12px; border-radius: 6px; }
+#message.error, #runner-failure { color: light-dark(#a22722, #ffaba5); }
+li { margin: 6px 0; font-size: 13px; }
+[hidden] { display: none !important; }
+
+#manual-wda { margin-top: 14px; }
+
+textarea { resize: vertical; }

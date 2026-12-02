@@ -1,18 +1,18 @@
+import { apiPrefix } from '../shared/protocol.js';
+
 export const deviceOnboardingStyles = String.raw`
-    .device-onboarding-intro { margin: 12px 20px; color: var(--muted); }
     .device-onboarding {
-      margin: 12px 20px 20px;
-      padding: 0;
-      border: 1px solid var(--border, var(--line));
-      border-radius: 8px;
+      margin-bottom: 16px;
       overflow-wrap: anywhere;
     }
-    .device-onboarding summary { padding: 12px; cursor: pointer; }
-    .device-onboarding-content { max-width: 800px; padding: 0 12px 12px; }
-    .device-onboarding-content ol { margin: 0 0 16px; padding-inline-start: 24px; }
+    .device-onboarding .panel-heading { flex-wrap: wrap; }
+    .device-onboarding summary { padding-block: 12px; cursor: pointer; }
+    .device-onboarding-content { max-width: 960px; padding: 0 20px 12px; }
     .device-onboarding-content li + li { margin-top: 8px; }
     .device-onboarding-content label { display: block; margin: 0 0 4px; }
-    .device-onboarding-content .help { margin-bottom: 4px; }
+    .device-onboarding-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-bottom: 12px; }
+    .device-onboarding-mode label { margin: 0; }
+    .device-onboarding-mode select { max-width: 100%; }
     .device-onboarding-content textarea {
       display: block;
       width: 100%;
@@ -20,7 +20,7 @@ export const deviceOnboardingStyles = String.raw`
       font: inherit;
       resize: vertical;
     }
-    .device-onboarding-copy, .device-onboarding-links {
+    .device-onboarding-copy {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
@@ -29,93 +29,136 @@ export const deviceOnboardingStyles = String.raw`
     }
     .device-onboarding-copy p { margin: 0; }
     @media (max-width: 640px) {
-      .device-onboarding, .device-onboarding-intro { margin-inline: 12px; }
+      .device-onboarding-content { padding-inline: 12px; }
     }
 `;
 
-function renderPrompt(platform: 'android' | 'ios', help: string, prompt: string) {
-  return String.raw`          <label for="${platform}-onboarding-prompt">请 AI 协助接入</label>
-          <p class="help" id="${platform}-onboarding-prompt-help">${help}</p>
-          <textarea id="${platform}-onboarding-prompt" rows="12" spellcheck="false" aria-describedby="${platform}-onboarding-prompt-help">${prompt}</textarea>
+export const macSetupPath = `${apiPrefix}/setup/mac.md`;
+
+const teamSetupGuideUrl = 'https://harness.hzkeyouxiang.cn' + macSetupPath;
+const firstMacBinding = '已绑定的 Mac 直接复用。新 Mac 请从已登录的团队后台下载 Runner。安装后在这台 Mac 的浏览器用团队账号确认绑定，再继续接入手机。';
+
+const firstIOSSetupPrompt = [
+  '请在这台 Mac 上首次接入我的 iPhone 到花火 Harness。', firstMacBinding, '识别我刚插线的那台手机，核对机型、设备码和实际 USB 连接。',
+  '按接入说明检查配对、开发者模式、目标 App 和 WDA。若缺 WDA，先核对现有团队签名及描述文件是否覆盖这台手机。需要登记时，沿用 Xcode 已登录的团队，只登记这台 iPhone，再安装签好的 WDA。只为这台手机增加 Runner 配置。',
+  '需要我解锁、确认信任或在手机上处理 XCTest 授权时，一次只提示眼下的操作。',
+  '若 XCTest 测试连接报 74，请按接入说明的「XCTest 测试连接未建立（74）」一节引导，每次重试后先看结果。',
+  '最后在后台找到同一台设备，针对已装的目标 App 跑一次只读检查。以实际读到目标 App 窗口为验收结果。遇到问题请说清卡在设备连接、签名、安装、XCTest 握手还是读窗。',
+].join(' ');
+
+export const firstSetupHtml = `<section class="panel device-onboarding" id="mac-first-setup" aria-labelledby="mac-setup-title">
+        <div class="panel-heading">
+          <h2 id="mac-setup-title">接入 Mac 或新手机</h2>
+          <button class="button" id="copy-mac-setup" type="button">复制给 Codex</button>
+        </div>
+        <div class="device-onboarding-content">
+          <div class="device-onboarding-mode">
+            <label for="mac-setup-kind">接入方式</label>
+            <select id="mac-setup-kind">
+              <option value="general">自动识别设备</option>
+              <option value="ios">首次接入 iPhone</option>
+            </select>
+          </div>
+          <p id="mac-setup-ios-note" class="subline" hidden>用数据线接上 iPhone 并解锁。若出现「信任此电脑」或 XCTest 授权，请在手机上确认。</p>
+          <label for="mac-setup-prompt">把这段话粘贴到连接手机的 Mac 上的 Codex。</label>
+          <textarea id="mac-setup-prompt" rows="3" readonly spellcheck="false"></textarea>
           <div class="device-onboarding-copy">
-            <button class="button" id="${platform}-onboarding-copy" type="button" hidden>复制提示词</button>
-            <p class="notice" id="${platform}-onboarding-copy-status" role="status"></p>
-          </div>`;
-}
-
-const androidPrompt = `请协助我把一台安卓测试手机通过无线调试接入当前花火 Harness。
-Mac 芯片 [Apple 芯片或 Intel]，macOS 版本 [填写]
-手机品牌和型号 [填写]，Android 版本 [填写]
-仓库 [当前 Harness 仓库的本地路径]，控制台 [已打开的 Harness 地址]
-
-先检查现有工具。我允许你为这次接入安装缺少的 Node.js、ADB、Android SDK 和 Java，优先运行仓库中的 bash scripts/setup-mac-android.sh。请指导我允许终端或当前 AI 客户端访问 macOS 本地网络，并按手机型号开启开发者选项和无线调试。配对时用配对码弹窗的端口运行 adb pair，让我在终端输入配对码。连接时用无线调试主页的端口运行 adb connect。用 adb devices -l 确认手机状态为 device。
-
-请使用团队提供的执行器配置，指导我在本机私有 .env 填写凭证。各终端加载 source .harness/mac-android.env 后分别启动 Appium 和执行器。请带我在控制台准备设备，发送「断言可见 accessibility id=验证码登录」做一次只读测试，并查看报告。`;
-
-const iosPrompt = `请协助我把一台 iPhone 接入团队现有的花火 Harness。
-Mac 芯片和 macOS 版本 [填写]，Xcode 版本 [知道就填]
-iPhone 型号和 iOS 版本 [填写]，花火测试包的 Bundle ID [知道就填]
-仓库 [当前 Harness 仓库的本地路径]，控制台 [已打开的 Harness 地址]
-
-请先检查并复用支持这台 iPhone 的完整 Xcode，再在仓库运行 bash scripts/setup-mac-ios.sh 和 source .harness/mac-ios.env。请带我用 USB 连接解锁的 iPhone，在手机上确认信任，并在 Xcode 完成配对。带我打开开发者模式，重启后确认；如果「开发者」里显示 Enable UI Automation，也请告诉我如何开启。首次用 USB 验证，配对后如需无线且网络支持，再试同一 Wi-Fi。
-
-请复用团队现有的 WebDriverAgent 开发签名和描述文件，必要时在本机私有 .env 配置 HARNESS_WDA_XCCONFIG 和 HARNESS_WDA_BUNDLE_ID。带我确认本轮花火测试包已装到手机上，将实际 Bundle ID 填入 HARNESS_IOS_APP_ID，并核对云端配置。请指导我在本机填入团队提供的 HARNESS_CLOUD_URL、HARNESS_NODE_ID 和 HARNESS_RUNNER_TOKEN。需要手机确认时请告诉我。
-
-请在 Mac 的两个终端各自加载 source .harness/mac-ios.env，再分别运行 npm run appium 和 npm run runner。最后在团队控制台找到这台 iPhone，点击「准备设备」，等显示「可用」后，选一个已确认的 iOS 元素做只读可见性断言，看一次执行结果。`;
-
-export const deviceOnboardingHtml = String.raw`      <p class="device-onboarding-intro">团队云端运行 Admin，管理用例、模型和报告。只用控制台时，在浏览器打开团队地址即可。连接真机的 Mac 只需准备本轮测试对应的工具。iPhone 使用 Xcode，Android 使用 Android SDK、ADB 和 JDK。</p>
-      <details class="device-onboarding">
-        <summary>接入安卓真机 · Mac 无线调试</summary>
-        <div class="device-onboarding-content">
-          <ol>
-            <li><strong>准备 Mac。</strong> 在当前 Harness 仓库运行 <code>bash scripts/setup-mac-android.sh</code>，补齐 Node.js、ADB 等依赖，再运行 <code>source .harness/mac-android.env</code>。如果 macOS 提示本地网络访问，在「系统设置」→「隐私与安全性」→「本地网络」允许终端或负责执行命令的 AI 客户端。</li>
-            <li><strong>配对手机。</strong> Android 11 或更新版本的手机与 Mac 连接同一个 Wi-Fi。首次通常在「关于手机」连续点击「版本号」来开启开发者选项，菜单有差异可让下方的 AI 按型号查。打开手机的「开发者选项」→「无线调试」→「使用配对码配对设备」。运行 <code>adb pair 配对IP:配对端口</code>，使用弹窗里的地址和端口，在终端输入弹窗里的配对码。</li>
-            <li><strong>连接并检查。</strong> 回到手机的「无线调试」主页，使用主页显示的 IP 和连接端口运行 <code>adb connect 连接IP:连接端口</code>。运行 <code>adb devices -l</code>，确认目标手机的状态为 <code>device</code>。</li>
-            <li><strong>启动执行器。</strong> 在仓库的私有 <code>.env</code> 配置团队提供的执行器令牌、节点 ID、云端地址及测试包信息。云端地址使用 <code>/admin</code> 前的控制台地址。打开两个终端，在仓库里分别加载 <code>source .harness/mac-android.env</code>，再各自运行 <code>npm run appium</code> 和 <code>npm run runner</code>。</li>
-            <li><strong>准备设备并试跑。</strong> 连接控制台，在设备列表点击「准备设备」，按手机提示确认并等待状态变为「可用」。把手机停在花火「验证码登录」页，在「测试对话」选择该手机，发送 <code>断言可见 accessibility id=验证码登录</code> 做只读检查。完成后在批次列表查看报告。</li>
-          </ol>
-${renderPrompt('android', '补齐括号里的信息，再复制到能操作这台 Mac 的 AI 对话。配对码在终端输入，令牌填入本机配置。', androidPrompt)}
-          <p class="device-onboarding-links">
-            <a href="https://developer.android.com/tools/adb?hl=zh-CN#wireless-android11-command-line">Android 无线调试说明</a>
-            <a href="https://support.apple.com/zh-hans/guide/mac-help/mchla4f49138/mac">macOS 本地网络权限说明</a>
-          </p>
+            <a id="mac-setup-guide" href="${teamSetupGuideUrl}">查看接入说明</a>
+            <p id="mac-setup-status" role="status"></p>
+          </div>
+          <details id="mac-runner-installer">
+            <summary>下载或更新 Mac Runner</summary>
+            <div class="device-onboarding-content">
+              <p>在连接测试手机的 Mac 上打开「关于本机」查看芯片。按架构获取团队发布的安装包。</p>
+              <ul>
+                <li>Apple 芯片（M 系列） · <span data-runner-release="arm64" role="status"></span></li>
+                <li>Intel 处理器 · <span data-runner-release="amd64" role="status"></span></li>
+              </ul>
+              <details id="mac-preview-help" hidden>
+                <summary>Mac 提示无法验证开发者？</summary>
+                <p>团队内部版未经 Apple 公证。请确认安装包来自已登录的团队后台，版本与上方一致。双击后如果提示无法验证开发者，请到「系统设置 → 隐私与安全性」，为这个安装包点「仍要打开」。</p>
+                <p>如果没有这个按钮，或公司策略禁止安装，请联系维护人。</p>
+              </details>
+              <p>双击 .pkg 安装到当前用户。首次安装后打开一次「花火Harness」，或让本机 Codex 按接入说明启动。Mac 菜单栏可查看进度和待处理事项。升级请等当前用例结束后覆盖安装。</p>
+            </div>
+          </details>
         </div>
-      </details>
-      <details class="device-onboarding">
-        <summary>接入 iPhone 真机 · Mac USB / Wi-Fi</summary>
-        <div class="device-onboarding-content">
-          <ol>
-            <li><strong>准备 Mac。</strong> 复用一套支持当前 iOS 版本的完整 Xcode。打开 Xcode，按提示完成首次配置。在 Harness 仓库运行 <code>bash scripts/setup-mac-ios.sh</code>，再运行 <code>source .harness/mac-ios.env</code>。</li>
-            <li><strong>用 USB 信任并配对。</strong> 解锁 iPhone，用数据线连接 Mac，按手机提示信任这台电脑。在 Xcode 的 Device Hub（旧版为「窗口」→「设备与模拟器」）选中 iPhone，按提示配对。</li>
-            <li><strong>开启手机开发者模式。</strong> 在 iPhone 打开「设置」→「隐私与安全性」→「开发者模式」，按提示重启并确认。如果「设置」→「开发者」里有「启用 UI 自动化」（Enable UI Automation），将它开启。先用 USB 确认 Xcode 可用。如需无线，把两台设备连到同一个可互通的 Wi-Fi，确认拔线后 Xcode 仍能看到手机；连不上时继续用 USB。</li>
-            <li><strong>确认签名和测试包。</strong> 用团队现有的 Apple 开发签名和描述文件运行 WebDriverAgent。团队有独立的 <code>.xcconfig</code> 或 WDA Bundle ID 时，在本机私有 <code>.env</code> 分别配置 <code>HARNESS_WDA_XCCONFIG</code>（绝对路径）和 <code>HARNESS_WDA_BUNDLE_ID</code>。在 iPhone 上安装本轮花火测试包，将实际 Bundle ID 填入 <code>HARNESS_IOS_APP_ID</code>，并与团队云端的同名配置核对。</li>
-            <li><strong>启动 Mac 执行器。</strong> 在私有 <code>.env</code> 配置团队提供的 <code>HARNESS_CLOUD_URL</code>（<code>/admin</code> 前的地址）、<code>HARNESS_NODE_ID</code> 和 <code>HARNESS_RUNNER_TOKEN</code>。在两个终端分别执行 <code>source .harness/mac-ios.env</code>，再各自运行 <code>npm run appium</code> 和 <code>npm run runner</code>。</li>
-            <li><strong>回控制台试跑。</strong> 登录团队 Admin，在「设备」页找到这台 iPhone，点「准备设备」。首次可能需要在手机上确认提示。显示「可用」后，在「测试对话」选中这台 iPhone，用一个已确认的 iOS 元素做只读可见性断言，并查看执行结果。</li>
-          </ol>
-${renderPrompt('ios', '补齐括号里的信息，再复制到能操作这台 Mac 的 AI 对话。执行器令牌填入本机私有配置。', iosPrompt)}
-          <p class="device-onboarding-links">
-            <a href="https://developer.apple.com/documentation/xcode/managing-your-simulated-and-physical-devices-in-device-hub">Xcode 配对 iPhone</a>
-            <a href="https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device">iPhone 开发者模式</a>
-            <a href="https://appium.github.io/appium-xcuitest-driver/latest/getting-started/device-setup/#real-devices">Appium iOS 真机准备</a>
-          </p>
-        </div>
-      </details>
-      <script>
-        for (const guide of document.querySelectorAll('.device-onboarding')) {
-          const prompt = guide.querySelector('textarea');
-          const button = guide.querySelector('button');
-          const status = guide.querySelector('[role="status"]');
-          button.hidden = false;
-          prompt.addEventListener('input', () => { status.textContent = ''; });
-          button.addEventListener('click', async () => {
-            try {
-              await navigator.clipboard.writeText(prompt.value);
-              status.textContent = '已复制提示词。';
-            } catch {
-              prompt.focus();
-              prompt.select();
-              status.textContent = '已选中提示词，请用浏览器的复制快捷键。';
-            }
-          });
+      </section>`;
+
+export const deviceOnboardingHtml = String.raw`      <script>
+        const installerGuide = document.getElementById('mac-runner-installer');
+        const previewInstallerHelp = document.getElementById('mac-preview-help');
+        let installerRequest = 0;
+        installerGuide.addEventListener('toggle', () => {
+          const requestId = ++installerRequest;
+          if (!installerGuide.open) return;
+          previewInstallerHelp.hidden = true;
+          for (const item of installerGuide.querySelectorAll('[data-runner-release]')) {
+            void showInstallerRelease(item, requestId);
+          }
+        });
+        const releases = new Map();
+        function releaseForMac(arch) {
+          const cached = releases.get(arch);
+          if (cached && cached.expires > Date.now()) return cached.request;
+          const request = (async () => {
+            const base = '${apiPrefix}/desktop/previews';
+            const query = new URLSearchParams({ arch });
+            const response = await fetch(base + '?' + query, { credentials: 'same-origin', cache: 'no-store' });
+            if (response.status === 204) return null;
+            if (!response.ok) throw new Error('下载信息暂时不可用');
+            const release = await response.json();
+            if (release.arch !== arch || !/^\d+\.\d+\.\d+$/.test(release.version)) throw new Error('无效版本');
+            query.set('version', release.version);
+            return { version: release.version, href: base + '/package?' + query };
+          })();
+          releases.set(arch, { request, expires: Date.now() + 60000 });
+          return request;
         }
+        async function showInstallerRelease(item, requestId) {
+          item.textContent = '正在检查…';
+          try {
+            const release = await releaseForMac(item.dataset.runnerRelease);
+            if (requestId !== installerRequest) return;
+            if (!release) { item.textContent = '尚未发布'; return; }
+            const link = document.createElement('a');
+            link.href = release.href;
+            link.textContent = '下载 ' + release.version + '（团队内部版）';
+            item.replaceChildren(link);
+            previewInstallerHelp.hidden = false;
+          } catch {
+            if (requestId === installerRequest) item.textContent = '暂时无法查询，请刷新后重试';
+          }
+        }
+        const macSetupPrompt = document.getElementById('mac-setup-prompt');
+        const setupKind = document.getElementById('mac-setup-kind');
+        const iosSetupNote = document.getElementById('mac-setup-ios-note');
+        const setupStatus = document.getElementById('mac-setup-status');
+        const generalSetupPrompt = '请把我的测试手机接入花火 Harness。先检查这台 Mac 的 Runner 和已连接的手机。${firstMacBinding} 只补齐这部手机需要的工具。Mac 推荐用数据线，也支持无线。已连接的设备直接复用。用数据线接 Android 时，按需提示开启 USB 调试，用无线时才引导配对。首次接入 iPhone 时，请按接入说明核对签名并实际读到目标 App 窗口。需要我解锁、点信任或确认权限时，一次只告诉我当前这一步，等我操作后继续。最后在后台按 Mac 名称核对手机型号和设备状态。如果受阻，说明卡在哪一步，以及接下来怎么处理。';
+        function showMacSetupPrompt() {
+          const firstIOS = setupKind.value === 'ios';
+          iosSetupNote.hidden = !firstIOS;
+          macSetupPrompt.value = (firstIOS ? ${JSON.stringify(firstIOSSetupPrompt)} : generalSetupPrompt) + '\n接入说明：${teamSetupGuideUrl}';
+          setupStatus.textContent = '';
+        }
+        showMacSetupPrompt();
+        setupKind.addEventListener('change', showMacSetupPrompt);
+        document.getElementById('copy-mac-setup').addEventListener('click', async () => {
+          const prompt = macSetupPrompt.value;
+          try {
+            await navigator.clipboard.writeText(prompt);
+          } catch {
+            if (prompt !== macSetupPrompt.value) return;
+            macSetupPrompt.focus();
+            macSetupPrompt.select();
+            let copied = false;
+            try { copied = document.execCommand('copy'); } catch { /* Clipboard access was denied. */ }
+            if (!copied) {
+              setupStatus.textContent = '提示词已选中，请按 ⌘C 复制。';
+              return;
+            }
+            document.getElementById('copy-mac-setup').focus();
+          }
+          if (prompt === macSetupPrompt.value) setupStatus.textContent = '已复制，可粘贴到本机 Codex。';
+        });
       </script>`;

@@ -44,6 +44,12 @@ spec:
             - secretRef:
                 name: huahuo-harness-env
           env:
+            - name: OPENAI_BASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-harness-env
+                  key: HARNESS_OPENAI_BASE_URL
+                  optional: true
             - name: HARNESS_PROJECT_ROOT
               value: /app
             - name: HARNESS_BIND_HOST
