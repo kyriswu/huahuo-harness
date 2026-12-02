@@ -44,11 +44,23 @@ jobs:
           cache-dependency-path: desktop/go.sum
       - run: go test -race ./...
         working-directory: runner-go
+  desktop:
+    name: macOS desktop checks
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
       - run: go test -race ./...
         working-directory: desktop
   harness-ci:
     name: Harness CI
-    needs: [cloud, runner]
+    needs: [cloud, runner, desktop]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -57,4 +69,5 @@ jobs:
       - env:
           CLOUD_RESULT: ${{ needs.cloud.result }}
           RUNNER_RESULT: ${{ needs.runner.result }}
-        run: test "$CLOUD_RESULT" = success && test "$RUNNER_RESULT" = success
+          DESKTOP_RESULT: ${{ needs.desktop.result }}
+        run: test "$CLOUD_RESULT" = success && test "$RUNNER_RESULT" = success && test "$DESKTOP_RESULT" = success
