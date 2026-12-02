@@ -254,7 +254,7 @@ ${deviceOnboardingStyles}
     .runner-head h3 { font-size: 14px; overflow-wrap: anywhere; }
     .runner-head .runner-count { margin-inline-start: auto; font-size: 12px; white-space: normal; }
     .runner-group { container-type: inline-size; border: 0; border-radius: 0; padding: 0; }
-    .runner-group:has(.connection-report[open]) { position: relative; z-index: 2; }
+    .runner-group:has(.connection-report[open], .step-observations[open]) { position: relative; z-index: 2; }
     .runner-group:last-child { border-radius: 0 0 var(--radius) var(--radius); }
     .runner-empty { margin: 0; padding: 14px 20px; font-size: 13px; color: var(--muted); }
     .fleet-devices, .pending-connections ul { list-style: none; margin: 0; padding: 0; }
@@ -430,15 +430,15 @@ ${deviceOnboardingStyles}
     .event-list { padding-inline-start: 24px; margin: 8px 0 0; }
     .event-list li { margin: 4px 0; overflow-wrap: anywhere; }
     .evidence { display: block; width: auto; height: auto; max-width: 100%; max-height: 55vh; margin: 12px 0 0; border: 1px solid var(--border); border-radius: 8px; }
-    .step-observations { margin-top: 4px; }
-    .step-observations summary { display: flex; align-items: baseline; gap: 7px; color: var(--muted); cursor: pointer; overflow-wrap: anywhere; }
+    .step-observations { position: relative; margin-top: 4px; }
+    .step-observations summary { display: flex; align-items: flex-start; gap: 7px; line-height: 1.5; color: var(--muted); cursor: pointer; overflow-wrap: anywhere; }
     .step-observations summary::-webkit-details-marker { display: none; }
-    .step-observations summary::before { content: ''; flex: 0 0 8px; height: 8px; border-radius: 50%; background: currentColor; }
-    .step-observations[data-observed] summary::before { background: #438065; }
-    .step-observations ol { max-height: 15rem; overflow: auto; padding-inline-start: 22px; }
+    .step-observations summary::before { content: ''; flex: 0 0 8px; height: 8px; margin-top: calc(.75em - 4px); border-radius: 50%; background: currentColor; }
+    .step-observations[data-live] summary::before { background: #438065; }
+    .step-observations ol { margin: 0; padding-inline-start: 20px; }
     @keyframes step-observed { 50% { opacity: .45; box-shadow: 0 0 0 4px #43806530; } }
     @media (prefers-reduced-motion: no-preference) {
-      .step-observations[data-pulse] summary::before { animation: step-observed 1s ease-in-out 2; }
+      .step-observations[data-live] summary::before { animation: step-observed 2s ease-in-out infinite; }
       .button, .text-button { transition: background-color 140ms cubic-bezier(.22, 1, .36, 1), border-color 140ms cubic-bezier(.22, 1, .36, 1), color 140ms cubic-bezier(.22, 1, .36, 1); }
     }
     @media (max-width: 1100px) {
@@ -521,7 +521,7 @@ ${deviceOnboardingStyles}
       overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 12px; padding: 16px; color: var(--ink);
       overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--border);
       border-radius: 10px; box-shadow: 0 6px 18px #211a1214; font-size: 12px; line-height: 1.55; }
-    .connection-report[data-above] .connection-report-body { inset-block: auto 100%; }
+    :is(.connection-report, .step-observations)[data-above] .connection-report-body { inset-block: auto 100%; }
     .connection-report-body h4 { margin: 0; font-size: 14px; line-height: 1.4; }
     .connection-report-body dl { grid-template-columns: 5em minmax(0,1fr); gap: 6px 12px; }
     .connection-report-body dt { color: var(--muted); }
@@ -538,6 +538,7 @@ ${deviceOnboardingStyles}
       .connection-report { grid-column: 2; grid-row: 1; }
       .fleet-task, .fleet-next { grid-column: 1 / -1; }
       .fleet-task:empty, .fleet-next:empty { display: none; }
+      .step-observations .connection-report-body { inset-inline: 0 auto; max-width: 100%; }
       .connection-report > summary { width: 36px; height: 36px; }
     }
     @media (pointer: coarse) { .detail-trigger, .connection-report > .detail-trigger { width: 44px; height: 44px; } }
@@ -1130,7 +1131,7 @@ ${buildVersionFields('batch')}
       }
       details.append(summary, body);
       details.addEventListener('toggle', () => {
-        if (details.open) positionConnectionReport(details);
+        if (details.open) positionFleetPopover(details);
       });
       details.addEventListener('pointerenter', (event) => {
         if (event.pointerType === 'mouse' && !details.open && !document.querySelector('.connection-report[open]:not([data-preview])')) {
@@ -1154,7 +1155,7 @@ ${buildVersionFields('batch')}
       return details;
     }
 
-    function positionConnectionReport(details) {
+    function positionFleetPopover(details) {
       const rect = details.querySelector('summary').getBoundingClientRect();
       const below = window.innerHeight - rect.bottom - 8;
       const above = rect.top - 8;
@@ -1165,11 +1166,11 @@ ${buildVersionFields('batch')}
     }
 
     window.addEventListener('resize', () => {
-      for (const report of document.querySelectorAll('.connection-report[open]')) positionConnectionReport(report);
+      for (const report of document.querySelectorAll('.connection-report[open], .step-observations[open]')) positionFleetPopover(report);
     });
 
     document.addEventListener('pointerdown', (event) => {
-      for (const report of document.querySelectorAll('.connection-report[open]')) {
+      for (const report of document.querySelectorAll('.connection-report[open], .step-observations[open]')) {
         if (!report.contains(event.target)) {
           report.open = false;
           delete report.dataset.preview;
@@ -1178,7 +1179,7 @@ ${buildVersionFields('batch')}
     });
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
-      for (const report of document.querySelectorAll('.connection-report[open]')) {
+      for (const report of document.querySelectorAll('.connection-report[open], .step-observations[open]')) {
         if (report.contains(document.activeElement)) report.querySelector('summary').focus();
         report.open = false;
         delete report.dataset.preview;
@@ -1344,10 +1345,14 @@ ${buildVersionFields('batch')}
         const summary = element('summary');
         summary.setAttribute('aria-label', '查看 ' + device.name + ' 当前步骤的观测记录');
         const list = element('ol', undefined, 'event-list');
-        details.append(summary, list);
+        const panel = element('section', undefined, 'connection-report-body');
+        panel.setAttribute('aria-label', '本步监测记录');
+        panel.append(element('h4', '本步监测记录'), list);
+        details.append(summary, panel);
         let pending;
         async function loadRecords() {
           const version = details.dataset.sequence;
+          if (details.open && details.isConnected) positionFleetPopover(details);
           if (!details.open || list.dataset.loaded === version || pending === version) return;
           pending = version;
           if (!list.children.length) list.append(element('li', '正在读取…'));
@@ -1367,6 +1372,7 @@ ${buildVersionFields('batch')}
             if (details.dataset.sequence === version) list.replaceChildren(element('li', '记录暂时无法读取，可收起后再展开。'));
           } finally {
             if (pending === version) pending = undefined;
+            if (details.open && details.isConnected) positionFleetPopover(details);
           }
         }
         details.addEventListener('toggle', loadRecords);
@@ -1383,17 +1389,11 @@ ${buildVersionFields('batch')}
         summary.addEventListener('click', event => {
           if (details.dataset.preview) { event.preventDefault(); delete details.dataset.preview; }
         });
-        details.addEventListener('keydown', event => {
-          if (event.key === 'Escape') { delete details.dataset.preview; details.open = false; summary.focus(); }
-        });
-        summary.addEventListener('animationend', () => delete details.dataset.pulse);
       }
+      details.toggleAttribute('data-live', device.connected && !device.locked && !device.runnerOffline);
       if (details.dataset.sequence !== String(sequence)) {
-        const pulse = details.dataset.sequence !== undefined && sequence > Number(details.dataset.sequence);
         details.dataset.sequence = String(sequence);
-        details.toggleAttribute('data-observed', !!sequence);
-        details.toggleAttribute('data-pulse', pulse);
-        details.firstChild.textContent = latest?.message || '等待本步首次观测';
+        details.firstChild.textContent = '监测 · ' + (latest?.message || '等待本步首次观测');
         details.dispatchEvent(new Event('step-update'));
       }
       return details;
@@ -1676,6 +1676,7 @@ ${buildVersionFields('batch')}
         return section;
       }));
       updateSeen();
+      for (const panel of fleet.querySelectorAll('.step-observations[open]')) positionFleetPopover(panel);
       for (const row of fleet.querySelectorAll('[data-device-id]')) {
         const id = row.dataset.deviceId;
         if (expanded.has(id)) row.querySelector('.connection-report').open = true;
