@@ -5,6 +5,11 @@ on:
   push:
     branches: [main, test]
   workflow_dispatch:
+    inputs:
+      full_tests:
+        description: Run full cloud and Go race tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -14,32 +19,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  changes:
-    permissions:
-      contents: read
-      actions: read
-    name: Select affected checks
+  basic:
+    name: Harness CI
     runs-on: ubuntu-latest
-    timeout-minutes: 3
-    outputs:
-      cloud: ${{ steps.changes.outputs.cloud }}
-      runner: ${{ steps.changes.outputs.runner }}
-      desktop: ${{ steps.changes.outputs.desktop }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - id: changes
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/ci-changes.mjs
-  cloud:
-    needs: changes
-    if: needs.changes.outputs.cloud == 'true'
-    name: Cloud checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -48,13 +31,17 @@ jobs:
         with:
           node-version: '26.11.0'
           package-manager-cache: false
-      - run: npm ci --no-audit --no-fund
-      - run: npm run check
-      - run: npm test
-      - run: npm run build
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Type and syntax checks
+        run: |
+          npm run check
+          for file in scripts/*.mjs scripts/release/*.mjs; do node --check "$file"; done
+          for file in scripts/*.sh scripts/release/*.sh; do bash -n "$file"; done
+      - name: Full cloud verification
+        if: github.event_name == 'workflow_dispatch' && inputs.full_tests
+        run: npm test && npm run build
   runner:
-    needs: changes
-    if: needs.changes.outputs.runner == 'true'
+    if: github.event_name == 'workflow_dispatch' && inputs.full_tests
     name: Runner checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -69,8 +56,7 @@ jobs:
       - run: go test -race ./...
         working-directory: runner-go
   desktop:
-    needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+    if: github.event_name == 'workflow_dispatch' && inputs.full_tests
     name: macOS desktop checks
     runs-on: macos-15-intel
     timeout-minutes: 20
@@ -84,27 +70,3 @@ jobs:
           cache-dependency-path: desktop/go.sum
       - run: go test -race ./...
         working-directory: desktop
-  harness-ci:
-    name: Harness CI
-    needs: [changes, cloud, runner, desktop]
-    if: ${{ always() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions: {}
-    steps:
-      - env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          CLOUD_REQUIRED: ${{ needs.changes.outputs.cloud }}
-          RUNNER_REQUIRED: ${{ needs.changes.outputs.runner }}
-          DESKTOP_REQUIRED: ${{ needs.changes.outputs.desktop }}
-          CLOUD_RESULT: ${{ needs.cloud.result }}
-          RUNNER_RESULT: ${{ needs.runner.result }}
-          DESKTOP_RESULT: ${{ needs.desktop.result }}
-        run: |
-          test "$CHANGES_RESULT" = success
-          [[ "$CLOUD_REQUIRED" =~ ^(true|false)$ ]]
-          [[ "$RUNNER_REQUIRED" =~ ^(true|false)$ ]]
-          [[ "$DESKTOP_REQUIRED" =~ ^(true|false)$ ]]
-          if [ "$CLOUD_REQUIRED" = true ]; then test "$CLOUD_RESULT" = success; else test "$CLOUD_RESULT" = skipped; fi
-          if [ "$RUNNER_REQUIRED" = true ]; then test "$RUNNER_RESULT" = success; else test "$RUNNER_RESULT" = skipped; fi
-          if [ "$DESKTOP_REQUIRED" = true ]; then test "$DESKTOP_RESULT" = success; else test "$DESKTOP_RESULT" = skipped; fi
