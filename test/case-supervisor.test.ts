@@ -22,8 +22,8 @@ for (const mode of ['complete', 'interrupt']) {
     const key = supervisorFork.key;
     if (mode === 'interrupt') {
       assert.equal(message, 'model-started');
-      const db = new DatabaseSync(path, {readOnly: true});
-      const workflow = new DatabaseSync(path + '.mastra', {readOnly: true});
+      const db = new DatabaseSync(path, {readOnly: true, timeout:5000});
+      const workflow = new DatabaseSync(path + '.mastra', {readOnly: true, timeout:5000});
       try {
         assert.equal(db.prepare('SELECT choice FROM harness_supervisor_receipts WHERE key=?').get(key)?.choice, null);
         assert.ok(workflow.prepare('SELECT 1 FROM mastra_workflow_snapshot WHERE run_id=? AND workflow_name=?').get('case-supervisor-' + key, 'durable-agentic-loop'));
@@ -40,7 +40,7 @@ for (const mode of ['complete', 'interrupt']) {
       // The old owner actually died. Let Mastra respect its claim and perform
       // the same automatic recovery used by the server at startup.
       await host.mastra.recoverAllDurableAgents();
-      const db = new DatabaseSync(path, {readOnly: true});
+      const db = new DatabaseSync(path, {readOnly: true, timeout:5000});
       try {
         const until = Date.now() + 90_000;
         while (db.prepare('SELECT choice FROM harness_supervisor_receipts WHERE key=?').get(key)?.choice !== 'alternative' && Date.now() < until) await delay(100);

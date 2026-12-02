@@ -1,19 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Agent, type MastraLanguageModel } from '@mastra/core/agent';
+import type { MastraModelConfig } from '@mastra/core/llm';
+import { Agent } from '@mastra/core/agent';
 import { createDurableAgent } from '@mastra/core/agent/durable';
 import { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
-const branch = z.enum(['wait','navigate','dismiss','report']);
+const branch = z.enum(['wait','navigate','dismiss','report','needs-review','guide']);
+export const reviewScene = z.enum(['loading','changed','explicit-error','unclear']);
+const stepAction = z.enum(['tap','typeText','assertVisible','assertText','wait','handoff']);
 const observation = z.strictObject({
   key: z.string().regex(/^[0-9a-f]{64}$/),
-  stepAction: z.enum(['tap','typeText','assertVisible','assertText','wait']),
-  kind: z.enum(['unexpected-alert','missing-target']), round: z.number().int().min(2).max(20),
+  stepAction,
+  kind: z.enum(['unexpected-alert','missing-target','human-wait']), round: z.number().int().min(2).max(20),
   previousOutcome: z.enum(['target-still-missing','alert-still-present','screen-changed','action-unavailable']),
   primary: branch, alternative: branch,
+  scene: reviewScene.optional(),
+  nearby: z.array(z.strictObject({position:z.number().int().min(-2).max(2), action:stepAction, checksSameTarget:z.boolean()})).max(5).optional(),
   previousChoice: z.enum(['primary', 'alternative', 'neither']).optional(),
   batchVerifiedChoice: z.enum(['primary', 'alternative', 'both', 'neither']).optional(),
 });
@@ -23,7 +28,7 @@ export type SupervisorChoice = z.infer<typeof choiceSchema>;
 const permissionKey = 'huahuo-supervisor-invocation';
 const permissionSchema = z.strictObject({key: observation.shape.key, nonce: z.uuid()});
 
-export function createCaseSupervisor({ model, dbPath }: {model: `${string}/${string}` | MastraLanguageModel; dbPath: string}) {
+export function createCaseSupervisor({ model, routingModel = model, dbPath }: {model: MastraModelConfig; routingModel?: MastraModelConfig; dbPath: string}) {
   const db = new DatabaseSync(dbPath, { timeout: 5000 });
   db.exec(`CREATE TABLE IF NOT EXISTS harness_supervisor_receipts (
     key TEXT PRIMARY KEY, nonce TEXT NOT NULL, choice TEXT CHECK(choice IN ('primary','alternative')), created_at INTEGER NOT NULL
@@ -46,12 +51,29 @@ export function createCaseSupervisor({ model, dbPath }: {model: `${string}/${str
       return {choice: read(key)!.choice!};
     },
   });
-  const agent = createDurableAgent({ agent: new Agent({
-    id: 'huahuo-case-supervisor', name: '花火用例恢复判断', model, tools: {recordChoice},
+  const stepReviewer = new Agent({
+    id: 'huahuo-step-reviewer', name: '花火步骤复核', model,
+    description: 'Review two validated options for the current test step.',
     instructions: ({requestContext}) => {
       authorized(requestContext);
-      return '你负责对已连续遇阻的用例作一次只读判断。两条候选路径已根据该用例、现场和批准的操作验证。结合上次观察决定保留 primary 还是改用 alternative。若刚执行的操作无效，避免重复。previousChoice 标记本用例上次尝试的候选，batchVerifiedChoice 是同批已验证的历史建议，仅供参考，始终优先当前观察。没有证据或安全路径时优先 report。通过 recordChoice 提交一个选项。';
+      const facts = observation.omit({key:true}).parse(requestContext.get('step-observation'));
+      return '根据当前步骤和前后步骤的关系、最近的现场与之前尝试，在两项已校验的建议中选择。页面仍在加载时可等；有新的重试依据时可重新核对原步骤；操作结果未知时不要重复提交。只有现场明确需要人做事时才选人工操作；无法证明结果时可选复核。后续计划不能证明本步完成。同批经验只作参考。用 recordChoice 记录选择。现场：' + JSON.stringify(facts);
     },
+    tools:{recordChoice}, defaultOptions:{maxSteps:1,toolChoice:'required',modelSettings:{maxRetries:0},providerOptions:{openai:{store:false}}},
+  });
+  const agent = createDurableAgent({ agent: new Agent({
+    id: 'huahuo-case-supervisor', name: '花火用例恢复判断', model:routingModel, agents:{stepReviewer},
+    // Older durable runs may resume a recordChoice call already in their snapshot.
+    tools:{recordChoice},
+    instructions: ({requestContext}) => {
+      authorized(requestContext);
+      return '将当前用例遇到的两种可行处理交给 stepReviewer 核对一次。现场信息由应用提供。';
+    },
+    defaultOptions:{delegation:{
+      messageFilter:() => [], hookErrorStrategy:'throw',
+      onDelegationStart:({primitiveId}) => ({proceed:primitiveId === stepReviewer.id,
+        modifiedPrompt:'核对当前步骤并选择一个选项。', modifiedInstructions:'', modifiedMaxSteps:1}),
+    }},
   }), maxSteps: 1, cache: false });
 
   const inFlight = new Map<string, Promise<SupervisorChoice>>();
@@ -81,9 +103,10 @@ export function createCaseSupervisor({ model, dbPath }: {model: `${string}/${str
     // The key includes the exact two approved candidates; their labels,
     // screenshots, raw prompt and identifiers never enter workflow snapshots.
     const {key, ...facts} = fork;
+    requestContext.set('step-observation', facts);
     signal.throwIfAborted();
-    await agent.generate(JSON.stringify(facts), {runId, requestContext, maxSteps:1,
-      toolChoice:{type:'tool',toolName:'recordChoice'}, abortSignal: signal,
+    await agent.generate('复核当前步骤。', {runId, requestContext, maxSteps:1,
+      toolChoice:{type:'tool',toolName:'agent-stepReviewer'}, abortSignal: signal,
       modelSettings: {maxRetries: 0, timeout: {totalMs: 10_000}}, providerOptions:{openai:{store:false}}});
     signal.throwIfAborted();
     const choice = read(key)?.choice;

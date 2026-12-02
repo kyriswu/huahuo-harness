@@ -1098,7 +1098,7 @@ export const harnessRoutes = [
     let assessment: Awaited<ReturnType<typeof assessHandoffScreen>>;
     try {
       assessment = await assessHandoffScreen(input, step, job.businessContext, pages, {
-        signal, operatorObservations: store.runInputs(runId, 5).map(row => row.note),
+        signal, observationDigest:digest, operatorObservations: store.runInputs(runId, 5).map(row => row.note),
         nearbySteps: store.nearbyStepEvidence(job, step.id),
         earlierSuggestions: memory.handoffSuggestions(requestId, job.recovery.navigationLabels ?? []), readNotes: async () => {
           const notes = await getCaseAgentMemory().context(runId, job.steps.map(s => s.id));

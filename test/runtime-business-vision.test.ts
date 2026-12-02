@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Agent } from '@mastra/core/agent';
 import { modelSafeText } from '../src/cloud/model-context.js';
-import { assessDeviceScreen, constrainVisualDecision } from '../src/cloud/vision.js';
-import { visualRequestSchema, jobStepSchema } from '../src/shared/protocol.js';
+import { createCaseSupervisor, setCaseSupervisor } from '../src/cloud/case-supervisor.js';
+import { assessDeviceScreen, assessHandoffScreen, constrainVisualDecision } from '../src/cloud/vision.js';
+import { visualRequestSchema, handoffVisionRequestSchema, jobStepSchema } from '../src/shared/protocol.js';
 
 test('visual reports distinguish a concrete pairing cue from evidence for later review', async (t) => {
   for (const [key, value] of Object.entries({ HARNESS_VISION_RECOVERY: '1', HARNESS_VISION_MODEL: 'openai/offline-test', OPENAI_API_KEY: 'fixture' })) {
@@ -97,4 +98,40 @@ test('a late visual answer cannot start a new durable branch after the shared ob
     signal: deadline.signal, observationDigest:'a'.repeat(64), readNotes: async () => ({workingMemory:'步骤 1',observations:'上一步的设备观察'}),
   }), { name:'Error', message:'截图辅助调用未完成。' });
   assert.equal(generate.mock.callCount(),1);
+});
+
+test('ambiguous repeated observations can wait or request review without clicking or declaring success', async t => {
+  const previous = {...process.env};
+  Object.assign(process.env,{HARNESS_VISION_RECOVERY:'1',HARNESS_VISION_MODEL:'openai/fixture',OPENAI_API_KEY:'fixture'});
+  const supervisor = createCaseSupervisor({model:'openai/fixture',dbPath:':memory:'});
+  setCaseSupervisor(supervisor);
+  t.after(() => {
+    setCaseSupervisor(); supervisor.close();
+    for (const key of ['HARNESS_VISION_RECOVERY','HARNESS_VISION_MODEL','OPENAI_API_KEY']) {
+      if (previous[key] === undefined) delete process.env[key]; else process.env[key] = previous[key];
+    }
+  });
+  const review = t.mock.method(supervisor,'decide', async () => 'alternative' as const);
+  const visual = { decision:'wait', reason:'详情仍在加载', label:null,scene:'loading',alternative:{decision:'review',label:null} };
+  let answer: object = visual;
+  t.mock.method(Agent.prototype,'generate',async () => ({object:answer}));
+  const step = jobStepSchema.parse({id:'details',action:'assertVisible',target:{using:'id',value:'deviceDetails'}});
+  const req = visualRequestSchema.parse({protocolVersion:1,nodeId:'node',runId:'test',stepId:'details',leaseToken:'392da001-1d1b-4bae-8667-206f0c8b9409',
+    kind:'missing-target',round:2,previousOutcome:'target-still-missing',screenshot:'iVBORw0KGgo='});
+  const runtime = {signal:AbortSignal.timeout(1000),readNotes:async()=>({workingMemory:'',observations:''}),observationDigest:'a'.repeat(64)};
+  assert.equal((await assessDeviceScreen(req,step,undefined,[],undefined,runtime)).disposition,'needs-review');
+  const recorded = review.mock.calls[0].arguments[0];
+  assert.ok(recorded);
+  assert.equal(recorded.scene,'loading'); assert.equal(recorded.alternative,'needs-review');
+  answer = {...visual,alternative:{decision:'navigate',label:'确认提交'}};
+  assert.equal((await assessDeviceScreen(req,step,undefined,[],undefined,runtime)).decision,'wait');
+  assert.equal(review.mock.callCount(),1);
+  const handoff = jobStepSchema.parse({id:'manual',action:'handoff',target:step.target,prompt:'请查看设备指示灯。'});
+  assert.ok(handoff.action === 'handoff');
+  const frame = handoffVisionRequestSchema.parse({protocolVersion:1,nodeId:'node',runId:'test',leaseToken:req.leaseToken,
+    stepId:'manual',deviceId:'a'.repeat(64),requestId:req.leaseToken,capturedAt:Date.now(),screenScope:'target-app-safe',screenshot:req.screenshot});
+  answer = {decision:'guide',cue:'check-device',pageIndex:null,waitingPlausible:true,scene:'loading'};
+  assert.equal((await assessHandoffScreen(frame,handoff,undefined,[],runtime)).decision,'guide');
+  assert.equal((await assessHandoffScreen(frame,handoff,undefined,[],{...runtime,earlierSuggestions:[{cue:'check-device'}]})).decision,'wait');
+  assert.equal(review.mock.calls[1].arguments[0]?.kind,'human-wait');
 });

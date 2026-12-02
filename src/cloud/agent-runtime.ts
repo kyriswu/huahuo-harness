@@ -23,7 +23,7 @@ const summaryModel = model && utility?.startsWith('openai/') ? utility as `opena
 const memory = new CaseAgentMemory({ storage: agentStorage, model: summaryModel });
 export const getCaseAgentMemory = () => memory;
 export const caseSupervisor = model && process.env.HARNESS_VISION_RECOVERY === '1'
-  ? createCaseSupervisor({ model, dbPath: stateFile || ':memory:' }) : undefined;
+  ? createCaseSupervisor({ model, routingModel:summaryModel, dbPath: stateFile || ':memory:' }) : undefined;
 if (caseSupervisor) setCaseSupervisor(caseSupervisor);
 
 // The device receipt is authoritative. A failure of the advisory memory
