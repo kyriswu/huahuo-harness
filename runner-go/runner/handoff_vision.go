@@ -40,6 +40,8 @@ func waitHandoffSignal(ctx context.Context, change <-chan struct{}, fallback tim
 
 type handoffReviewTimer struct {
 	next             time.Time
+	refreshPixels    time.Time
+	lastPage         string
 	replied          bool
 	nextVerification time.Time
 	verifications    int
@@ -51,6 +53,12 @@ func (g *handoffReviewTimer) due(now time.Time, immediate bool) bool {
 	}
 	if !immediate && now.Before(g.next) {
 		return false
+	}
+	// Even a stable hierarchy can render new pixels. Sample it periodically,
+	// and always reconsider it on a fresh operator request or return to the app.
+	if immediate || !now.Before(g.refreshPixels) {
+		g.lastPage = ""
+		g.refreshPixels = now.Add(5 * time.Minute)
 	}
 	g.next = now.Add(time.Minute)
 	return true
@@ -204,21 +212,16 @@ func handoffPageRead(ctx context.Context, session Session, app string, labels []
 	return page, nil
 }
 
-func handoffCapture(ctx context.Context, session Session, app string, labels []string) (*HandoffPage, []byte, error) {
-	before, err := handoffPageRead(ctx, session, app, labels)
-	if err != nil || before == nil {
-		return nil, nil, err
-	}
+func (before *HandoffPage) capture(ctx context.Context, session Session, app string, labels []string) ([]byte, error) {
 	raw, err := session.Screenshot(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	after, err := handoffPageRead(ctx, session, app, labels)
 	if err != nil || !before.same(after) {
-		return nil, nil, err
+		return nil, err
 	}
-	img, err := before.image(raw)
-	return after, img, err
+	return before.image(raw)
 }
 func approvedHandoffLabels(step protocol.Step, policy protocol.Recovery) []string {
 	var labels []string
@@ -274,7 +277,7 @@ func sensitiveHandoffStep(step protocol.Step) bool {
 	return personalHandoff.MatchString(value)
 }
 
-func (e Executor) reviewHandoff(ctx context.Context, session Session, j *Journal, step protocol.Step, stillOpen func(context.Context) (bool, error)) error {
+func (e Executor) reviewHandoff(ctx context.Context, session Session, j *Journal, step protocol.Step, review *handoffReviewTimer, stillOpen func(context.Context) (bool, error)) error {
 	if e.HandoffVision == nil || step.Action != "handoff" || sensitiveHandoffStep(step) || j.HandoffChallenge != "" || !leaseToken.MatchString(j.HandoffID) || j.PendingStep != "" ||
 		len(j.HandoffViews) >= min(3, j.Assignment.Job.Recovery.MaxAttempts) {
 		return nil
@@ -283,12 +286,27 @@ func (e Executor) reviewHandoff(ctx context.Context, session Session, j *Journal
 	approved := approvedHandoffLabels(step, j.Assignment.Job.Recovery)
 	ctx, cancel := context.WithDeadline(ctx, time.UnixMilli(j.HandoffUntil))
 	defer cancel()
-	snapshot, stop := context.WithTimeout(ctx, 6*time.Second)
-	page, img, err := handoffCapture(snapshot, session, app, approved)
+	// The native Android hierarchy can take several seconds per read.
+	// Leave room for the scope checks on both sides of the capture.
+	snapshot, stop := context.WithTimeout(ctx, 18*time.Second)
+	page, err := handoffPageRead(snapshot, session, app, approved)
+	if err != nil || page == nil {
+		review.lastPage = ""
+		stop()
+		return nil
+	}
+	pageKey := page.digest()
+	if pageKey == review.lastPage {
+		stop()
+		return nil
+	}
+	review.lastPage = ""
+	img, err := page.capture(snapshot, session, app, approved)
 	stop()
 	if err != nil || len(img) == 0 {
 		return nil
 	}
+	review.lastPage = pageKey
 	sum := sha256.Sum256(img)
 	digest := hex.EncodeToString(sum[:])
 	if slices.Contains(j.HandoffViews, digest) {
@@ -321,8 +339,12 @@ func (e Executor) reviewHandoff(ctx context.Context, session Session, j *Journal
 	}
 	fresh, stop := context.WithTimeout(ctx, 8*time.Second)
 	defer stop()
-	current, pixels, err := handoffCapture(fresh, session, app, approved)
-	if err != nil || !page.same(current) || !bytes.Equal(img, pixels) {
+	current, err := handoffPageRead(fresh, session, app, approved)
+	if err != nil || !page.same(current) {
+		return nil
+	}
+	pixels, err := current.capture(fresh, session, app, approved)
+	if err != nil || !bytes.Equal(img, pixels) {
 		return nil
 	}
 	if done, err := explicitHandoffObserved(fresh, session, j, step, nil); err != nil || done {

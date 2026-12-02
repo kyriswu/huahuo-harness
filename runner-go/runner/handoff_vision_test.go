@@ -108,6 +108,54 @@ func TestWaitingUsesExistingRequestAndMaskedViewBeforeNavigatingExactlyOnce(t *t
 	}
 }
 
+func TestWaitingSkipsIdenticalPublicPageBeforeScreenshot(t *testing.T) {
+	phone, j := pageFixture(t)
+	j.HandoffUntil = time.Now().Add(time.Hour).UnixMilli()
+	calls := 0
+	e := Executor{Store: recoveryStore(t), HandoffVision: func(context.Context, protocol.HandoffVisionRequest) (protocol.VisionAssessment, error) {
+		calls++
+		return protocol.VisionAssessment{Decision: "wait"}, nil
+	}}
+	var review handoffReviewTimer
+	start := time.Now()
+	check := func(at time.Duration, force bool) {
+		t.Helper()
+		if review.due(start.Add(at), force) {
+			if err := e.reviewHandoff(t.Context(), phone, &j, j.Assignment.Job.Steps[0], &review, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for minute := 0; minute < 47; minute++ {
+		check(time.Duration(minute)*time.Minute, minute == 0)
+	}
+	if phone.shots != 10 || calls != 1 {
+		t.Fatalf("47 scheduled reviews: %d screenshots, %d model requests", phone.shots, calls)
+	}
+	// New public label geometry and new pixels must be seen before the periodic refresh.
+	phone.screen.Labels[0].Bounds = image.Rect(70, 40, 115, 52)
+	check(47*time.Minute, false)
+	if phone.shots != 11 || calls != 2 {
+		t.Fatalf("changed page: %d screenshots, %d model requests", phone.shots, calls)
+	}
+	check(47*time.Minute+time.Second, true)
+	if phone.shots != 12 || calls != 2 {
+		t.Fatalf("forced review: %d screenshots, %d model requests", phone.shots, calls)
+	}
+	// A control can change color without moving or changing its label.
+	changed := image.NewRGBA(image.Rect(0, 0, 200, 200))
+	draw.Draw(changed, changed.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, changed); err != nil {
+		t.Fatal(err)
+	}
+	phone.raw = raw.Bytes()
+	check(52*time.Minute+time.Second, false)
+	if phone.shots != 13 || calls != 3 {
+		t.Fatalf("pixel-only change: %d screenshots, %d model requests", phone.shots, calls)
+	}
+}
+
 func TestWaitingDoesNotCaptureUnsafeScopeOrExecuteStaleAdvice(t *testing.T) {
 	for _, state := range []string{"external", "locked", "opaque", "permission", "sensitive-step", "human-completed", "locked-during-model", "scope-lost-during-capture", "unknown-target", "stale-request", "new-feedback-after-model", "completed-while-verifying"} {
 		t.Run(state, func(t *testing.T) {
@@ -142,7 +190,7 @@ func TestWaitingDoesNotCaptureUnsafeScopeOrExecuteStaleAdvice(t *testing.T) {
 				return protocol.VisionAssessment{Decision: "navigate", TargetText: label}, nil
 			}}
 			checks := 0
-			err := e.reviewHandoff(t.Context(), p, &j, mark, func(context.Context) (bool, error) {
+			err := e.reviewHandoff(t.Context(), p, &j, mark, &handoffReviewTimer{}, func(context.Context) (bool, error) {
 				checks++
 				if checks == 2 && state == "completed-while-verifying" {
 					p.state["done"] = "完成"

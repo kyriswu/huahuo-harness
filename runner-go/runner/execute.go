@@ -752,7 +752,7 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 				h, err := apply("open")
 				return err == nil && h.State == "waiting" && h.RecheckRevision == j.HandoffViewRevision && (h.Reply == nil || h.Reply.Decision != "blocked"), err
 			}
-			if err := e.reviewHandoff(ctx, session, j, step, verifyRequest); err != nil {
+			if err := e.reviewHandoff(ctx, session, j, step, &guidance, verifyRequest); err != nil {
 				return err
 			}
 		}
