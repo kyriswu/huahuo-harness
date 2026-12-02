@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
+import { maxCaseSourceChars } from '../src/shared/protocol.js';
 import type { ChatFile } from '../src/cloud/chat-files.js';
 import { ChatMaterialLimitError, splitChatMaterials } from '../src/cloud/chat-materials.js';
 
@@ -65,8 +66,8 @@ test('preserves quoted CSV and each ordinary attachment while skipping the wrapp
 test('reports case count and source text limits without dropping cases or truncating content', () => {
   const text = Array.from({ length: 61 }, (_, i) => `${i + 1}. 检查输入框${i + 1}是否可见`).join('\n');
   assert.throws(() => splitChatMaterials(text, []), (error) => error instanceof ChatMaterialLimitError && /60/.test(error.message));
-  assert.throws(() => splitChatMaterials('执行附件用例', [attachment('过长.txt', '长'.repeat(8_001))]), (error) => (
-    error instanceof ChatMaterialLimitError && /过长\.txt.*8,000/.test(error.message)
+  assert.throws(() => splitChatMaterials('执行附件用例', [attachment('过长.txt', '长'.repeat(maxCaseSourceChars + 1))]), (error) => (
+    error instanceof ChatMaterialLimitError && /过长\.txt.*30,000/.test(error.message)
   ));
 });
 

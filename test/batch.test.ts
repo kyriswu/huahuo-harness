@@ -6,8 +6,10 @@ import { test } from 'node:test';
 import { summarizeExecutions } from '../src/cloud/execution-summary.js';
 import { caseReportEvidence, renderBatchReport, writeBatchReport } from '../src/cloud/report.js';
 import { readChatCaseDocument, renderChatCaseDocument } from '../src/cloud/chat-case-document.js';
+import { splitChatMaterials } from '../src/cloud/chat-materials.js';
+import { planChatMaterials } from '../src/cloud/chat-planner.js';
 import { HarnessStore, StoreConflict } from '../src/cloud/store.js';
-import { assignmentSchema, batchSchema, jobSchema, type DeviceReport } from '../src/shared/protocol.js';
+import { assignmentSchema, batchSchema, jobSchema, maxCaseSteps, type DeviceReport } from '../src/shared/protocol.js';
 
 const nodeId = 'runner-mac';
 const selectedHash = 'a'.repeat(64);
@@ -416,4 +418,47 @@ test('the report distinguishes a fully verified late result from an interrupted 
   assert.match(report, /状态 · 通过/);
   assert.match(report, /执行耗时 · 计时不完整/);
   assert.match(report, /连接中断后收到最终结果，已核对本次用例全部步骤/);
+});
+
+test('500 ordered step receipts survive case import and are offered only to a compatible Runner', async t => {
+  const store = new HarnessStore(':memory:');
+  t.after(() => store.close());
+  const material = ['# 真机测试', '## HH-APP-001 · 依序核对', '步骤：',
+    ...Array.from({ length: maxCaseSteps }, (_, index) => `${index + 1}. 检查「测试检查点 ${index + 1}」可见。`),
+  ].join('\n');
+  const request = { text: '执行附件用例', platform: 'android' as const, appId,
+    files: [{ name: '验收.md', status: 'read' as const, text: material }] };
+  const plan = await planChatMaterials(request, false, 'focused', splitChatMaterials(request.text, request.files, false));
+  assert.equal(plan.kind, 'run');
+  assert.equal(plan.cases?.length, 1);
+  const steps = plan.cases![0].steps;
+  assert.equal(steps.length, maxCaseSteps);
+  const input = { batchId: 'long-case', title: '长用例', platform: 'android', appId, deviceId: selected.id, cases: plan.cases };
+  const batch = batchSchema.parse(input);
+  assert.equal(batchSchema.safeParse({ ...input, cases: [{ caseId: 'flow', steps: [...steps,
+    { ...steps[0], id: 'extra' },
+  ] }] }).success, false);
+  const document = renderChatCaseDocument({ title: batch.title, platform: batch.platform, appId, cases: batch.cases }, 'fixture');
+  const imported = readChatCaseDocument(document, 'fixture');
+  assert.equal(imported?.cases[0].steps.length, maxCaseSteps);
+  store.enqueueBatch({ ...batch, cases: imported!.cases });
+  store.heartbeat(nodeId, [selected]);
+  const claimRequests = { [selectedHash]: 'ab1a841d-dc6b-45a8-b0d6-9124514726d8' };
+  const claim = (supportsLongCases: boolean) => store.claim(nodeId, [selectedHash], [],
+    false, false, undefined, false, false, false, claimRequests, false, false, false, supportsLongCases);
+  assert.equal(claim(false), null);
+  const offer = assignmentSchema.parse(claim(true));
+  assert.equal(claim(false), null);
+  assert.equal(claim(true)?.leaseToken, offer.leaseToken);
+  const { runId } = offer.job;
+  const grant = store.acceptClaim(nodeId, runId, selectedHash, selected.connectionId, offer.leaseToken);
+  assert.ok(grant && typeof grant === 'object');
+  for (const [index, { id }] of steps.entries()) {
+    assert.equal(store.isCurrentStep(offer.job, id), true, `checkpoint at step ${index + 1}`);
+    assert.ok(store.appendEvent(nodeId, runId, grant.leaseToken,
+      { sequence: index + 1, kind: 'step', stepId: id, message: `Checked ${id}` }));
+  }
+  assert.ok(store.complete(nodeId, runId, grant.leaseToken, { verdict: 'passed', message: '用例通过。' }));
+  const report = renderBatchReport(store.getBatch(input.batchId, { includeRecoveryEvents: true })!);
+  assert.match(report, new RegExp(`Checked ${steps.at(-1)!.id}`));
 });

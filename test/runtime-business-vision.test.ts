@@ -150,14 +150,19 @@ test('one conflicting observation gets one independent review before any recover
     leaseToken:'392da001-1d1b-4bae-8667-206f0c8b9409',kind:'missing-target',round:1,
     screenshot:'iVBORw0KGgo=', navigationLabels:['设备列表']});
   const step = jobStepSchema.parse({id:req.stepId, action:'assertVisible', target:{using:'id',value:'hardware-info'}});
-  const runtime = {signal:AbortSignal.timeout(4000),readNotes:async()=>({workingMemory:'',observations:''}),observationDigest:'a'.repeat(64)};
+  const runtime = {signal:AbortSignal.timeout(4000),extendedReview:true,readNotes:async()=>({workingMemory:'',observations:''}),observationDigest:'a'.repeat(64)};
   const business = {goal:'读取指定硬件 03 的型号',passCondition:'显示 03 的型号',rules:[]};
   let primary:object = {decision:'report',reason:'没有型号',label:null,goalMismatch:true};
   let review:object = {decision:'navigate',label:'设备列表',reason:'详情是另一台设备，回到列表核对。'};
   const calls:string[] = [];
+  let wall = 0;
+  t.mock.method(performance, 'now', () => wall);
   t.mock.method(Agent.prototype,'generate',async function(this:Agent, messages:{content:{text?:string;image?:string}[]}[],options:{activeTools?:string[]}) {
     calls.push(this.id);
-    if (this.id !== 'huahuo-step-reviewer') return {object:primary};
+    if (this.id !== 'huahuo-step-reviewer') {
+      if (this.id === 'huahuo-visual-recovery') wall += 11_500;
+      return {object:primary};
+    }
     assert.deepEqual(options.activeTools, []);
     assert.ok(messages[0].content.some(part => part.image === 'data:image/png;base64,' + req.screenshot));
     assert.ok(messages[0].content.some(part => part.text?.includes(business.goal)));
@@ -168,6 +173,10 @@ test('one conflicting observation gets one independent review before any recover
   assert.equal(reviewed.targetText,'设备列表');
   assert.match(reviewed.reason,/复核 Agent 已核对/);
   assert.deepEqual(calls,['huahuo-visual-recovery','huahuo-step-reviewer']);
+  calls.length = 0;
+  const legacy = await assessDeviceScreen(req,step,undefined,['设备列表'],business,{ ...runtime, extendedReview: false });
+  assert.equal(legacy.disposition,'needs-review');
+  assert.deepEqual(calls,['huahuo-visual-recovery']);
   review = {decision:'navigate',label:'提交',reason:'没有看到原对象。'};
   assert.equal((await assess()).disposition,'needs-review');
   const before = calls.length;

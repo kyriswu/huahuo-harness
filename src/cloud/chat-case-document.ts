@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { appIdSchema, batchCaseSchema, handoffWaitMs, idSchema, platformSchema, stateOnlyIssue, type JobStep, type Locator } from '../shared/protocol.js';
 
-export const maxChatCaseDocumentChars = 120_000;
+export const maxChatCaseDocumentChars = 360_000;
 const documentSchema = z.strictObject({
   title: z.string().trim().min(1).max(160),
   platform: platformSchema,
@@ -190,7 +190,7 @@ export function renderChatCaseDocument(input: ChatCaseDocument & { notes?: ChatC
   const payload = Buffer.from(JSON.stringify(document)).toString('base64url');
   const mac = signature(body, payload, signingKey).toString('hex');
   const markdown = body + '<!-- ' + [marker, body.length, payload, mac].join(' ') + ' -->\n';
-  if (markdown.length > maxChatCaseDocumentChars) throw new RangeError('Case document exceeds 120,000 characters');
+  if (markdown.length > maxChatCaseDocumentChars) throw new RangeError(`Case document exceeds ${maxChatCaseDocumentChars} characters`);
   return markdown;
 }
 

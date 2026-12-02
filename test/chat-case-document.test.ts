@@ -106,7 +106,7 @@ test('duplicate cases and oversized definitions cannot produce a reusable docume
   assert.throws(() => renderChatCaseDocument({
     ...input,
     cases: Array.from({ length: 16 }, (_, index) => ({ ...input.cases[0], caseId: 'case-' + index, sourceText: '长'.repeat(8_000) })),
-  }, signingKey), /120,?000/);
+  }, signingKey), /360,?000/);
   assert.throws(() => renderChatCaseDocument({ ...input, notes: {
     help: { coverage: [], priority: 'P1', readiness: null, source: null, preconditions: [], data: [],
       steps: [{ action: '操作', target: '', expected: '长'.repeat(120_001) }] },

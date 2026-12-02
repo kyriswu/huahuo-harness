@@ -15,6 +15,10 @@ import {
 type VisualRequest = z.infer<typeof visualRequestSchema>;
 export class VisionUnavailable extends Error {}
 
+export const visionRecoveryWindowMs = 58_000;
+const primaryVisionWindowMs = 22_000;
+const visionReviewWindowMs = 35_000;
+
 function unavailable(request: VisualRequest, reason: string): VisualAssessment {
   if (request.round) throw new VisionUnavailable(reason);
   return { decision: 'report', reason };
@@ -30,7 +34,7 @@ const evidenceAlignment = 'Set goalMismatch to true if the screenshot gives conc
 const forkCandidate = modelDecision.pick({ decision: true, label: true });
 const modelFork = modelDecision.extend({ alternative: forkCandidate.nullable(), scene: reviewScene.nullable() });
 type Candidate = z.infer<typeof forkCandidate>;
-type RecoveryRuntime = { signal: AbortSignal; readNotes: () => Promise<CaseNotes>; observationDigest?: string;
+type RecoveryRuntime = { signal: AbortSignal; extendedReview?: boolean; readNotes: () => Promise<CaseNotes>; observationDigest?: string;
   nearbySteps?: ReturnType<HarnessStore['nearbyStepEvidence']>;
   operatorObservations?: readonly string[]; earlierSuggestions?: { cue: string; suggestedPage?: string }[] };
 
@@ -52,12 +56,14 @@ async function withinSignal<T>(signal: AbortSignal, read: () => Promise<T>): Pro
   } finally { signal.removeEventListener('abort', abort!); }
 }
 
-// Leave time within the existing 12-second request to return an unresolved
-// observation if the second reader is slow. Never reuse a late action.
-async function reviewFrame(signal: AbortSignal, started: number, input: Parameters<typeof reviewConflictingEvidence>[0]) {
-  const remaining = Math.floor(11_000 - (performance.now() - started));
-  if (remaining <= 0) return;
-  const reviewSignal = AbortSignal.any([signal, AbortSignal.timeout(remaining)]);
+function legacyReviewWindow(started: number) {
+  // Leave time to return an unresolved observation within the legacy request.
+  return Math.floor(11_000 - (performance.now() - started));
+}
+
+async function reviewFrame(signal: AbortSignal, windowMs: number, input: Parameters<typeof reviewConflictingEvidence>[0]) {
+  if (windowMs <= 0) return;
+  const reviewSignal = AbortSignal.any([signal, AbortSignal.timeout(windowMs)]);
   try {
     return await withinSignal(reviewSignal, () => reviewConflictingEvidence(input, reviewSignal));
   } catch { signal.throwIfAborted(); }
@@ -179,6 +185,7 @@ export async function assessDeviceScreen(
   const challenge = challengeMessage(request.alertText ?? '', request.buttons ?? []);
   if (challenge) return { decision: 'report', reason: challenge };
   const signal = runtime?.signal ?? AbortSignal.timeout(12_000);
+  const primarySignal = runtime?.extendedReview ? AbortSignal.any([signal, AbortSignal.timeout(primaryVisionWindowMs)]) : signal;
   const actions = permittedActions(request, caseLabels);
   const allowPairing = pairingButtonRelevant(step, business);
   const checkAlignment = !!(request.round && runtime?.observationDigest && step.action !== 'handoff' && !protectedDialog.test(request.alertText ?? ''));
@@ -200,7 +207,7 @@ export async function assessDeviceScreen(
     ].join(' '),
   });
   try {
-    const notes = runtime && await withinSignal(signal, runtime.readNotes).catch(() => { signal.throwIfAborted(); return undefined; });
+    const notes = runtime && await withinSignal(primarySignal, runtime.readNotes).catch(() => { primarySignal.throwIfAborted(); return undefined; });
     const context = JSON.stringify({ situation: request.kind, round: request.round, previousOutcome: request.previousOutcome,
         caseContext, nearbySteps: runtime?.nearbySteps, operatorObservations: runtime?.operatorObservations,
         ...(notes && (notes.workingMemory || notes.observations) ? { caseNotes: {
@@ -210,12 +217,12 @@ export async function assessDeviceScreen(
         step: { id: step.id, action: step.action, target: { ...step.target, value: modelSafeText(step.target.value) }, expectedText: publicExpectation(step, caseLabels) },
         alertText: request.alertText && modelSafeText(request.alertText),
         ...actions, allowPairing });
-    const result = await withinSignal(signal, () => agent.generate([{ role: 'user', content: [
+    const result = await withinSignal(primarySignal, () => agent.generate([{ role: 'user', content: [
       { type: 'text', text: context },
       { type: 'image', mimeType: 'image/png', image: `data:image/png;base64,${request.screenshot}` },
     ] }], {
       structuredOutput: { schema: checkAlignment ? schema.extend({goalMismatch:z.boolean()}) : schema },
-      maxSteps: 1, abortSignal: signal, providerOptions: { openai: { store: false } },
+      maxSteps: 1, abortSignal: primarySignal, providerOptions: { openai: { store: false } },
     }));
     // A worker returning the older single-candidate schema can still propose a
     // safe action. It can still use the existing two-candidate branch when provided.
@@ -224,7 +231,8 @@ export async function assessDeviceScreen(
     const { round, previousOutcome } = request;
     if (checkAlignment && proposal.goalMismatch && proposal.decision !== 'handoff' && primary.disposition !== 'pairing-button'
       && (primary.decision === proposal.decision || proposal.decision === 'review')) {
-      const review = await reviewFrame(signal, started, {screenshot:request.screenshot, context, proposed:primary});
+      const review = await reviewFrame(signal, runtime?.extendedReview ? visionReviewWindowMs : legacyReviewWindow(started),
+        {screenshot:request.screenshot, context, proposed:primary});
       const reason = review ? modelSafeText(review.reason).slice(0, 320) + '（复核 Agent 已核对）'
         : (primary.disposition === 'needs-review' ? primary.reason : '当前画面与本步预期不一致，尚未核实原目标。');
       if (review?.decision === 'keep') return {...primary, reason};
@@ -314,7 +322,7 @@ export async function assessHandoffScreen(input: HandoffVisionRequest, step: Ext
       ? { decision:'navigate' as const, cue:'navigate' as const, reason:handoffVisionGuidance.navigate, targetText:pages[choice.pageIndex] }
       : wait;
   if (runtime.observationDigest && choice?.goalMismatch && proposed.decision === choice.decision) {
-    const review = await reviewFrame(runtime.signal, started, {screenshot:input.screenshot, context, proposed});
+    const review = await reviewFrame(runtime.signal, legacyReviewWindow(started), {screenshot:input.screenshot, context, proposed});
     if (review?.decision === 'keep') return proposed;
     if (review?.decision === 'wait') return wait;
     if (review?.decision === 'navigate' && review.label && pages.includes(review.label)) {

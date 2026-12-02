@@ -85,7 +85,7 @@ func (j *Journal) validate() error {
 	}
 	if !safeID.MatchString(a.Job.RunID) || !hardwareHash.MatchString(a.HardwareHash) || a.DeviceID != a.HardwareHash ||
 		(a.Job.DeviceID != "" && a.Job.DeviceID != a.HardwareHash) || !leaseToken.MatchString(a.LeaseToken) ||
-		len(a.Job.Steps) == 0 || len(a.Job.Steps) > 50 || j.Checkpoint < 0 || j.Checkpoint > len(a.Job.Steps) {
+		len(a.Job.Steps) == 0 || len(a.Job.Steps) > protocol.MaxCaseSteps || j.Checkpoint < 0 || j.Checkpoint > len(a.Job.Steps) {
 		return errors.New("invalid execution journal")
 	}
 	// Until acceptance is durable, the assignment must be the only state.

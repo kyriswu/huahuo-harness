@@ -1,3 +1,4 @@
+import { maxChatCaseDocumentChars } from './chat-case-document.js';
 import { deviceOnboardingHtml, deviceOnboardingStyles, firstSetupHtml } from './device-onboarding.js';
 import { diagnosticSignals, diagnosticStages } from './diagnostic-labels.js';
 import { formatExecutionDuration } from './execution-summary.js';
@@ -712,7 +713,7 @@ ${deviceOnboardingStyles}
         </div>
         <fieldset id="chat-fields" disabled>
           <label class="sr-only" for="chat-text">测试要求</label>
-          <textarea id="chat-text" rows="2" maxlength="122000" placeholder="描述需求或添加附件，先查看用例草稿，再确认执行。"></textarea>
+          <textarea id="chat-text" rows="2" maxlength="${maxChatCaseDocumentChars + 2_000}" placeholder="描述需求或添加附件，先查看用例草稿，再确认执行。"></textarea>
           <details class="chat-build">
             <summary>怎样写页面检查和人工步骤？</summary>
             <p>只需打开页面时，可以写「仅打开页面『《隐私政策》』，检查『无限花火隐私政策』可见」。如果某步明确要测试员操作，请写清要做什么、怎样算完成。其他步骤按正常操作顺序写，Runner 会根据现场决定何时请人。</p>

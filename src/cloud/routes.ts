@@ -31,7 +31,7 @@ import { assessPermissionScreen, permissionVisionRequestSchema } from './permiss
 import { batchTimingFields, caseReportEvidence, renderBatchReport, runTimingFields, writeBatchReport } from './report.js';
 import { HarnessStore, StaleInventory, StoreConflict } from './store.js';
 import { ApkUploadError, downloadTaskApk, hasTaskApk, saveTaskApk } from './task-apk.js';
-import { assessDeviceScreen, assessHandoffScreen, constrainVisualDecision, pairingButtonRelevant, privateHandoffTask, safeHandoffPages, VisionUnavailable } from './vision.js';
+import { assessDeviceScreen, assessHandoffScreen, constrainVisualDecision, pairingButtonRelevant, privateHandoffTask, safeHandoffPages, visionRecoveryWindowMs, VisionUnavailable } from './vision.js';
 
 let store: HarnessStore | undefined;
 const deviceWatchers = new Set<(update: Uint8Array) => void>();
@@ -941,7 +941,7 @@ export const harnessRoutes = [
   post('/runner/claim', 'runner', claimRequestSchema, ({ nodeId, hardwareHashes, buildHardwareHashes, supportsBuildPhase, supportsHandoff, buildScope, supportsTestFlight, supportsClearData, supportsExternalCompletion, claimRequests, supportsPermissionChoice, supportsManualVerification }, _id, request) =>
     json({ assignment: getStore().claim(nodeId, hardwareHashes, buildHardwareHashes, supportsBuildPhase, supportsHandoff, buildScope, supportsTestFlight, supportsClearData, supportsExternalCompletion, claimRequests,
       supportsPermissionChoice && request.headers.get('X-Harness-Scoped-Permission') === '1' ? 'scoped' : supportsPermissionChoice, supportsManualVerification,
-      request.headers.get('X-Harness-Long-Handoff') === '1'), serverTime: Date.now() })),
+      request.headers.get('X-Harness-Long-Handoff') === '1', request.headers.get('X-Harness-Long-Cases') === '1'), serverTime: Date.now() })),
   post('/runner/accept-claim', 'runner', leaseSchema.extend({hardwareHash: hardwareHashSchema, connectionId: connectionIdSchema}),
     ({nodeId, runId, leaseToken, hardwareHash, connectionId}, _id, request) => {
       const grant = getStore().acceptClaim(nodeId, runId, hardwareHash, connectionId, leaseToken, request.headers.get('X-Harness-Scoped-Permission') === '1',
@@ -1120,7 +1120,8 @@ export const harnessRoutes = [
     return json({ assessment: publicAssessment });
   }, 6_000_000),
   post('/runner/vision', 'runner', visualRequestSchema, async (input, _, request) => {
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(12_000)]);
+    const extendedReview = request.headers.get('X-Harness-Vision-Review-Window') === '1';
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(extendedReview ? visionRecoveryWindowMs : 12_000)]);
     const store = getStore();
     const activeJob = () => store.activeJob(input.nodeId, input.runId, input.leaseToken);
     const job = activeJob();
@@ -1145,7 +1146,8 @@ export const harnessRoutes = [
       if (input.round) {
         observationDigest = createHash('sha256').update(input.screenshot).update('\0')
           .update(JSON.stringify([input.kind, input.previousOutcome, input.alertText, input.buttons, input.navigationLabels])).digest('hex');
-        const turn = memory.reserveVisualTurn(job, step.id, input.round, input.previousOutcome, batchId, input.kind, observationDigest);
+        const turn = memory.reserveVisualTurn(job, step.id, input.round, input.previousOutcome, batchId, input.kind, observationDigest,
+          extendedReview ? visionRecoveryWindowMs + 7_000 : undefined);
         if (turn.state === 'decided') {
           noteObservedRound();
           const assessment = constrainVisualDecision(input, turn.suggestion, job.recovery.navigationLabels, pairingButtonRelevant(step, job.businessContext));
@@ -1168,7 +1170,7 @@ export const harnessRoutes = [
     let assessment: Awaited<ReturnType<typeof assessDeviceScreen>>;
     try {
       assessment = await assessDeviceScreen(input, step, context, job.recovery.navigationLabels, job.businessContext, {
-        signal, observationDigest, nearbySteps: store.nearbyStepEvidence(job, step.id), operatorObservations: store.runInputs(job.runId, 5).map(row => row.note), readNotes: () => getCaseAgentMemory().context(job.runId, job.steps.map(s => s.id)),
+        signal, extendedReview, observationDigest, nearbySteps: store.nearbyStepEvidence(job, step.id), operatorObservations: store.runInputs(job.runId, 5).map(row => row.note), readNotes: () => getCaseAgentMemory().context(job.runId, job.steps.map(s => s.id)),
       });
     } catch (error) {
       if (input.round && reservationToken) getCaseMemory().releaseVisualReservation(job, step.id, input.round, reservationToken);

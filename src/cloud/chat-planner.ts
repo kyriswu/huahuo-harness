@@ -2,7 +2,7 @@ import { harnessModels } from './model-selection.js';
 import { readHumanWait, applyHumanWait } from './case-human-wait.js';
 import { Agent } from '@mastra/core/agent';
 import { z } from 'zod';
-import { batchCaseSchema, businessContextSchema, isRecoveryNavigationLabel, jobStepSchema, publicDocumentScreenshotSchema, stateOnlyIssue, type BatchCase, type JobStep, type Locator, type Platform } from '../shared/protocol.js';
+import { batchCaseSchema, businessContextSchema, isRecoveryNavigationLabel, jobStepSchema, maxCaseSourceChars, maxCaseSteps, publicDocumentScreenshotSchema, stateOnlyIssue, type BatchCase, type JobStep, type Locator, type Platform } from '../shared/protocol.js';
 import { caseNoteSchema, type ChatCaseDocumentNotes, type ChatCaseScope } from './chat-case-document.js';
 import type { ChatFile } from './chat-files.js';
 import { continuesAfterHandoff, splitChatMaterials, type MaterialCase } from './chat-materials.js';
@@ -36,9 +36,9 @@ const draftStepSchema = z.strictObject({
 });
 const draftCaseSchema = z.strictObject({
   title: z.string().max(160),
-  sourceText: z.string().max(8_000),
+  sourceText: z.string().max(maxCaseSourceChars),
   businessContext: businessContextSchema.nullable().optional(),
-  steps: z.array(draftStepSchema).max(50),
+  steps: z.array(draftStepSchema).max(maxCaseSteps),
   issue: z.string().max(1_000).nullable(),
 });
 const responseSchema = z.strictObject({
@@ -162,7 +162,7 @@ function requestsPhoneLogin(text: string): boolean {
 
 function manualLoginCase(index: number, title = '在手机上登录', source?: string): BatchCase {
   return batchCaseSchema.parse({ caseId: 'case-' + (index + 1), title: safeMaterialText(title),
-    sourceText: source && safeMaterialText(source).slice(0, 8_000), beforeRunIssue: manualLogin });
+    sourceText: source && safeMaterialText(source).slice(0, maxCaseSourceChars), beforeRunIssue: manualLogin });
 }
 
 // Compile the phone-side authentication and its dependent checks as one case.
@@ -178,7 +178,7 @@ function phoneLoginWithChecks(input: ChatInput, text: string, index: number, sou
   const line = text.trim().replace(listItemPrefix, '');
   const login = phoneSideLogin.exec(line) ?? codeLoginRequest.exec(line);
   if (!login) return;
-  const metadata = { caseId: 'case-' + (index + 1), title: safeMaterialText(title || '验证码登录后检查'), sourceText: safeMaterialText(source).slice(0, 8_000) };
+  const metadata = { caseId: 'case-' + (index + 1), title: safeMaterialText(title || '验证码登录后检查'), sourceText: safeMaterialText(source).slice(0, maxCaseSourceChars) };
   const blocked = (reason: string) => batchCaseSchema.parse({ ...metadata, beforeRunIssue: reason });
   const setup = pendingSetup(source);
   if (setup) return blocked('请先核实用例的前置条件：' + safeMaterialText(setup));
@@ -396,7 +396,7 @@ export function systemSurfaceMaterial(input: ChatInput, text: string, index: num
   const clauses = splitClauses(caseMaterialText(text)).map(part => part.trim()).filter(Boolean);
   if (!clauses.some(part => !readExactStep(part) && mentionsSystemSurface(part))) return;
   const metadata = { caseId: 'case-' + (index + 1), title: title || source.split('\n')[0].slice(0, 120) || '系统弹窗',
-    sourceText: safeMaterialText(source).slice(0, 8_000) };
+    sourceText: safeMaterialText(source).slice(0, maxCaseSourceChars) };
   const blocked = (reason: string) => batchCaseSchema.parse({ ...metadata, beforeRunIssue: reason });
   const setup = pendingSetup(source);
   if (setup) return blocked('请先核实用例的前置条件：' + safeMaterialText(setup));
@@ -445,7 +445,7 @@ function literalCase(input: ChatInput): DraftCase | null {
     if (!step) return null;
     steps.push(step);
   }
-  return steps.length && steps.length <= 50 && text.length <= 8_000
+  return steps.length && steps.length <= maxCaseSteps && text.length <= maxCaseSourceChars
     ? { title: text.split('\n')[0].slice(0, 120), sourceText: text, steps, issue: null } : null;
 }
 
@@ -662,7 +662,7 @@ const phoneLoginFollowUp = (input: ChatInput) => loginPageOnly.test(input.text) 
 // may choose to verify an existing state instead of exercising an action.
 export function stateOnlyMaterial(input: ChatInput, text: string, index: number, source = text, title?: string, sourceName?: string): BatchCase | undefined {
   if (!/(?:只验结果|只核对结果)\s*[：:]/u.test(text)) return;
-  const metadata = { caseId: 'case-' + (index + 1), title: title || '人工协助后的结果核对', sourceText: safeMaterialText(source).slice(0, 8000) };
+  const metadata = { caseId: 'case-' + (index + 1), title: title || '人工协助后的结果核对', sourceText: safeMaterialText(source).slice(0, maxCaseSourceChars) };
   const blocked = (reason: string) => batchCaseSchema.parse({ ...metadata, beforeRunIssue: reason });
   if (pendingSetup(source) || /(?:必须|务必|要求|仅可).{0,20}(?:亲自|本人|实际点击|亲手|由.{1,10}点击)|(?:测试|验证|考察).{0,12}(?:点击本身|点击动作|点击顺序)|(?:付款|支付|转账|下单|删除|注销|授权|发送短信|发验证码|购买会员|开通会员)/u.test(source)) {
     return blocked('这条用例包含需要单独核实的前置条件、指定人员或敏感操作，请按原操作执行。');
@@ -728,7 +728,7 @@ function localMaterialCase(input: ChatInput, text: string, index: number, source
   const explicitHandoff = continuesAfterHandoff(text) || splitClauses(text).some((line) => readExactStep(line)?.action === 'handoff');
   if (!explicitHandoff && (requestsPhoneLogin(text) || requestsPhoneLogin(source) || phoneLoginFollowUp(input))) return manualLoginCase(index, title, source);
   const metadata = { caseId: 'case-' + (index + 1), title: title || text.split('\n')[0].slice(0, 120) || '待补充用例',
-    sourceText: safeMaterialText(source).slice(0, 8_000) };
+    sourceText: safeMaterialText(source).slice(0, maxCaseSourceChars) };
   if (pendingSetup(source)) return undefined;
   if (requiresDifferentAction.test(text) && !checkLoginPage.test(text)) {
     const safeReadOnly = literalCase({ ...input, text });
@@ -904,7 +904,7 @@ async function planMaterials(input: ChatInput, authoring: boolean, scope: ChatCa
       const item = compileCase({
         ...entry, title: safeMaterialText(label || entry.title),
         issue: reason ? safeMaterialText(reason) : null,
-        sourceText: safeMaterialText(source).slice(0, 8_000),
+        sourceText: safeMaterialText(source).slice(0, maxCaseSourceChars),
       }, index, input, source, fullSource, caseMaterial, sourceName);
       const clean = (values: string[]) => values.map(safeMaterialText);
       const provenance = sourceName || entry.notes.source;

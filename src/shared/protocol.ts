@@ -3,6 +3,8 @@ import { z } from 'zod';
 export const apiPrefix = '/api/harness/v1';
 export const protocolVersion = 1;
 export const defaultHeartbeatMs = 45_000;
+export const maxCaseSteps = 500;
+export const maxCaseSourceChars = 30_000;
 export const idSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 export const hardwareHashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const apkIdSchema = z.string().regex(/^[a-f0-9]{64}$/);
@@ -223,7 +225,7 @@ export const jobSchema = z.preprocess(inheritHumanWait, z.strictObject({
   humanWaitMs: humanWaitDuration.optional(),
   businessContext: businessContextSchema.optional(),
   publicDocumentScreenshot: publicDocumentScreenshotSchema.optional(),
-  steps: z.array(jobStepSchema).min(1).max(50),
+  steps: z.array(jobStepSchema).min(1).max(maxCaseSteps),
   recovery: recoveryPolicySchema,
 }).superRefine((job, context) => {
   checkVersionConfig(job, context);
@@ -246,13 +248,13 @@ export const jobSchema = z.preprocess(inheritHumanWait, z.strictObject({
 export const batchCaseSchema = z.preprocess(inheritHumanWait, z.strictObject({
   caseId: idSchema,
   title: z.string().trim().min(1).max(160).optional(),
-  sourceText: z.string().max(8_000).optional(),
+  sourceText: z.string().max(maxCaseSourceChars).optional(),
   caseVersion: idSchema.default('1'),
   policyVersion: idSchema.default('1'),
   humanWaitMs: humanWaitDuration.optional(),
   businessContext: businessContextSchema.optional(),
   publicDocumentScreenshot: publicDocumentScreenshotSchema.optional(),
-  steps: z.array(jobStepSchema).max(50).default([]),
+  steps: z.array(jobStepSchema).max(maxCaseSteps).default([]),
   recovery: recoveryPolicySchema.prefault({}),
   beforeRunIssue: messageSchema.optional(),
 }).superRefine((entry, context) => {
@@ -292,7 +294,7 @@ export const batchSchema = z.strictObject({
   }
 });
 export const normalizeBatchSchema = z.strictObject({
-  sourceText: z.string().trim().min(1).max(30_000),
+  sourceText: z.string().trim().min(1).max(maxCaseSourceChars),
   platform: platformSchema,
   appId: appIdSchema,
   screenMap: z.string().trim().max(12_000).optional(),

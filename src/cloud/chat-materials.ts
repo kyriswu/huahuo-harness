@@ -1,3 +1,4 @@
+import { maxCaseSourceChars } from '../shared/protocol.js';
 import { extname } from 'node:path';
 import { idSchema } from '../shared/protocol.js';
 import { worksheetRowText, type ChatFile, type ChatWorksheet } from './chat-files.js';
@@ -291,8 +292,8 @@ export function splitChatMaterials(text: string, files: ChatFile[], includeUnstr
   const allocated = new Set(originalIds);
   if (new Set(originalIds).size !== originalIds.length) throw new ChatMaterialLimitError('用例编号重复，请确保每条用例的编号唯一。');
   return materials.map(({ text: source, title, sourceName, originalId }, index) => {
-    if (source.length > 8_000) {
-      throw new ChatMaterialLimitError(`${sourceName || `第 ${index + 1} 条用例`}超过 8,000 个字符，请拆分这条材料后再执行。`);
+    if (source.length > maxCaseSourceChars) {
+      throw new ChatMaterialLimitError(`${sourceName || `第 ${index + 1} 条用例`}超过 ${maxCaseSourceChars.toLocaleString('en-US')} 个字符，请拆分这条材料后再执行。`);
     }
     let id = originalId || `case-${index + 1}`;
     if (!originalId) {

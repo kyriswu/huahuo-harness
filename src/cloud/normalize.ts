@@ -4,11 +4,11 @@ import { Agent } from '@mastra/core/agent';
 import { z } from 'zod';
 import { stateOnlyMaterial, systemSurfaceMaterial } from './chat-planner.js';
 import { mentionsSystemSurface, systemDecisionControl } from './case-system-surface.js';
-import { batchCaseSchema, handoffWaitMs, jobStepSchema, normalizeBatchSchema, stateOnlyIssue, type BatchCase, type JobStep } from '../shared/protocol.js';
+import { batchCaseSchema, handoffWaitMs, jobStepSchema, maxCaseSourceChars, maxCaseSteps, normalizeBatchSchema, stateOnlyIssue, type BatchCase, type JobStep } from '../shared/protocol.js';
 
 type Source = z.infer<typeof normalizeBatchSchema>;
 const compiledSchema = z.object({ cases: z.array(z.object({
-  caseId: z.string(), steps: z.array(jobStepSchema).max(50), issue: z.string().max(1000).optional(),
+  caseId: z.string(), steps: z.array(jobStepSchema).max(maxCaseSteps), issue: z.string().max(1000).optional(),
 })).max(60) });
 
 function splitCases(source: string): string[] {
@@ -76,8 +76,8 @@ export async function normalizeCases(input: Source): Promise<BatchCase[]> {
   }
 
   const blocks = splitCases(input.sourceText);
-  if (blocks.length > 60 || blocks.some((block) => block.length > 8_000)) {
-    throw new Error('Provide at most 60 cases per batch and 8,000 characters per case');
+  if (blocks.length > 60 || blocks.some((block) => block.length > maxCaseSourceChars)) {
+    throw new Error(`Provide at most 60 cases per batch and ${maxCaseSourceChars} characters per case`);
   }
   const policies = blocks.map(readHumanWait);
   const withWait = (entries: BatchCase[]) => entries.map((entry, index) => {

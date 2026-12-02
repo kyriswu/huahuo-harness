@@ -7,7 +7,7 @@ import {
   androidBuildChoice, apkIdSchema, appIdSchema, batchSchema, hardwareHashSchema, versionConfigSchema, versionPlatform,
   type Batch, type JobEvent, type Platform,
 } from '../shared/protocol.js';
-import { isChatCaseDocument, readChatCaseDocument, renderChatCaseDocument, type ChatCaseScope } from './chat-case-document.js';
+import { isChatCaseDocument, maxChatCaseDocumentChars, readChatCaseDocument, renderChatCaseDocument, type ChatCaseScope } from './chat-case-document.js';
 import { readChatFiles, type ChatFile } from './chat-files.js';
 import { readChatLinks, redactChatLinks } from './chat-links.js';
 import { ChatMaterialLimitError, splitChatMaterials } from './chat-materials.js';
@@ -22,7 +22,7 @@ const attachmentSchema = z.strictObject({
   content: z.string().min(4).max(4 * MiB).regex(/^[A-Za-z0-9+/]+={0,2}$/),
 });
 export const chatRequestSchema = z.strictObject({
-  conversationId: z.uuid(), messageId: z.uuid(), text: z.string().trim().max(122_000),
+  conversationId: z.uuid(), messageId: z.uuid(), text: z.string().trim().max(maxChatCaseDocumentChars + 2_000),
   deviceId: hardwareHashSchema.optional(), attachments: z.array(attachmentSchema).max(4),
   runDocumentFrom: z.uuid().optional(),
   apkId: apkIdSchema.optional(),

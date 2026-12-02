@@ -2,11 +2,12 @@
 package protocol
 
 const (
-	APIPrefix = "/api/harness/v1"
-	Prefix    = APIPrefix + "/runner/"
-	Version   = 1
-	Android   = "android"
-	IOS       = "ios"
+	APIPrefix    = "/api/harness/v1"
+	Prefix       = APIPrefix + "/runner/"
+	Version      = 1
+	MaxCaseSteps = 500
+	Android      = "android"
+	IOS          = "ios"
 )
 
 type Device struct {

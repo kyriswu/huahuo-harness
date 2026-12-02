@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -133,5 +134,39 @@ func TestPhoneObservationWinsOverRemoteBlockedReply(t *testing.T) {
 	}
 	if !reflect.DeepEqual(modes, []string{"open", "observe"}) || len(phone.taps) != 0 || run.Checkpoint != 2 || run.HandoffID != "" {
 		t.Fatalf("unexpected handoff: modes=%v taps=%v checkpoint=%d", modes, phone.taps, run.Checkpoint)
+	}
+}
+
+func TestLongCaseContinuesFromSavedCheckpoint(t *testing.T) {
+	store, err := NewJournalStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const resumeAfter = 450
+	steps := make([]protocol.Step, protocol.MaxCaseSteps)
+	phone := &simulatedSession{state: make(map[string]string)}
+	run := journal(steps...)
+	for i := range steps {
+		id := fmt.Sprintf("step-%d", i+1)
+		steps[i] = step(id, "assertVisible")
+		phone.state[id] = "Visible"
+		if i < resumeAfter {
+			run.Events = append(run.Events, protocol.Event{Sequence: i + 1, StepID: id, Kind: "step", Message: "Step completed."})
+		}
+	}
+	run.Checkpoint = resumeAfter
+	if err := store.Save(&run); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := store.Load()
+	if err != nil || len(restored) != 1 {
+		t.Fatalf("load checkpoint: %d runs, %v", len(restored), err)
+	}
+	result, err := (Executor{Store: store}).Execute(context.Background(), phone, &restored[0])
+	if err != nil || result == nil || result.Verdict != "passed" || restored[0].Checkpoint != protocol.MaxCaseSteps {
+		t.Fatalf("result: %+v, checkpoint: %d, error: %v", result, restored[0].Checkpoint, err)
+	}
+	if len(phone.finds) != len(steps)-resumeAfter || phone.finds[0] != "step-451" || phone.finds[len(phone.finds)-1] != "step-500" {
+		t.Fatalf("unexpected resumed steps: %v", phone.finds)
 	}
 }

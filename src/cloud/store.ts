@@ -5,7 +5,7 @@ import { locatorDisplayText } from './chat-case-document.js';
 import type { AndroidBuild, AndroidManifest } from './android-builds.js';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { allowedVisualNavigation, defaultHeartbeatMs, handoffWaitMs, iosConnectionCheckMode, type IosCheckMode } from '../shared/protocol.js';
+import { allowedVisualNavigation, defaultHeartbeatMs, handoffWaitMs, iosConnectionCheckMode, maxCaseSteps, type IosCheckMode } from '../shared/protocol.js';
 import { handoffReminderMs, initializeVisualMemory, invalidatePendingVisualActions, readHandoffVisionGuidance, verifyVisualReceipt } from './case-memory.js';
 import type { FieldContext, FieldObservation } from './handoff-guidance.js';
 import type {
@@ -1609,7 +1609,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
   claim(nodeId: string, hardwareHashes?: readonly string[], buildHardwareHashes: readonly string[] = [],
     supportsBuildPhase = false, supportsHandoff = false, buildScope?: RunnerBuildScope,
     supportsTestFlight = false, supportsClearData = false, supportsExternalCompletion = false,
-    claimRequests?: Readonly<Record<string, string>>, supportsPermissionChoice: boolean | 'scoped' = false, supportsManualVerification = false, supportsLongHandoff = false): Claim | null {
+    claimRequests?: Readonly<Record<string, string>>, supportsPermissionChoice: boolean | 'scoped' = false, supportsManualVerification = false, supportsLongHandoff = false, supportsLongCases = false): Claim | null {
     return this.transact(() => {
       const now = this.now();
       this.expireWork(now);
@@ -1619,6 +1619,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (allowUploadedAPK) this.uploadedApkNodes.add(nodeId);
       else this.uploadedApkNodes.delete(nodeId);
       const requestKeys = JSON.stringify(claimRequests ?? {});
+      const stepLimit = supportsLongCases ? maxCaseSteps : 50;
       if (claimRequests) {
         // Only this Mac's still-outstanding intent for an advertised phone can
         // retrieve the offer. The offer token cannot authorize device work.
@@ -1634,11 +1635,12 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
               WHERE json_type(value,'$.permission')='object' OR (?=0 AND json_type(value,'$.picker')='object')))
             AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps') WHERE json_type(value,'$.manualVerification')='text'))
             AND ${compatibleHandoffWait('r.job_json')}
+            AND json_array_length(r.job_json, '$.steps') <= ?
             AND ((o.readiness='ready' AND c.hardware_hash IN (SELECT value FROM json_each(?)))
               OR (EXISTS(SELECT 1 FROM harness_build_preparations b WHERE b.run_id=r.run_id)
                 AND json_extract(o.report_json,'$.supportsBuildInstall') IS 1 AND c.hardware_hash IN (SELECT value FROM json_each(?))))
             ORDER BY r.queue_position LIMIT 1
-        `).get(requestKeys, nodeId, freshAfter, Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsLongHandoff), filter, JSON.stringify(buildHardwareHashes)) as { job_json: string; hardware_hash: string; request_id: string;
+        `).get(requestKeys, nodeId, freshAfter, Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsLongHandoff), stepLimit, filter, JSON.stringify(buildHardwareHashes)) as { job_json: string; hardware_hash: string; request_id: string;
           offer_token: string; connection_id: string; managed: number } | undefined;
         if (offer) return { job: JSON.parse(offer.job_json), deviceId: offer.hardware_hash, hardwareHash: offer.hardware_hash,
           connectionId: offer.connection_id, leaseToken: offer.offer_token, leaseExpiresAt: now + this.leaseMs,
@@ -1671,6 +1673,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
             WHERE json_type(value,'$.permission')='object' OR (?=0 AND json_type(value,'$.picker')='object')))
           AND (? OR NOT EXISTS (SELECT 1 FROM json_each(run.job_json,'$.steps') WHERE json_type(value,'$.manualVerification')='text'))
           AND ${compatibleHandoffWait('run.job_json')}
+          AND json_array_length(run.job_json, '$.steps') <= ?
           AND observation.readiness = 'ready' AND observation.quarantine = 0
           AND (? IS NULL OR device.hardware_hash IN (SELECT value FROM json_each(?)))
           AND (
@@ -1701,7 +1704,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           AND (device.reserved_batch_id IS NULL OR device.reserved_batch_id = entry.batch_id)
         ORDER BY run.queue_position, device.hardware_hash LIMIT 1
       `).get(nodeId, freshAfter, Number(buildScope === undefined), Number(supportsTestFlight), Number(allowUploadedAPK),
-        JSON.stringify(deliveries ?? []), Number(supportsClearData), Number(supportsHandoff), Number(supportsExternalCompletion), Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsLongHandoff), filter, filter,
+        JSON.stringify(deliveries ?? []), Number(supportsClearData), Number(supportsHandoff), Number(supportsExternalCompletion), Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsLongHandoff), stepLimit, filter, filter,
         JSON.stringify(buildHardwareHashes), requestKeys, freshAfter) as {
         run_id: string; job_json: string; hardware_hash: string; connection_id: string; batch_id: string | null;
       } | undefined;
@@ -2579,8 +2582,8 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
   private stepReceipts(runId: string) {
     return this.db.prepare(`
       SELECT json_extract(event_json,'$.stepId') AS id FROM harness_events
-      WHERE run_id=? AND json_extract(event_json,'$.kind')='step' ORDER BY sequence LIMIT 51
-    `).all(runId);
+      WHERE run_id=? AND json_extract(event_json,'$.kind')='step' ORDER BY sequence LIMIT ?
+    `).all(runId, maxCaseSteps + 1);
   }
 
   isCurrentStep(job: Job, stepId: string): boolean {

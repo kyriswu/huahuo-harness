@@ -25,6 +25,9 @@ import (
 
 const maxResponse = 4 << 20
 
+// VisionRecoveryTimeout covers the primary model and a possible independent review.
+const VisionRecoveryTimeout = 62 * time.Second
+
 var nodePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 
 type Client struct {
@@ -103,6 +106,12 @@ func (c *Client) request(ctx context.Context, operation string, in any, transpor
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
+	if operation == "claim" {
+		req.Header.Set("X-Harness-Long-Cases", "1")
+	}
+	if operation == "vision" {
+		req.Header.Set("X-Harness-Vision-Review-Window", "1")
+	}
 	if operation == "handoff" {
 		req.Header.Set("X-Harness-Handoff-Decisions", "1")
 	}
@@ -375,10 +384,12 @@ func (c *Client) assess(ctx context.Context, operation string, input any) (proto
 	var reply struct {
 		Assessment protocol.VisionAssessment `json:"assessment"`
 	}
-	// The cloud model has its own 12 second deadline. Keep all normal
-	// Runner RPCs on the shorter client timeout.
+	// Only ordinary recovery can make two sequential model calls.
 	modelClient := *c.http
 	modelClient.Timeout = 15 * time.Second
+	if operation == "vision" {
+		modelClient.Timeout = VisionRecoveryTimeout
+	}
 	response, err := c.request(ctx, operation, input, &modelClient)
 	if err != nil {
 		return reply.Assessment, err

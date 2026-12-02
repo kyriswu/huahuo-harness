@@ -268,7 +268,7 @@ func (r *stepRecovery) assess(ctx context.Context, kind string, alert *Alert) (p
 	if err := r.executor.append(r.journal, "recovery", r.step.ID, fmt.Sprintf("已保存第 %d 轮观察，正在请求云端判断当前中断。", request.Round), false); err != nil {
 		return empty, err
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	requestCtx, cancel := context.WithTimeout(ctx, cloud.VisionRecoveryTimeout)
 	defer cancel()
 	if err := requestCtx.Err(); err != nil {
 		return empty, err

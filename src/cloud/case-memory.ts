@@ -31,7 +31,7 @@ type VisualSuggestion = Pick<VisualAssessment, 'decision' | 'targetText' | 'butt
 
 const observedOutcomes = new Set<Outcome>(['target-still-missing', 'alert-still-present', 'screen-changed', 'action-unavailable']);
 const maxRounds = 3;
-const reservationMs = 25_000; // Longer than the model call's 12s deadline; a crashed worker cannot strand the round.
+const legacyReservationMs = 25_000; // A crashed worker cannot strand the round.
 
 type TurnReservation = { state: 'reserved'; token: string } | { state: 'decided'; suggestion: VisualAssessment } |
   { state: 'in-flight' } | { state: 'conflict' };
@@ -149,7 +149,7 @@ export class HarnessCaseMemory {
   }
 
   reserveVisualTurn(job: Job, stepId: string, round: number, previousOutcome: Outcome | undefined,
-    batchId: string | null, kind: Situation, digest: string): TurnReservation {
+    batchId: string | null, kind: Situation, digest: string, reservationMs = legacyReservationMs): TurnReservation {
     if (!Number.isInteger(round) || round < 1 || round > maxRounds || !job.steps.some(step => step.id === stepId)
         || !/^[a-f0-9]{64}$/.test(digest)
         || (round === 1 ? previousOutcome !== undefined : !previousOutcome || !observedOutcomes.has(previousOutcome))) {
