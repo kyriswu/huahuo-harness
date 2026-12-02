@@ -117,7 +117,7 @@ export interface RunSummary {
   caseStartedAt?: number;
   humanRequests?: number;
   humanWaitMs?: number | null;
-  stepMonitoring?: {stepId: string; message: string};
+  stepMonitoring?: {stepId: string; sequence: number; message: string};
   installPrompt?: { kind: NonNullable<JobEvent['installPrompt']>; instruction: string };
   job: Job;
   status: RunStatus;
@@ -2402,8 +2402,8 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         FROM harness_events WHERE run_id=? AND json_extract(event_json,'$.kind') IN ('preparation','started')
         ORDER BY sequence DESC LIMIT 1`).get(row.run_id) as RunSummary['installPrompt'] : undefined;
     const activeStep = row.status === 'running' && job.steps[row.completed_steps ?? 0];
-    const stepMonitoring = activeStep && this.db.prepare(`SELECT json_extract(event_json,'$.stepId') AS stepId, json_extract(event_json,'$.message') AS message
-      FROM harness_events WHERE run_id=? AND json_extract(event_json,'$.stepId')=? AND json_extract(event_json,'$.kind')='recovery'
+    const stepMonitoring = activeStep && this.db.prepare(`SELECT sequence, json_extract(event_json,'$.stepId') AS stepId, json_extract(event_json,'$.message') AS message
+      FROM harness_events WHERE run_id=? AND json_extract(event_json,'$.stepId')=? AND json_extract(event_json,'$.kind') IN ('recovery','warning')
       ORDER BY sequence DESC LIMIT 1`).get(row.run_id, activeStep.id) as RunSummary['stepMonitoring'];
     if (result && row.has_screenshot !== undefined) {
       if (row.has_screenshot) result.screenshotScope ??= 'viewport';
@@ -2596,6 +2596,31 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       const {sequence, stepId, message, diagnostic} = JSON.parse(row.event_json) as JobEvent;
       return { runId: row.run_id, ...(row.batch_id ? { batchId: row.batch_id } : {}), sequence, stepId, message,
         ...JSON.parse(row.diagnostic_context) as DiagnosticContext, ...diagnostic };
+    });
+  }
+
+  stepObservations(runId: string, stepId: string, limit = -1) {
+    const rows = this.db.prepare(`SELECT sequence, json_extract(event_json,'$.kind') AS kind, json_extract(event_json,'$.message') AS message
+      FROM harness_events WHERE run_id=? AND json_extract(event_json,'$.stepId')=? AND json_extract(event_json,'$.kind') IN ('recovery','warning','step')
+      ORDER BY sequence DESC LIMIT ?`).all(runId, stepId, limit) as {sequence: number; kind: string; message: string}[];
+    return rows.reverse();
+  }
+
+  // Use the same signed steps and device receipts the operator sees. Future steps have no receipts.
+  nearbyStepEvidence(job: Job, stepId: string) {
+    const index = job.steps.findIndex(s => s.id === stepId);
+    if (index < 0) return;
+    const current = job.steps[index]!;
+    return job.steps.slice(Math.max(0, index - 2), index + 3).map(step => {
+      const position = job.steps.indexOf(step) - index;
+      const events = position > 0 ? [] : this.stepObservations(job.runId, step.id, position === 0 ? 8 : 3);
+      return { position, id: step.id, action: step.action,
+        purpose: step.action === 'tap' ? step.purpose : undefined,
+        checksSameTarget: step.target.using === current.target.using && step.target.value === current.target.value,
+        target: step.target.using === 'id' || step.target.using === 'accessibility id' ? modelSafeText(step.target.value).slice(0, 120) : undefined,
+        completion: step.action === 'handoff' && step.completionDescription ? modelSafeText(step.completionDescription).slice(0, 160) : undefined,
+        observations: events.map(e => ({kind: e.kind, message: modelSafeText(e.message).slice(0, 240)})),
+      };
     });
   }
 

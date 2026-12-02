@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/xml"
-	"image"
 	"io"
 	"regexp"
 	"strings"
@@ -30,12 +29,6 @@ func (s *androidSession) HandoffLayout(ctx context.Context, approved []string, s
 func androidHandoffLayout(nodes []android.Node, app string, approved []string, salt string) *runner.HandoffLayout {
 	layout := &runner.HandoffLayout{}
 	form := make([]bool, len(nodes))
-	hasChild := make([]bool, len(nodes))
-	for i, n := range nodes {
-		if n.Visible && n.Parent >= 0 && n.Parent < i {
-			hasChild[n.Parent] = true
-		}
-	}
 	for i, n := range nodes {
 		if !n.Visible {
 			continue
@@ -43,8 +36,6 @@ func androidHandoffLayout(nodes []android.Node, app string, approved []string, s
 		if n.PackageName != app || strings.HasSuffix(n.ResourceID, "/parentPanel") {
 			return nil
 		}
-		layout.Public.Width = max(layout.Public.Width, n.Bounds.Right)
-		layout.Public.Height = max(layout.Public.Height, n.Bounds.Bottom)
 		form[i] = n.Password || n.Editable || strings.HasSuffix(n.ClassName, "EditText") || n.Parent >= 0 && n.Parent < i && form[n.Parent]
 		if form[i] {
 			layout.InProgress = true
@@ -61,32 +52,18 @@ func androidHandoffLayout(nodes []android.Node, app string, approved []string, s
 		}
 		layout.Mark(salt, n.ClassName, n.ResourceID)
 		layout.Mark(salt, n.ClassName, label)
-		// A mixed page is normally unsuitable for a screenshot. An isolated
-		// leaf tab with a known static name can be shown with all else masked.
-		if len(tab) == 0 || hasChild[i] || n.Text != "" && n.Text != label {
-			continue
-		}
-		known := runner.PublicHandoffLabel(label, approved) || app == "com.hangzhouchuda.huahuoai" && (label == "我的资产" || label == "今日推送")
-		if !known {
-			continue
-		}
-		b := image.Rect(n.Bounds.Left, n.Bounds.Top, n.Bounds.Right, n.Bounds.Bottom)
-		isolated := true
-		for k, v := range nodes {
-			if k != i && v.Visible && !hasChild[k] && b.Overlaps(image.Rect(v.Bounds.Left, v.Bounds.Top, v.Bounds.Right, v.Bounds.Bottom)) {
-				isolated = false
-				break
-			}
-		}
-		if isolated {
-			layout.Public.Labels = append(layout.Public.Labels, runner.HandoffPageLabel{Text: label, Bounds: b})
+		if len(tab) > 0 && (runner.PublicHandoffLabel(label, approved) || app == "com.hangzhouchuda.huahuoai" && (label == "我的资产" || label == "今日推送")) {
+			layout.Labels = append(layout.Labels, label)
 		}
 	}
 	if page := publicAndroidPage(nodes, app, approved); page != nil {
-		layout.Public = *page
+		layout.Labels = nil
+		for _, label := range page.Labels {
+			layout.Labels = append(layout.Labels, label.Text)
+		}
 	}
 	if layout.InProgress {
-		layout.Public.Labels = nil
+		layout.Labels = nil
 	}
 	return layout
 }
@@ -183,7 +160,10 @@ func iosHandoffLayout(tree string, approved []string, salt string) *runner.Hando
 		return nil
 	}
 	if page := publicIOSPage(tree, approved); page != nil {
-		s.Public = *page
+		s.Labels = nil
+		for _, label := range page.Labels {
+			s.Labels = append(s.Labels, label.Text)
+		}
 	}
 	return s
 }

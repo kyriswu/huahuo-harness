@@ -19,7 +19,7 @@ type HandoffLayout struct {
 	Marks      []string
 	InProgress bool
 	Loading    bool
-	Public     HandoffPage
+	Labels     []string
 }
 
 func (p *HandoffLayout) Mark(salt, class, label string) {
@@ -212,7 +212,7 @@ func (p *handoffProgress) check(ctx context.Context, e Executor, s Session, j *J
 	layout := read()
 	if len(j.HandoffOrigin) == 0 && layout != nil && len(layout.Marks) >= 2 && !p.requested {
 		j.HandoffOrigin = layout.Marks
-		return e.Store.Save(j)
+		return e.append(j, "recovery", step.ID, "已读取人工操作开始时的页面，等待本步完成标志。", false)
 	}
 	hint, end := p.update(now, layout, j.HandoffOrigin)
 	if layout == nil {
@@ -226,7 +226,11 @@ func (p *handoffProgress) check(ctx context.Context, e Executor, s Session, j *J
 		return e.append(j, "recovery", step.ID, "已在用例指定的只读文档内向下查找，继续核对原完成条件。", false)
 	}
 	if hint == "" && !end {
-		return nil
+		message := "本次查看仍未读到完成标志，继续等待人工操作。"
+		if verifying {
+			message = "已再次读取当前页面，继续核对本步完成标志。"
+		}
+		return e.append(j, "recovery", step.ID, message+layout.caption(), false)
 	}
 	if hint != "" {
 		if verifying {
@@ -238,22 +242,22 @@ func (p *handoffProgress) check(ctx context.Context, e Executor, s Session, j *J
 	}
 	var after *HandoffLayout
 	var img []byte
-	if verifying && e.Screenshots && len(layout.Public.Labels) > 0 {
+	if verifying && e.Screenshots {
 		capture, stop := context.WithTimeout(deadline, 5*time.Second)
-		raw, err := s.Screenshot(capture)
+		raw, err := scopedScreenshot(capture, s, j.Assignment.Job.AppID)
 		stop()
 		if err == nil {
 			after = read()
-			if after != nil && !after.InProgress && layout.Public.same(&after.Public) && !differentHandoffLayout(layout.Marks, after.Marks) {
-				img, _ = layout.Public.image(raw)
+			if after != nil && !after.InProgress && !differentHandoffLayout(layout.Marks, after.Marks) {
+				img = raw
 			}
 		}
 	}
 	if len(img) > 0 {
 		if len(p.previousImage) > 0 && hint != "" {
-			message := "两次脱敏截图中的页面标志一致。"
+			message := "两次截图中的页面画面一致。"
 			if !sameRecoveryView(p.previousImage, img) {
-				message = "再次截图时，可见的页面标志已有变化。"
+				message = "再次截图时，页面画面已有变化。"
 			}
 			if err := e.append(j, "recovery", step.ID, message, false); err != nil {
 				return err
@@ -284,7 +288,7 @@ func (p *handoffProgress) check(ctx context.Context, e Executor, s Session, j *J
 		if current == nil || current.InProgress || !p.requested && !current.Loading && !differentHandoffLayout(j.HandoffOrigin, current.Marks) {
 			return nil
 		}
-		if !after.Public.same(&current.Public) {
+		if differentHandoffLayout(after.Marks, current.Marks) {
 			img = nil
 		}
 		after = current
@@ -300,7 +304,7 @@ func (p *handoffProgress) check(ctx context.Context, e Executor, s Session, j *J
 	message := fmt.Sprintf("%s。%d 次读取中仍未核实%s。", strings.TrimSuffix(actual, "。"), p.count, shortText(expected, 120))
 	if len(img) == 0 {
 		if e.Screenshots {
-			message += " 本次未取得可展示的脱敏截图。"
+			message += " 本次未取得目标应用的截图。"
 		} else {
 			message += " 此 Runner 未开启报告截图。"
 		}
@@ -313,9 +317,9 @@ func (layout *HandoffLayout) caption() string {
 		return " 当前页面显示加载中。"
 	}
 	var labels []string
-	for _, v := range layout.Public.Labels {
-		if len(labels) < 3 && !slices.Contains(labels, v.Text) {
-			labels = append(labels, v.Text)
+	for _, label := range layout.Labels {
+		if len(labels) < 3 && !slices.Contains(labels, label) {
+			labels = append(labels, label)
 		}
 	}
 	if len(labels) == 0 {

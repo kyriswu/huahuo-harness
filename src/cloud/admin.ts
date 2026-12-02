@@ -430,7 +430,15 @@ ${deviceOnboardingStyles}
     .event-list { padding-inline-start: 24px; margin: 8px 0 0; }
     .event-list li { margin: 4px 0; overflow-wrap: anywhere; }
     .evidence { display: block; width: auto; height: auto; max-width: 100%; max-height: 55vh; margin: 12px 0 0; border: 1px solid var(--border); border-radius: 8px; }
+    .step-observations { margin-top: 4px; }
+    .step-observations summary { display: flex; align-items: baseline; gap: 7px; color: var(--muted); cursor: pointer; overflow-wrap: anywhere; }
+    .step-observations summary::-webkit-details-marker { display: none; }
+    .step-observations summary::before { content: ''; flex: 0 0 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    .step-observations[data-observed] summary::before { background: #438065; }
+    .step-observations ol { max-height: 15rem; overflow: auto; padding-inline-start: 22px; }
+    @keyframes step-observed { 50% { opacity: .45; box-shadow: 0 0 0 4px #43806530; } }
     @media (prefers-reduced-motion: no-preference) {
+      .step-observations[data-pulse] summary::before { animation: step-observed 1s ease-in-out 2; }
       .button, .text-button { transition: background-color 140ms cubic-bezier(.22, 1, .36, 1), border-color 140ms cubic-bezier(.22, 1, .36, 1), color 140ms cubic-bezier(.22, 1, .36, 1); }
     }
     @media (max-width: 1100px) {
@@ -728,9 +736,9 @@ ${buildVersionFields('chat')}
           </div>
           <textarea id="chat-authoring-prompt" aria-label="用例生成提示词" rows="5" readonly hidden>请根据我提供的素材，生成一份可以上传到花火 Harness「发起测试」的 Markdown 测试用例文件，保存在当前工作区，完成后给我文件路径。
 
-素材可以是需求、截图、缺陷描述、文档、代码或提交记录，给哪种就用哪种。如果给了 GitHub 分支、PR 或 commit 链接，用现有只读权限查看对应版本，优先复用本地仓库，记下实际 commit。围绕这条用例，用项目现有工具或 git grep 从相关页面代码提取控件 ID、无障碍标签和固定文案，记下文件路径。相关 API 文档可用于核对前置条件和预期。源码中提取的控件供定位，实际是否出现由真机验证。链接读不到时说明缺少哪份依据，已有素材足以验证的用例照常生成。用需求和已确认的产品规则确定预期，用代码和截图核对页面入口、控件名称和受影响的操作。如果素材对“怎样才算通过”有冲突，只问我影响结论的那个问题。
+素材可以是需求、截图、缺陷描述、文档、代码或提交记录，给哪种就用哪种。如果给了 GitHub 分支、PR 或 commit 链接，用现有只读权限查看对应版本，优先复用本地仓库，记下实际 commit。围绕这条用例，用项目现有工具或 git grep 从相关页面代码提取控件 ID、无障碍标签和固定文案，记下文件路径。相关 API 文档可用于核对前置条件和预期。同时查看这条旅程的路由入口和进入条件，写明有哪些目的页标志足以证明准备状态已经满足。保留文件路径和 commit，标清只能从源码推断的部分。实际是否出现由真机验证。链接读不到时说明缺少哪份依据，已有素材足以验证的用例照常生成。用需求和已确认的产品规则确定预期，用代码和截图核对页面入口、控件名称和受影响的操作。如果素材对“怎样才算通过”有冲突，只问我影响结论的那个问题。
 
-每条用例单独用二级标题写唯一编号和目标，步骤按执行顺序逐行写。只在起始状态影响结论时写明如何核实它。用仍能识别的字段或页面标志定位，已填写的输入框可能不再显示占位文字。检查一次操作是否生效，要写出操作前后的可见变化。把最后要核实的结果写成一条检查。下面是文件正文示例，生成时请换成素材中的真实名称：
+每个业务目标用一个二级标题，其准备、操作、结果检查在同一条用例内依次写。若目标允许复用已有状态，在用例内写明可复用的状态和唯一可见标志。例如写一行“起点处理：若已在「设备详情」，跳过准备步骤”，把「设备详情」替换为本用例目的页的真实标志。本人需要协助准备时，把入口操作写在人工步骤的提示中，以目的页标志作为完成条件。若目标要求这次实际执行某个操作，另写起点和本次变化。只在起始状态影响结论时写明如何核实它。用仍能识别的字段或页面标志定位，已填写的输入框可能不再显示占位文字。检查一次操作是否生效，要写出操作前后的可见变化。把最后要核实的结果写成一条检查。下面是文件正文示例，生成时请换成素材中的真实名称：
 
 ## HH-APP-001 · 打开搜索页
 1. 点击「搜索」。
@@ -1325,7 +1333,73 @@ ${buildVersionFields('batch')}
       });
     }
 
-    function fleetDeviceRow(device, previousMac) {
+    function stepObservations(device, previous) {
+      const stepId = device.activeStep;
+      const key = JSON.stringify([device.runId, stepId]);
+      const latest = device.stepMonitoring;
+      const sequence = latest?.sequence || 0;
+      const details = previous.get(key) || element('details', undefined, 'step-observations');
+      if (!details.firstChild) {
+        details.dataset.key = key;
+        const summary = element('summary');
+        summary.setAttribute('aria-label', '查看 ' + device.name + ' 当前步骤的观测记录');
+        const list = element('ol', undefined, 'event-list');
+        details.append(summary, list);
+        let pending;
+        async function loadRecords() {
+          const version = details.dataset.sequence;
+          if (!details.open || list.dataset.loaded === version || pending === version) return;
+          pending = version;
+          if (!list.children.length) list.append(element('li', '正在读取…'));
+          try {
+            const {observations} = await api('/runs/' + encodeURIComponent(device.runId) + '/step-observations?step=' + encodeURIComponent(stepId));
+            if (details.dataset.sequence !== version) return;
+            const rows = [];
+            for (const event of observations) {
+              const last = rows.at(-1);
+              if (last && last.message === event.message) last.count++;
+              else rows.push({message: event.message, count: 1});
+            }
+            list.replaceChildren(...rows.map(r => element('li', r.message + (r.count > 1 ? '（连续 ' + r.count + ' 次）' : ''))));
+            if (!rows.length) list.append(element('li', '尚未收到这一步的观测。'));
+            list.dataset.loaded = version;
+          } catch {
+            if (details.dataset.sequence === version) list.replaceChildren(element('li', '记录暂时无法读取，可收起后再展开。'));
+          } finally {
+            if (pending === version) pending = undefined;
+          }
+        }
+        details.addEventListener('toggle', loadRecords);
+        details.addEventListener('step-update', loadRecords);
+        details.addEventListener('pointerenter', event => {
+          if (event.pointerType === 'mouse' && !details.open) {
+            details.dataset.preview = 'true';
+            details.open = true;
+          }
+        });
+        details.addEventListener('pointerleave', () => {
+          if (details.dataset.preview) { delete details.dataset.preview; details.open = false; }
+        });
+        summary.addEventListener('click', event => {
+          if (details.dataset.preview) { event.preventDefault(); delete details.dataset.preview; }
+        });
+        details.addEventListener('keydown', event => {
+          if (event.key === 'Escape') { delete details.dataset.preview; details.open = false; summary.focus(); }
+        });
+        summary.addEventListener('animationend', () => delete details.dataset.pulse);
+      }
+      if (details.dataset.sequence !== String(sequence)) {
+        const pulse = details.dataset.sequence !== undefined && sequence > Number(details.dataset.sequence);
+        details.dataset.sequence = String(sequence);
+        details.toggleAttribute('data-observed', !!sequence);
+        details.toggleAttribute('data-pulse', pulse);
+        details.firstChild.textContent = latest?.message || '等待本步首次观测';
+        details.dispatchEvent(new Event('step-update'));
+      }
+      return details;
+    }
+
+    function fleetDeviceRow(device, previousMac, previousObservations) {
       const row = element('li', undefined, 'fleet-device');
       row.dataset.deviceId = device.id;
       const identity = element('div', undefined, 'fleet-identity');
@@ -1373,7 +1447,6 @@ ${buildVersionFields('batch')}
         if (usualReconnect && device.detail) extra.append(element('p', device.detail));
         if (device.request && !device.request.reply) extra.append(element('p', '连接后继续 · ' + device.request.prompt), fieldLink(device.request, '反馈现场'));
       } else if (device.attention) next.prepend(renderDeviceAttention(device, extra));
-      else if (device.stepMonitoring && device.runId) next.append(element('strong', '正在核验 · ' + device.stepMonitoring.stepId), element('p', device.stepMonitoring.message, 'subline'));
       else if ((device.preparation74 || device.testConnection) && !review) next.prepend(iphoneConnectionGuide(device, extra));
       else if (!device.runId && device.detail && device.status !== 'ready' && !review)
         next.prepend(element('p', device.detail, 'fleet-note'));
@@ -1381,6 +1454,7 @@ ${buildVersionFields('batch')}
         const label = device.readiness === 'blocked' ? '重新检查设备' : '检查设备';
         next.append(preparationButton(device, label));
       }
+      if (device.runId && device.activeStep) next.append(stepObservations(device, previousObservations));
       row.append(identity, task, next, connectionReport(device, extra));
       return row;
     }
@@ -1477,7 +1551,7 @@ ${buildVersionFields('batch')}
           connectionLabel: connectionLabel(device, connected), screen: deviceScreenStatus(device), nodeId: primary,
           previousDetail: status === 'offline' || preparation74 ? device.detail : undefined, runnerOffline: groups.get(primary).online === false,
           wirelessReconnect: teamChoices.get(device.id) || device.wirelessReconnect,
-          status, stepMonitoring: run?.stepMonitoring, readiness: device.readiness, detail, canPrepare, preparation74, connected, locked, request, install, testConnection: device.testConnection,
+          status, activeStep: run?.job?.steps?.[run.completedSteps ?? 0]?.id, stepMonitoring: run?.stepMonitoring, readiness: device.readiness, detail, canPrepare, preparation74, connected, locked, request, install, testConnection: device.testConnection,
           goal: request && run.job.businessContext?.goal, proof: request && handoffProof(step),
           attention, needsAction, waitStep: waitIndex ? '第 ' + waitIndex + ' / ' + run.job.steps.length + ' 步' : '', replyError: request && handoffs.errors.get(request.requestId),
           others: others.map((node) => groups.get(node.id)?.name || node.name || node.id).join('、'),
@@ -1511,6 +1585,7 @@ ${buildVersionFields('batch')}
       };
       if (fingerprint === overviewFingerprint) { updateSeen(); return; }
       const expanded = new Set([...fleet.querySelectorAll('.connection-report[open]:not([data-preview])')].map((d) => d.closest('[data-device-id]').dataset.deviceId));
+      const previousObservations = new Map([...fleet.querySelectorAll('.step-observations')].map(d => [d.dataset.key, d]));
       const chosenMacs = new Map([...fleet.querySelectorAll('select[data-wireless-device]')].map(s => [s.dataset.wirelessDevice, s.value]));
       const focus = document.activeElement;
       const focusedRunner = focus?.matches('.runner-head') ? focus.parentElement.dataset.nodeId : null;
@@ -1593,7 +1668,7 @@ ${buildVersionFields('batch')}
           columns.setAttribute('aria-hidden', 'true');
           columns.append(...['设备','当前任务','下一步'].map(label => element('span', label)));
           const list = element('ul', undefined, 'fleet-devices');
-          list.append(...group.devices.map(device => fleetDeviceRow(device, chosenMacs.get(device.id))));
+          list.append(...group.devices.map(device => fleetDeviceRow(device, chosenMacs.get(device.id), previousObservations)));
           section.append(columns, list);
         } else if (!group.shared) {
           section.append(element('p', '暂无设备', 'runner-empty'));
@@ -3608,7 +3683,15 @@ ${buildVersionFields('batch')}
             for (const field of entry.evidence?.fields || []) {
               row.append(element('p', field.label + ' · ' + field.value, 'subline'));
             }
-            if (run?.result?.screenshotScope) row.append(resultScreenshotLink(run));
+            if (run?.result?.screenshotScope) {
+              const link = resultScreenshotLink(run);
+              const image = element('img', undefined, 'evidence');
+              image.alt = (testCase.title || testCase.caseId) + ' · 现场截图';
+              image.loading = 'lazy';
+              image.src = link.href;
+              link.append(image);
+              row.append(link);
+            }
             if (run?.result?.stepId) row.append(element('p', '对应步骤 · ' + run.result.stepId, 'subline'));
             if (run?.result?.message) row.append(element('p', resultMessage(run)));
             if (run?.status === 'completed' && run.interruptionReason === 'lease-expired') {

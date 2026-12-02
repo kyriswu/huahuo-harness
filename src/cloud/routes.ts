@@ -775,6 +775,11 @@ export const harnessRoutes = [
     const run = store.getRun(runId);
     return run ? json({ run: { ...run, batchId: run.batchId ?? null, timing: runTimingFields(run), handoffs: store.runHandoffs(runId), observations: store.runInputs(runId) } }) : json({ error: 'Run not found' }, 404);
   }),
+  get('/runs/:id/step-observations', (runId, request) => {
+    const step = idSchema.safeParse(new URL(request.url).searchParams.get('step'));
+    if (!idSchema.safeParse(runId).success || !step.success) return json({ error: 'Invalid run or step ID' }, 400);
+    return json({ observations: getStore().stepObservations(runId, step.data) });
+  }),
   get('/runs/:id/review-screenshot', (runId, request) => {
     if (!idSchema.safeParse(runId).success) return json({ error: 'Invalid run ID' }, 400);
     const at = new URL(request.url).searchParams.get('at');
@@ -1094,10 +1099,7 @@ export const harnessRoutes = [
     try {
       assessment = await assessHandoffScreen(input, step, job.businessContext, pages, {
         signal, operatorObservations: store.runInputs(runId, 5).map(row => row.note),
-        followingActions: job.steps.slice(job.steps.findIndex(s => s.id === step.id) + 1).map(s => ({
-          action: s.action, purpose: s.action === 'tap' ? s.purpose : undefined,
-          checksSameTarget: s.target.using === step.target.using && s.target.value === step.target.value,
-        })),
+        nearbySteps: store.nearbyStepEvidence(job, step.id),
         earlierSuggestions: memory.handoffSuggestions(requestId, job.recovery.navigationLabels ?? []), readNotes: async () => {
           const notes = await getCaseAgentMemory().context(runId, job.steps.map(s => s.id));
           if (!fresh() || active()?.feedbackVersion !== current.feedbackVersion) throw new StoreConflict('待办已变化。');
@@ -1164,7 +1166,7 @@ export const harnessRoutes = [
     let assessment: Awaited<ReturnType<typeof assessDeviceScreen>>;
     try {
       assessment = await assessDeviceScreen(input, step, context, job.recovery.navigationLabels, job.businessContext, {
-        signal, observationDigest, operatorObservations: store.runInputs(job.runId, 5).map(row => row.note), readNotes: () => getCaseAgentMemory().context(job.runId, job.steps.map(s => s.id)),
+        signal, observationDigest, nearbySteps: store.nearbyStepEvidence(job, step.id), operatorObservations: store.runInputs(job.runId, 5).map(row => row.note), readNotes: () => getCaseAgentMemory().context(job.runId, job.steps.map(s => s.id)),
       });
     } catch (error) {
       if (input.round && reservationToken) getCaseMemory().releaseVisualReservation(job, step.id, input.round, reservationToken);

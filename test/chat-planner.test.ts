@@ -73,6 +73,21 @@ test('an exact conversation assertion becomes a bounded native text locator with
   assert.match(iosResult.cases?.[0].steps[0].target.value ?? '', /@label=concat\('A',"'",'s "page"'\)/);
 });
 
+test('a handoff journey stays together; a verified reusable destination can satisfy its preparation', async t => {
+  t.mock.method(Agent.prototype, 'generate', () => { throw Error('An exact journey needs no inference'); });
+  const text = ['1. 检查「设备列表」可见。','2. 等待人工「连接指定测试硬件」直到看到「设备详情」。','3. 检查「硬件型号」可见。'].join('\n');
+  const full = await planChat({...android,text});
+  assert.deepEqual(full.cases?.map(c => c.steps.map(s => s.action)), [['assertVisible','handoff','assertVisible']]);
+  for (const platform of ['ios','android'] as const) {
+    const source = '## HW-001 · 核对已连接硬件的型号\n起点处理：若已在「设备详情」，跳过准备步骤。\n' + text;
+    const plan = await planChatMaterials({...android,platform,text:'',files:[{name:'case.md',status:'read',text:source}]},
+      false,'focused',[{id:'HW-001',title:'核对已连接硬件的型号',text:source,sourceName:'case.md:1'}]);
+    assert.deepEqual(plan.cases?.map(c => c.steps.map(s => s.action)), [['handoff','assertVisible']]);
+    const handoff = plan.cases![0].steps[0];
+    assert.ok(handoff.action === 'handoff' && !handoff.verifyAction && handoff.prompt.includes('设备列表'));
+  }
+});
+
 test('numbered independent checks stay in separate cases', async (context) => {
   context.mock.method(Agent.prototype, 'generate', () => { throw new Error('No model call expected'); });
   const result = await planChat({ ...android, text: '1. 检查「不存在」可见\n2. 检查「手机号」可见' });

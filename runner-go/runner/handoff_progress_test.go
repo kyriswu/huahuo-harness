@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"image"
 	"strings"
@@ -116,12 +117,14 @@ func TestChangedHandoffRechecksOriginalCondition(t *testing.T) {
 				j := journal(h, independent, next)
 				phone := &progressPhone{dynamic: tc.want == "inconclusive"}
 				phone.foreground = fixtureApp
+				fullImage := fixturePNG(t)
+				phone.screenshot = func() ([]byte, error) { return fullImage, nil }
 				phone.state = map[string]string{"next": "go", "version": "Fixture A"}
 				phone.tap = func(context.Context, string) error { phone.state["details"] = "ok"; return nil }
 				phone.layout = HandoffLayout{Marks: []string{"form", "send"}, InProgress: true}
 				var start time.Time
 				var opens, observes int
-				ex := Executor{Store: recoveryStore(t), Handoff: func(_ context.Context, id, mode string) (protocol.Handoff, int64, error) {
+				ex := Executor{Screenshots: true, Store: recoveryStore(t), Handoff: func(_ context.Context, id, mode string) (protocol.Handoff, int64, error) {
 					h, now := challengeReceipt(&j, mode)
 					if mode == "observe" {
 						observes++
@@ -143,6 +146,9 @@ func TestChangedHandoffRechecksOriginalCondition(t *testing.T) {
 					t.Fatalf("result=%+v err=%v opens=%d", result, err, opens)
 				}
 				if tc.want == "inconclusive" {
+					if !bytes.Equal(result.Screenshot, fullImage) {
+						t.Fatal("expected the whole in-app image in the report")
+					}
 					var later bool
 					for _, ev := range j.Events {
 						if ev.StepID == h.ID && strings.Contains(ev.Message, "「version」") {

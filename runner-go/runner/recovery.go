@@ -945,6 +945,9 @@ func (r stepRecovery) findInApp(ctx context.Context, timeout time.Duration, expe
 		// A completed negative observation can fail an assertion. A timeout or
 		// unreadable tree cannot, even if the visual budget is exhausted.
 		lastObservation := err
+		if err := r.executor.append(r.journal, "recovery", r.step.ID, "本轮读取未能定位步骤目标，正在检查可用的恢复方式。", false); err != nil {
+			return nil, err
+		}
 		assessment, err := r.assess(ctx, "missing-target", nil)
 		if errors.Is(err, errSeenRecoveryScene) {
 			if !r.canRecheckScene() {

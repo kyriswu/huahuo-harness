@@ -186,6 +186,13 @@ function markdownTableCases(
     tableCase(header, row, sourceName ? `${sourceName}:${row.number}` : `消息第 ${row.number} 行`, context)));
 }
 
+// A numbered handoff followed by a check on its resulting page is one journey.
+export function continuesAfterHandoff(text: string) {
+  const items = text.split(/\r?\n/).map(line => /^\s*\d+[.、)）]\s*(.+)/u.exec(line)?.[1]).filter((line): line is string => Boolean(line));
+  const index = items.findIndex(line => /^(?:等待人工|请求人工)\s*「/u.test(line));
+  return index >= 0 && items.slice(index + 1).some(line => /^(?:检查|核对|验证|断言|等待|点击|然后|接着)/u.test(line));
+}
+
 function textCases(text: string, sourceName?: string, includeUnstructured = true): Material[] | undefined {
   const lines = sourceLines(text);
   const headings = lines.flatMap(({ line, code }, index) => {
@@ -233,6 +240,7 @@ function textCases(text: string, sourceName?: string, includeUnstructured = true
   const minIndent = Math.min(...items.map(({ indent }) => indent));
   const top = items.filter(({ indent }) => indent === minIndent);
   const explicit = /^(?:\*\*)?(?:测试用例|用例|场景|test case|case)\s*(?:[:：#]|\d|[A-Z]+-)/i;
+  if (continuesAfterHandoff(text)) return [{text, sourceName}];
   const verification = /^(?:检查|确认|验证|核对|断言|等待)/;
   const completeAssertion = /^(?!先).*(?:是否|应当|应该).*(?:显示|可见|存在|出现)/;
   if (top.length > 1 && (top.every(({ title }) => explicit.test(title)) || (

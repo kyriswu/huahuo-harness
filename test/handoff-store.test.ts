@@ -61,6 +61,31 @@ test('home shows a blocking overlay on the original handoff and restores the sig
   assert.deepEqual(store.listHandoffs()[0], original);
 });
 
+test('step evidence keeps actual receipts scoped to this run and future steps as plans', t => {
+  const {store} = fixture(t);
+  const plan = job('step-evidence', ['outside','first','second','current','next','last','beyond'].map(id =>
+    ({id, action: 'assertVisible', target: {using:'accessibility id',value:id}})));
+  store.enqueue(plan);
+  const claim = store.claim(nodeId, [hardwareHash], [], false, true)!;
+  for (const [index, id] of ['outside','first','second','current'].entries()) {
+    assert.ok(store.appendEvent(nodeId, plan.runId, claim.leaseToken,
+      {kind: id === 'current' ? 'recovery' : 'step', sequence:index + 1, stepId:id, message:'已核对 ' + id}));
+  }
+  for (let i = 5; i <= 15; i++) assert.ok(store.appendEvent(nodeId, plan.runId, claim.leaseToken,
+    {kind:'recovery', sequence:i, stepId:'current', message:'正在复核，验证码：123456'}));
+  const records = store.stepObservations(plan.runId, 'current');
+  assert.equal(records.length, 12);
+  assert.equal(records.at(-1)?.sequence, 15);
+  assert.deepEqual(store.stepObservations('different-run', 'current'), []);
+  const nearby = store.nearbyStepEvidence(plan, 'current')!;
+  assert.deepEqual(nearby.map(s => [s.id,s.position]), [['first',-2],['second',-1],['current',0],['next',1],['last',2]]);
+  assert.equal(nearby[0]?.observations.at(-1)?.kind, 'step');
+  assert.equal(nearby[2]?.observations.length, 8);
+  assert.doesNotMatch(JSON.stringify(nearby), /123456/);
+  assert.deepEqual(nearby[3]?.observations, []);
+  assert.deepEqual(nearby[4]?.observations, []);
+});
+
 test('human handoff protocol is bounded and only new runners claim it', (t) => {
   const { store } = fixture(t);
   const { waitMs, ...defaults } = step;

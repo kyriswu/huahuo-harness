@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { batchCaseSchema, businessContextSchema, isRecoveryNavigationLabel, jobStepSchema, publicDocumentScreenshotSchema, stateOnlyIssue, type BatchCase, type JobStep, type Locator, type Platform } from '../shared/protocol.js';
 import { caseNoteSchema, type ChatCaseDocumentNotes, type ChatCaseScope } from './chat-case-document.js';
 import type { ChatFile } from './chat-files.js';
-import { splitChatMaterials, type MaterialCase } from './chat-materials.js';
+import { continuesAfterHandoff, splitChatMaterials, type MaterialCase } from './chat-materials.js';
 import { mentionsSystemSurface, readSystemSurface, systemDecisionControl, systemSurfaceIssue, type CaseSurface } from './case-system-surface.js';
 
 type ChatInput = {
@@ -204,7 +204,7 @@ function phoneLoginWithChecks(input: ChatInput, text: string, index: number, sou
     index, input, text, source, source, sourceName, handoff);
 }
 
-const liveStateInstruction = '按用例目标区分操作经过和结果状态。起始页、空字段的占位文字只在用例明确要求检查时才是断言。用例要求从特定状态实际完成操作时，采用素材中已证实且填写后仍可辨认的起点和结束标志。若需本人先回到起点，使用现有 handoff 等到该标志出现，再进入原操作。现场已经满足业务目标时，检查已有证据能证明哪一步；不能据此推断发生了哪次提交。handoff 需要检验本次操作经过时填 verifyAction=true，只需达到某个状态时省略。如果用例明确要求核对起点，且素材给出同一稳定控件 ID 的起止文字，则在 handoff 前紧邻设置起点 assertText，并在 handoff.expectedText 填写结束文字。保留后续独立断言。本人操作只提示剩余事项，保留已填对的数据，账号不明时先核对。';
+const liveStateInstruction = '按用例目标区分操作经过和结果状态。同一目标的准备、操作和后续检查保留在同一条用例里。若输入说明可以复用已有状态且只验证到达后的页面，把入口定位和准备操作写进已有 handoff 的操作说明，用材料确认的唯一目的页标志作完成条件，verifyAction=false。已在目的页时直接核实后续断言；起点或操作本身属于测试目标时保留相应断言和操作证据。代码里的路由守卫和控件标志可帮助选择检查点；实际完成依赖该设备上的证据。起始页、空字段的占位文字只在用例明确要求检查时才是断言。用例要求从特定状态实际完成操作时，采用素材中已证实且填写后仍可辨认的起点和结束标志。若需本人先回到起点，使用现有 handoff 等到该标志出现，再进入原操作。现场已经满足业务目标时，检查已有证据能证明哪一步；不能据此推断发生了哪次提交。handoff 需要检验本次操作经过时填 verifyAction=true，只需达到某个状态时省略。如果用例明确要求核对起点，且素材给出同一稳定控件 ID 的起止文字，则在 handoff 前紧邻设置起点 assertText，并在 handoff.expectedText 填写结束文字。保留后续独立断言。本人操作只提示剩余事项，保留已填对的数据，账号不明时先核对。';
 const contextInstruction = 'businessContext 只记录与本条用例相关的目标、通过条件和产品规则。goal 和 passCondition 从本条原文逐字摘录；没有明确表述时返回 null。rules 逐条引用明确的产品要求或该型号的操作说明，text 必须是完整原句，保留适用条件和否定词，source 使用对应文件名、当前用例来源或「本条用例」。资料未给规则就填 []。相邻用例、受测状态、执行历史不是本条的业务规则。';
 
 function hasRuleQuote(material: string, quote: string) {
@@ -253,6 +253,20 @@ function caseBusinessContext(candidate: DraftCase, material: string, files: Chat
 
 function compileCase(candidate: DraftCase, index: number, input: ChatInput, requested: string, safetyContext = requested,
   caseMaterial = requested, sourceName?: string, phoneHandoff?: DraftStep): BatchCase {
+  // A declared destination can replace preparation only. Keep every assertion after the handoff.
+  const reuse = /^\s*(?:[-*]\s*)?(?:起点处理|备注)\s*[:：]\s*(?:若|如果)(?:手机)?已(?:在|进入|显示|出现)\s*「([^」\n]+)」[，,]\s*(?:可)?跳过(?:前置|准备|入口)(?:步骤|检查)[。.]?\s*$/mu.exec(caseMaterial);
+  if (reuse) {
+    const at = candidate.steps.findIndex(s => s.action === 'handoff' && s.target.value === reuse[1]);
+    const preparation = candidate.steps.slice(0, at);
+    if (at >= 0 && preparation.every(s => s.action === 'assertVisible' || s.action === 'wait')) {
+      const boundary = candidate.steps[at]!;
+      if (boundary.verifyAction !== true && boundary.prompt) {
+        const cues = preparation.map(s => '「' + s.target.value + '」').join('、');
+        const prompt = (cues ? '如仍在准备页，先核对' + cues + '。' : '') + boundary.prompt;
+        if (prompt.length <= 400) candidate = {...candidate, steps: [{...boundary, prompt, verifyAction:false}, ...candidate.steps.slice(at + 1)]};
+      }
+    }
+  }
   const asksForLogin = requestsPhoneLogin(requested) || requestsPhoneLogin(safetyContext);
   const hasHandoff = candidate.steps.some(({ action }) => action === 'handoff');
   if (asksForLogin && (!hasHandoff || candidate.steps.some(({ action }) => action === 'tap'))) return manualLoginCase(index, candidate.title, caseMaterial);
@@ -342,7 +356,7 @@ function compileCase(candidate: DraftCase, index: number, input: ChatInput, requ
 
 function readExactStep(clause: string): DraftStep | null {
   const line = clause.trim().replace(/^(?:(?:\d+[.、)]|[-*+])\s*)?(?:麻烦|帮我|请)?\s*(?:然后|接着|再|并且|并)?\s*/, '');
-  const handoff = line.match(/^(?:等待人工|请求人工)\s*「([^」]+)」\s*(?:直到(?:显示|可见|看到)?|完成后(?:显示|可见|看到))\s*「([^」]+)」$/);
+  const handoff = line.match(/^(?:等待人工|请求人工)\s*「(.+)」\s*(?:直到(?:显示|可见|看到)?|完成后(?:显示|可见|看到))\s*「([^」]+)」$/);
   if (handoff) {
     return draftStepSchema.safeParse({
       action: 'handoff', prompt: handoff[1], completionDescription: '页面显示「' + handoff[2] + '」', target: { using: 'text', value: handoff[2] }, expectedText: null, after: null,
@@ -421,7 +435,9 @@ export function systemSurfaceMaterial(input: ChatInput, text: string, index: num
 
 function literalCase(input: ChatInput): DraftCase | null {
   const text = input.text.trim();
-  const commands = splitClauses(text).filter((clause) => clause.trim() && !/^(?:请|先)?打开(?:无限)?花火(?:应用|App)?$/i.test(clause.trim()));
+  const clauses = continuesAfterHandoff(text) && text.split(/\r?\n/).filter(s => s.trim()).every(s => listItemPrefix.test(s.trim()))
+    ? text.split(/\r?\n/).map(s => s.trim().replace(/[。！？]+$/u, '')) : splitClauses(text);
+  const commands = clauses.filter((clause) => clause.trim() && !/^(?:请|先)?打开(?:无限)?花火(?:应用|App)?$/i.test(clause.trim()));
   const steps: DraftStep[] = [];
   for (const clause of commands) {
     const step = readExactStep(clause);
@@ -496,7 +512,7 @@ export function planChat(input: ChatInput): Promise<ChatPlan> {
 async function planSingleRequest(input: ChatInput): Promise<ChatPlan> {
   const text = input.text.trim();
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const listed = lines.length > 1 && lines.length <= 60 && lines.every((line) => listItemPrefix.test(line));
+  const listed = lines.length > 1 && lines.length <= 60 && lines.every((line) => listItemPrefix.test(line)) && !continuesAfterHandoff(text);
   const previous = input.history?.at(-1);
   const hasFiles = input.files.some((file) => file.status === 'read' && (file.text || file.image));
   const systemCase = !hasFiles && !listed ? systemSurfaceMaterial(input, text, 0) : undefined;
@@ -505,7 +521,7 @@ async function planSingleRequest(input: ChatInput): Promise<ChatPlan> {
   if (stateOnly) return formatPlan([stateOnly], stateOnly.title);
   const phoneCase = !listed && !hasFiles ? phoneLoginWithChecks(input, text, 0) : undefined;
   if (phoneCase) return formatPlan([phoneCase], phoneCase.title);
-  if (!listed && !splitClauses(text).some((line) => readExactStep(line)?.action === 'handoff') && (requestsPhoneLogin(text)
+  if (!listed && !continuesAfterHandoff(text) && !splitClauses(text).some((line) => readExactStep(line)?.action === 'handoff') && (requestsPhoneLogin(text)
     || (loginPageOnly.test(text) && previous && (previous.reply === manualLogin || requestsPhoneLogin(previous.text))))) {
     return { kind: 'answer', reply: manualLogin };
   }
@@ -620,7 +636,7 @@ function caseMaterialText(text: string) {
       return checks.length && checks.every(step => step?.action === 'assertVisible' || step?.action === 'assertText')
         ? [condition] : [line.trim()];
     }
-    if (setupLine.test(line) || /^\s*#{1,6}\s|^\s*(?:[-*]\s*)?(?:用例(?:编号|名称|标题|目标)?|测试目标|通过条件|产品规则|业务规则|前置条件|备注|描述|测试数据|模块|优先级)\s*[:：]/.test(line)) return [];
+    if (setupLine.test(line) || /^\s*#{1,6}\s|^\s*(?:[-*]\s*)?(?:用例(?:编号|名称|标题|目标)?|测试目标|通过条件|产品规则|业务规则|前置条件|起点处理|备注|描述|测试数据|模块|优先级)\s*[:：]/.test(line)) return [];
     return [line.replace(/^\s*(?:测试步骤|操作步骤|步骤|预期结果|预期|检查点)\s*[:：]\s*/, '').trim()].filter(Boolean);
   }).join('\n').trim();
 }
@@ -707,7 +723,7 @@ function localMaterialCase(input: ChatInput, text: string, index: number, source
   const phoneCase = phoneLoginWithChecks(input, text, index, source, title, sourceName);
   if (phoneCase) return phoneCase;
   const evidence = [title, source].filter(Boolean).join('\n');
-  const explicitHandoff = splitClauses(text).some((line) => readExactStep(line)?.action === 'handoff');
+  const explicitHandoff = continuesAfterHandoff(text) || splitClauses(text).some((line) => readExactStep(line)?.action === 'handoff');
   if (!explicitHandoff && (requestsPhoneLogin(text) || requestsPhoneLogin(source) || phoneLoginFollowUp(input))) return manualLoginCase(index, title, source);
   const metadata = { caseId: 'case-' + (index + 1), title: title || text.split('\n')[0].slice(0, 120) || '待补充用例',
     sourceText: safeMaterialText(source).slice(0, 8_000) };
