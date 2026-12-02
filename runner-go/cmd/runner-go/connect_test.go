@@ -16,6 +16,30 @@ import (
 
 const testEnrollment = "c50bc7c7-35db-40d2-b8e7-cb8b8c1c0d72"
 
+func TestVisionRecoveryDefaultsToSharedTest(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		enabled   bool
+	}{
+		{"shared test", `{"cloudUrl":"https://harness.hzkeyouxiang.cn/"}`, true},
+		{"local", `{}`, false},
+		{"another server", `{"cloudUrl":"https://qa.example.test"}`, false},
+		{"explicit opt-out", `{"cloudUrl":"https://harness.hzkeyouxiang.cn","visionRecovery":false}`, false},
+		{"explicit opt-in", `{"cloudUrl":"https://qa.example.test","visionRecovery":true}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := os.WriteFile(path, []byte(tc.raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := readConfig(path)
+			if err != nil || cfg.visionRecoveryEnabled() != tc.enabled {
+				t.Fatalf("effective vision recovery should be %t, config error %v", tc.enabled, err)
+			}
+		})
+	}
+}
+
 func TestConnectOpensTeamApprovalOnceThenReusesLocalBinding(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runner", "config.json")
 	var approved atomic.Bool

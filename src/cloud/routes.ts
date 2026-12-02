@@ -26,6 +26,7 @@ import { apkPublisherGuide } from './apk-publisher-guide.js';
 import { chatRequestSchema, HarnessChat } from './chat.js';
 import { desktopReleaseHeaders, serveDesktopRelease } from './desktop-release.js';
 import { normalizeCases } from './normalize.js';
+import { visionRecoveryEnabled } from './model-selection.js';
 import { assessPermissionScreen, permissionVisionRequestSchema } from './permission-vision.js';
 import { batchTimingFields, caseReportEvidence, renderBatchReport, runTimingFields, writeBatchReport } from './report.js';
 import { HarnessStore, StaleInventory, StoreConflict } from './store.js';
@@ -1090,7 +1091,7 @@ export const harnessRoutes = [
     if (privateHandoffTask(current.step)) return wait();
     const png = Buffer.from(input.screenshot, 'base64');
     if (!png.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return json({ error: 'Invalid PNG' }, 400);
-    if (process.env.HARNESS_VISION_RECOVERY !== '1') return wait();
+    if (!visionRecoveryEnabled()) return wait();
     const memory = getCaseMemory();
     const digest = createHash('sha256').update(png).digest('hex');
     const { job, step } = current;

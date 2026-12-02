@@ -47,7 +47,7 @@ type config struct {
 	IOSAppID                 string                      `json:"iosAppId"`
 	IOSWDA                   map[string]string           `json:"iosWDA"`
 	EmulatorID               string                      `json:"androidEmulatorId"`
-	VisionRecovery           bool                        `json:"visionRecovery"`
+	VisionRecovery           *bool                       `json:"visionRecovery"`
 	Screenshots              bool                        `json:"allowScreenshots"`
 }
 
@@ -70,17 +70,20 @@ func readConfig(path string) (config, error) {
 		}
 	} else {
 		cfg = config{
-			CloudURL:       os.Getenv("HARNESS_CLOUD_URL"),
-			NodeID:         os.Getenv("HARNESS_NODE_ID"),
-			Token:          os.Getenv("HARNESS_RUNNER_TOKEN"),
-			StateDir:       os.Getenv("HARNESS_RUNNER_STATE"),
-			AAPT2Path:      os.Getenv("HARNESS_AAPT2_PATH"),
-			ADBPath:        os.Getenv("HARNESS_ADB_PATH"),
-			AndroidAppID:   os.Getenv("HARNESS_ANDROID_APP_ID"),
-			IOSAppID:       os.Getenv("HARNESS_IOS_APP_ID"),
-			EmulatorID:     os.Getenv("HARNESS_ANDROID_EMULATOR_ID"),
-			VisionRecovery: os.Getenv("HARNESS_VISION_RECOVERY") == "1",
-			Screenshots:    os.Getenv("HARNESS_ALLOW_SCREENSHOTS") == "1",
+			CloudURL:     os.Getenv("HARNESS_CLOUD_URL"),
+			NodeID:       os.Getenv("HARNESS_NODE_ID"),
+			Token:        os.Getenv("HARNESS_RUNNER_TOKEN"),
+			StateDir:     os.Getenv("HARNESS_RUNNER_STATE"),
+			AAPT2Path:    os.Getenv("HARNESS_AAPT2_PATH"),
+			ADBPath:      os.Getenv("HARNESS_ADB_PATH"),
+			AndroidAppID: os.Getenv("HARNESS_ANDROID_APP_ID"),
+			IOSAppID:     os.Getenv("HARNESS_IOS_APP_ID"),
+			EmulatorID:   os.Getenv("HARNESS_ANDROID_EMULATOR_ID"),
+			Screenshots:  os.Getenv("HARNESS_ALLOW_SCREENSHOTS") == "1",
+		}
+		if value := os.Getenv("HARNESS_VISION_RECOVERY"); value != "" {
+			enabled := value == "1"
+			cfg.VisionRecovery = &enabled
 		}
 	}
 	if path == "" {
@@ -130,6 +133,13 @@ func readConfig(path string) (config, error) {
 		return cfg, errors.New("invalid approved app ID")
 	}
 	return cfg, nil
+}
+
+func (cfg config) visionRecoveryEnabled() bool {
+	if cfg.VisionRecovery != nil {
+		return *cfg.VisionRecovery
+	}
+	return strings.TrimRight(cfg.CloudURL, "/") == teamCloud
 }
 
 // Apply packaged tools as defaults so an existing private config can move with the app.
@@ -283,7 +293,7 @@ func executeMonitored(args []string, menu *runner.MenuMonitor, watch func(contex
 		}
 		allowed[id] = true
 	}
-	service := runner.Service{AllowedHardware: allowed, Drivers: drivers, NodeName: host, Screenshots: cfg.Screenshots, Vision: cfg.VisionRecovery, AppIDs: map[string]string{
+	service := runner.Service{AllowedHardware: allowed, Drivers: drivers, NodeName: host, Screenshots: cfg.Screenshots, Vision: cfg.visionRecoveryEnabled(), AppIDs: map[string]string{
 		protocol.Android: cfg.AndroidAppID, protocol.IOS: cfg.IOSAppID,
 	}, Builds: make(map[string]runner.VersionBuildPreparer)}
 	if hasCoreDevice && cfg.IOSAppID != "" {

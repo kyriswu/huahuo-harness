@@ -13,3 +13,8 @@ export function harnessModels(env: NodeJS.ProcessEnv = process.env) {
   const utility = vision ? env.HARNESS_UTILITY_MODEL?.trim() || utilityDefault : undefined;
   return { planner, vision, utility };
 }
+
+export function visionRecoveryEnabled(env: NodeJS.ProcessEnv = process.env) {
+  const configured = env.HARNESS_VISION_RECOVERY;
+  return configured === undefined ? env.HUAHUO_AUTH_ENVIRONMENT === 'test' : configured === '1';
+}

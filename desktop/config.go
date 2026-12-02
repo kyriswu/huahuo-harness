@@ -42,7 +42,7 @@ type runnerConfig struct {
 	IOSManagedWDA            map[string]managedWDAConfig `json:"iosManagedWDA,omitempty"`
 	EmulatorID               string                      `json:"androidEmulatorId,omitempty"`
 	Screenshots              bool                        `json:"allowScreenshots,omitempty"`
-	VisionRecovery           bool                        `json:"visionRecovery,omitempty"`
+	VisionRecovery           *bool                       `json:"visionRecovery,omitempty"`
 	DesktopUpdateTeamID      string                      `json:"desktopUpdateTeamId,omitempty"`
 	AndroidWirelessHardware  []string                    `json:"androidWirelessHardware,omitempty"`
 	AndroidWirelessPairs     []wirelessPairConfig        `json:"androidWirelessPairs,omitempty"`

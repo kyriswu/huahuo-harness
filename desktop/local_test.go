@@ -87,7 +87,8 @@ func TestLocalSettingsAccessAndCredentialStorage(t *testing.T) {
 	}
 
 	config.AAPT2Path = "/test/aapt2"
-	config.VisionRecovery = true
+	visionRecovery := false
+	config.VisionRecovery = &visionRecovery
 	config.DesktopUpdateTeamID = "ABC123DE45"
 	config.AndroidOSSAllowedOrigins = []string{"https://builds.example.test", "https://builds2.example.test"}
 	config.AndroidOSSCacheMiB = 444
@@ -98,7 +99,7 @@ func TestLocalSettingsAccessAndCredentialStorage(t *testing.T) {
 	}
 	want(request("POST", "wails://localhost/local/settings", h.key, "", `{"cloudUrl":"https://qa.example.test","nodeId":"updated"}`), 200)
 	prior, err := readConfig(configPath)
-	if err != nil || prior.Token != secret || prior.NodeID != "updated" || prior.AAPT2Path != "/test/aapt2" || !prior.VisionRecovery || prior.DesktopUpdateTeamID != "ABC123DE45" ||
+	if err != nil || prior.Token != secret || prior.NodeID != "updated" || prior.AAPT2Path != "/test/aapt2" || prior.VisionRecovery == nil || *prior.VisionRecovery || prior.DesktopUpdateTeamID != "ABC123DE45" ||
 		prior.AndroidOSSCacheMiB != 444 || !slices.Equal(prior.AndroidOSSAllowedOrigins, config.AndroidOSSAllowedOrigins) ||
 		!slices.Equal(prior.AndroidWirelessHardware, config.AndroidWirelessHardware) || !slices.Equal(prior.AndroidWirelessPairs, config.AndroidWirelessPairs) {
 		t.Fatal("updating settings dropped existing private configuration")

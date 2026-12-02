@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   casePermissionSchema, hardwareHashSchema, idSchema, jobResultSchema, leaseSchema, type CasePermission, type Platform,
 } from '../shared/protocol.js';
-import { harnessModels } from './model-selection.js';
+import { harnessModels, visionRecoveryEnabled } from './model-selection.js';
 
 export const permissionVisionRequestSchema = leaseSchema.extend({
   stepId: idSchema, deviceId: hardwareHashSchema, capturedAt: z.number().int().positive(),
@@ -52,7 +52,7 @@ export async function assessPermissionScreen(input: z.output<typeof permissionVi
   const scopes = authorizedScopes(permission.choice);
   const known = input.buttons.map(nativeScope);
   const model = harnessModels().vision;
-  if (process.env.HARNESS_VISION_RECOVERY !== '1' || !model?.startsWith('openai/') || !process.env.OPENAI_API_KEY) return abstain;
+  if (!visionRecoveryEnabled() || !model?.startsWith('openai/') || !process.env.OPENAI_API_KEY) return abstain;
   if (input.buttons.some(label => instructionText.test(label)) || new Set(input.buttons).size !== input.buttons.length ||
     !known.some(scope => scope === 'unknown' || scopes.some(allowed => allowed === scope))) return abstain;
   const agent = new Agent({

@@ -1,4 +1,4 @@
-import { harnessModels } from './model-selection.js';
+import { harnessModels, visionRecoveryEnabled } from './model-selection.js';
 import { createHash } from 'node:crypto';
 import type { CaseNotes } from './agent-memory.js';
 import { consultCaseSupervisor, reviewConflictingEvidence, reviewScene } from './case-supervisor.js';
@@ -170,7 +170,7 @@ export async function assessDeviceScreen(
 ): Promise<VisualAssessment> {
   const started = performance.now();
   const configured = harnessModels().vision;
-  if (process.env.HARNESS_VISION_RECOVERY !== '1' || !configured?.startsWith('openai/') || !process.env.OPENAI_API_KEY) {
+  if (!visionRecoveryEnabled() || !configured?.startsWith('openai/') || !process.env.OPENAI_API_KEY) {
     return unavailable(request, '当前未启用截图辅助。');
   }
   if (Buffer.from(request.screenshot.slice(0, 12), 'base64').subarray(0, 8).toString('hex') !== validPng) {
@@ -225,7 +225,8 @@ export async function assessDeviceScreen(
     if (checkAlignment && proposal.goalMismatch && proposal.decision !== 'handoff' && primary.disposition !== 'pairing-button'
       && (primary.decision === proposal.decision || proposal.decision === 'review')) {
       const review = await reviewFrame(signal, started, {screenshot:request.screenshot, context, proposed:primary});
-      const reason = review ? modelSafeText(review.reason) : (primary.disposition === 'needs-review' ? primary.reason : '当前画面与本步预期不一致，尚未核实原目标。');
+      const reason = review ? modelSafeText(review.reason).slice(0, 320) + '（复核 Agent 已核对）'
+        : (primary.disposition === 'needs-review' ? primary.reason : '当前画面与本步预期不一致，尚未核实原目标。');
       if (review?.decision === 'keep') return {...primary, reason};
       if (review?.decision === 'wait') return {decision:'wait', reason};
       if (review?.decision === 'navigate' && review.label && actions.navigation.includes(review.label)) {
@@ -280,7 +281,7 @@ export async function assessHandoffScreen(input: HandoffVisionRequest, step: Ext
   const started = performance.now();
   const configured = harnessModels().vision;
   const wait = { decision: 'wait' as const, cue: 'wait' as const, reason: handoffVisionGuidance.wait };
-  if (process.env.HARNESS_VISION_RECOVERY !== '1' || !configured?.startsWith('openai/') || !process.env.OPENAI_API_KEY) return wait;
+  if (!visionRecoveryEnabled() || !configured?.startsWith('openai/') || !process.env.OPENAI_API_KEY) return wait;
   if (privateHandoffTask(step)) return wait;
   const previous = runtime.earlierSuggestions?.at(-1);
   const canReview = !!(previous && runtime.observationDigest);

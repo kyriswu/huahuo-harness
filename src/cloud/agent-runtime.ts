@@ -1,4 +1,4 @@
-import { harnessModels } from './model-selection.js';
+import { harnessModels, visionRecoveryEnabled } from './model-selection.js';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -22,7 +22,7 @@ const model = process.env.OPENAI_API_KEY && vision?.startsWith('openai/') ? visi
 const summaryModel = model && utility?.startsWith('openai/') ? utility as `openai/${string}` : undefined;
 const memory = new CaseAgentMemory({ storage: agentStorage, model: summaryModel });
 export const getCaseAgentMemory = () => memory;
-export const caseSupervisor = model && process.env.HARNESS_VISION_RECOVERY === '1'
+export const caseSupervisor = model && visionRecoveryEnabled()
   ? createCaseSupervisor({ model, routingModel:summaryModel, dbPath: stateFile || ':memory:' }) : undefined;
 if (caseSupervisor) setCaseSupervisor(caseSupervisor);
 

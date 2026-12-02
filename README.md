@@ -102,7 +102,7 @@ iPhone 通过 CoreDevice 监听锁定通知，并分别上报是否需要密码�
 
 配置 `OPENAI_API_KEY` 和 `HARNESS_PLANNER_MODEL=openai/gpt-6.1-terra` 后，Terra 负责把复杂需求和图片整理成用例。后台先显示可执行草稿，操作员核对并确认后才下发给可用设备。对话显示进度、逐条结果和可下载报告。未映射的条目随批次记录。结构化下发仍可使用批次 API。
 
-在云端和 Mac 执行器同时设置 `HARNESS_VISION_RECOVERY=1`，可在规则无法处理的界面中断时请求截图辅助，使用 `HARNESS_VISION_MODEL` 或规划模型。新版 Go Runner 在当前步骤受阻时可以连续截图判断，新用例默认每步最多 3 次恢复，任务可降低上限或设为 0。Runner 每次只尝试一个动作，例如等待、关闭已核对的弹窗或点按已确认的页面入口，随后重读真机控件。当前步骤原有的断言仍是完成条件。早期 Runner 沿用单轮截图判断。若仍失败，原因归入当前用例。只有操作结果无法确认时才暂停整个设备上的批次。截图仅用于这次辅助判断，报告截图另由 `HARNESS_ALLOW_SCREENSHOTS` 控制。
+共享 test 的云端和绑定到该站点的 Mac Runner 默认开启视觉恢复。其他环境可以在云端和源代码版 Runner 设置 `HARNESS_VISION_RECOVERY=1`，或在使用私有配置文件的 Runner 设置 `visionRecovery: true`。显式设为 `0` 或 `false` 可以关闭。Runner 在规则无法处理的界面中断时请求截图辅助，使用 `HARNESS_VISION_MODEL` 或规划模型，新用例默认每步最多 3 次恢复。Runner 每轮只尝试一个动作，例如等待、关闭已核对的弹窗或点按已确认的页面入口，随后按原断言重读真机控件。报告截图另由 `HARNESS_ALLOW_SCREENSHOTS` 控制。
 
 视觉判断默认沿用规划模型。用 `HARNESS_UTILITY_MODEL` 配置只读提取和摘要模型，默认 `openai/gpt-5.4-mini`。现场需要决定下一步时使用主模型，再由 Runner 核对原步骤和设备状态后执行。在测试对话中可单独提问，例如「只提取截图里的文字」或「只做日志摘要」。这类请求直接返回文字；同一条请求还要求判断通过条件或选择恢复动作时，走主模型。
 

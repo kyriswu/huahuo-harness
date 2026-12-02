@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { harnessModels } from '../src/cloud/model-selection.js';
+import { harnessModels, visionRecoveryEnabled } from '../src/cloud/model-selection.js';
+
+test('shared test defaults to vision recovery and an explicit override wins', () => {
+  assert.equal(visionRecoveryEnabled({}), false);
+  assert.equal(visionRecoveryEnabled({ HUAHUO_AUTH_ENVIRONMENT: 'production' }), false);
+  assert.equal(visionRecoveryEnabled({ HUAHUO_AUTH_ENVIRONMENT: 'test' }), true);
+  assert.equal(visionRecoveryEnabled({ HUAHUO_AUTH_ENVIRONMENT: 'test', HARNESS_VISION_RECOVERY: '0' }), false);
+  assert.equal(visionRecoveryEnabled({ HARNESS_VISION_RECOVERY: '1' }), true);
+});
 
 test('a provider key or a utility override alone does not turn on planning, screenshot analysis or summaries', () => {
   const off = { planner: undefined, vision: undefined, utility: undefined };
