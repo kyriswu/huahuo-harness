@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const operation = readFileSync(new URL('./deploy-test.sh', import.meta.url), 'utf8').trimEnd() + '\n';
+const operation = readFileSync(new URL('./import-image.sh', import.meta.url), 'utf8').trimEnd() + '\n'
+  + readFileSync(new URL('./deploy-test.sh', import.meta.url), 'utf8').trimEnd() + '\n';
 const operationHash = createHash('sha256').update(operation).digest('hex');
-const image = process.env.HARNESS_RELEASE_IMAGE;
 const revision = process.env.GITHUB_SHA;
-if (!/^huahuoai-docker-hub-registry(?:-vpc)?\.cn-beijing\.cr\.aliyuncs\.com\/huahuo\/huahuo-harness@sha256:[a-f0-9]{64}$/.test(image || '')
-  || !/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('INVALID_TEST_RELEASE');
+if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('INVALID_TEST_RELEASE');
+const transfer = JSON.parse(readFileSync(process.env.HARNESS_TRANSFER_FILE, 'utf8'));
+if (!/^[a-f0-9]{64}$/.test(transfer.sha || '')) throw new Error('INVALID_TRANSFER');
 if (!process.env.ALIYUN_CONFIG_PATH) throw new Error('RAM_PROFILE_MISSING');
 const instance = 'i-2zeaydxol26pp3dxg1ak';
 const cluster = 'c9a2fc630daa742ee85b5d0e2e7bbbaac';
@@ -81,7 +82,7 @@ base64 -w0 "$d/transfer.crt"
     '--PrivateIpAddress', 'true', '--TemporaryDurationMinutes', '30']);
   if (typeof access.config !== 'string') throw new Error('TEMPORARY_KUBECONFIG_MISSING');
   const sealed = spawnSync('openssl', ['smime', '-encrypt', '-binary', '-aes256', '-outform', 'DER', certPath], {
-    input: JSON.stringify({ kubeconfig: access.config }), maxBuffer: 1_000_000,
+    input: JSON.stringify({ kubeconfig: access.config, transfer }), maxBuffer: 1_000_000,
   });
   if (sealed.status !== 0) throw new Error('KUBECONFIG_SEAL_FAILED');
   if (cancelled) throw new Error('TRIAL_CANCELLED');
@@ -91,12 +92,13 @@ umask 077
 dir='${remote}'
 printf '%s' '${sealed.stdout.toString('base64')}' | base64 -d | openssl smime -decrypt -inform DER -recip "$dir/transfer.crt" -inkey "$dir/transfer.key" -out "$dir/bundle.json"
 jq -er '.kubeconfig' "$dir/bundle.json" > "$dir/kubeconfig"
+jq -e '.transfer' "$dir/bundle.json" > "$dir/transfer.json"
 rm -f "$dir/transfer.key" "$dir/transfer.crt" "$dir/bundle.json"
 [ "$(/usr/bin/kubectl --kubeconfig="$dir/kubeconfig" config view --minify -o jsonpath='{.clusters[0].cluster.server}')" = '${server}' ]
 [ "$(/usr/bin/kubectl --kubeconfig="$dir/kubeconfig" get namespace ns-applications -o jsonpath='{.status.phase}')" = Active ]
 k() { /usr/bin/kubectl --kubeconfig="$dir/kubeconfig" "$@"; }
 printf '%s  %s\\n' '${operationHash}' "$dir/operation.sh" | sha256sum --check --status
-export KUBECONFIG="$dir/kubeconfig" HARNESS_RELEASE_IMAGE='${image}' GITHUB_SHA='${revision}' GITHUB_STEP_SUMMARY="$dir/summary"
+export KUBECONFIG="$dir/kubeconfig" GITHUB_SHA='${revision}' GITHUB_STEP_SUMMARY="$dir/summary"
 ln -s /usr/bin/kubectl "$dir/kubectl"
 cd "$dir"
 source "$dir/operation.sh"
@@ -114,7 +116,7 @@ printf 'Harness test release verified\n'
       await onNode(`#!/bin/bash
 set -eu
 d='${remote}'
-rm -f -- "$d/kubectl" "$d/summary" "$d/transfer.key" "$d/transfer.crt" "$d/kubeconfig" "$d/bundle.json" "$d/operation.sh"
+rm -f -- "$d/image.tar.gz" "$d/image.tar" "$d/download.cfg" "$d/regctl.json" "$d/import-errors" "$d/transfer.json" "$d/kubectl" "$d/summary" "$d/transfer.key" "$d/transfer.crt" "$d/kubeconfig" "$d/bundle.json" "$d/operation.sh"
 rmdir -- "$d"
 [ ! -e "$d" ]
 `, 'huahuo-harness-release-session-cleanup');

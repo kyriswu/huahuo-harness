@@ -6,7 +6,7 @@ PR 及 main、test 分支推送触发 Harness CI。后台执行锁文件安装�
 
 测试环境发布从 main 手动触发 Test Harness release。它要求同一 main 提交的 push CI 成功，构建 ARM64 镜像，以提交 SHA 命名并按镜像摘要部署。
 
-GitHub 的 test Environment 限制为 main 分支，并保存 ALIYUN_ACCESS_KEY_ID 和 ALIYUN_ACCESS_KEY_SECRET 两个 Secrets。工作流每次运行获取临时 ACR 登录令牌和 30 分钟集群配置，经现有 ECS 发布服务器访问内网 ACK。集群配置使用临时证书加密传输，结束时删除临时文件。
+GitHub 的 test Environment 限制为 main 分支，并保存 ALIYUN_ACCESS_KEY_ID 和 ALIYUN_ACCESS_KEY_SECRET 两个 Secrets。工作流经现有私有 OSS 中转镜像，每次运行获取临时 ACR 登录令牌和 30 分钟集群配置，再由现有 ECS 导入内网镜像仓库并访问 ACK。集群配置使用临时证书加密传输，结束时删除临时文件和 OSS 中转对象。
 
 发布前核对团队测试环境并确认没有待执行或执行中的用例，发布后检查健康状态和鉴权设备列表，失败时恢复原镜像。
 

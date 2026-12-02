@@ -37,28 +37,23 @@ jobs:
           ALIYUN_ACCESS_KEY_ID: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
           ALIYUN_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_ACCESS_KEY_SECRET }}
         run: node scripts/release/configure-cloud.mjs
-      - name: Build and publish immutable test image
+      - name: Install locked image-transfer dependencies
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Build and stage immutable test image
         run: |
           set -euo pipefail
-          umask 077
-          export DOCKER_CONFIG="$(mktemp -d)"
-          auth="$(mktemp)"
-          trap 'rm -rf "$DOCKER_CONFIG"; rm -f "$auth"' EXIT
-          aliyun cr GetAuthorizationToken --InstanceId cri-mh4e8xf8s1418j8u --region cn-beijing --config-path "$ALIYUN_CONFIG_PATH" --profile harness-release > "$auth"
-          user="$(jq -er '.TempUsername' "$auth")"
-          password="$(jq -er '.AuthorizationToken' "$auth")"
-          echo "::add-mask::$password"
-          registry=huahuoai-docker-hub-registry.cn-beijing.cr.aliyuncs.com
-          printf '%s' "$password" | docker login "$registry" --username "$user" --password-stdin
-          image="$registry/huahuo/huahuo-harness:git-$GITHUB_SHA"
+          image="huahuo-harness:git-$GITHUB_SHA"
           docker build --platform linux/arm64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
-          docker push "$image"
-          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
-          test -n "$digest"
-          digest="${digest/huahuoai-docker-hub-registry.cn-beijing.cr.aliyuncs.com/huahuoai-docker-hub-registry-vpc.cn-beijing.cr.aliyuncs.com}"
-          printf 'HARNESS_RELEASE_IMAGE=%s\n' "$digest" >> "$GITHUB_ENV"
+          docker save "$image" | gzip -1 > "$RUNNER_TEMP/harness-image.tar.gz"
+          node scripts/release/transfer-image.mjs
       - name: Deploy through existing test release server
         run: node scripts/release/cloud-deploy.mjs
+      - name: Remove private image transfer
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/harness-transfer.json" ]; then
+            node scripts/release/transfer-image.mjs cleanup
+          fi
       - name: Remove temporary RAM profile
         if: always()
-        run: rm -f "$RUNNER_TEMP/harness-aliyun.json"
+        run: rm -f "$RUNNER_TEMP/harness-aliyun.json" "$RUNNER_TEMP/harness-image.tar.gz"
