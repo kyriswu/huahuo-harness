@@ -30,41 +30,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/verify-ci.mjs
-      - name: Check test deployment credentials
+      - name: Install Alibaba Cloud CLI
+        uses: aliyun/setup-aliyun-cli-action@09a5f86915bb556e27bf050e9a5e339aeb073df5
+      - name: Configure test RAM credentials
         env:
-          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
-          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
-          ACR_REGISTRY: ${{ vars.ACR_REGISTRY }}
-          KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA }}
-        run: |
-          test -n "$ACR_USERNAME" && test -n "$ACR_PASSWORD"
-          test -n "$ACR_REGISTRY" && test -n "$KUBE_CONFIG_DATA"
+          ALIYUN_ACCESS_KEY_ID: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
+          ALIYUN_ACCESS_KEY_SECRET: ${{ secrets.ALIYUN_ACCESS_KEY_SECRET }}
+        run: node scripts/release/configure-cloud.mjs
       - name: Build and publish immutable test image
-        env:
-          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
-          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
-          ACR_REGISTRY: ${{ vars.ACR_REGISTRY }}
         run: |
           set -euo pipefail
-          test -n "$ACR_USERNAME" && test -n "$ACR_PASSWORD" && test -n "$ACR_REGISTRY"
+          umask 077
           export DOCKER_CONFIG="$(mktemp -d)"
-          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-          printf '%s' "$ACR_PASSWORD" | docker login "$ACR_REGISTRY" --username "$ACR_USERNAME" --password-stdin
-          image="$ACR_REGISTRY/huahuo/huahuo-harness:git-$GITHUB_SHA"
+          auth="$(mktemp)"
+          trap 'rm -rf "$DOCKER_CONFIG"; rm -f "$auth"' EXIT
+          aliyun cr GetAuthorizationToken --InstanceId cri-mh4e8xf8s1418j8u --region cn-beijing --config-path "$ALIYUN_CONFIG_PATH" --profile harness-release > "$auth"
+          user="$(jq -er '.TempUsername' "$auth")"
+          password="$(jq -er '.AuthorizationToken' "$auth")"
+          echo "::add-mask::$password"
+          registry=huahuoai-docker-hub-registry.cn-beijing.cr.aliyuncs.com
+          printf '%s' "$password" | docker login "$registry" --username "$user" --password-stdin
+          image="$registry/huahuo/huahuo-harness:git-$GITHUB_SHA"
           docker build --platform linux/arm64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
           docker push "$image"
           digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$image")"
           test -n "$digest"
           printf 'HARNESS_RELEASE_IMAGE=%s\n' "$digest" >> "$GITHUB_ENV"
-      - name: Install kubectl
-        run: |
-          set -euo pipefail
-          version="$(curl -fsS https://dl.k8s.io/release/stable.txt)"
-          curl -fsSLo kubectl "https://dl.k8s.io/release/$version/bin/linux/arm64/kubectl"
-          curl -fsSLo kubectl.sha256 "https://dl.k8s.io/release/$version/bin/linux/arm64/kubectl.sha256"
-          printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum --check
-          chmod +x kubectl
-      - name: Deploy and verify team test environment
-        env:
-          KUBE_CONFIG_DATA: ${{ secrets.KUBE_CONFIG_DATA }}
-        run: bash scripts/release/deploy-test.sh
+      - name: Deploy through existing test release server
+        run: node scripts/release/cloud-deploy.mjs
+      - name: Remove temporary RAM profile
+        if: always()
+        run: rm -f "$RUNNER_TEMP/harness-aliyun.json"

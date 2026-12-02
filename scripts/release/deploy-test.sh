@@ -1,10 +1,6 @@
 set -euo pipefail
-test -n "${KUBE_CONFIG_DATA:-}"
+test -s "${KUBECONFIG:?}"
 [[ "$HARNESS_RELEASE_IMAGE" =~ /huahuo/huahuo-harness@sha256:[a-f0-9]{64}$ ]]
-export KUBECONFIG="$(mktemp)"
-trap 'rm -f "$KUBECONFIG"' EXIT
-chmod 600 "$KUBECONFIG"
-printf '%s' "$KUBE_CONFIG_DATA" | base64 --decode > "$KUBECONFIG"
 k() { ./kubectl -n ns-applications --request-timeout=20s "$@"; }
 k exec -i deploy/huahuo-harness -c harness -- node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
