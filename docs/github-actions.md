@@ -8,6 +8,6 @@ PR 及 main、test 分支推送触发 Harness CI。后台执行锁文件安装�
 
 GitHub 的 test Environment 限制为 main 分支，并保存 ALIYUN_ACCESS_KEY_ID 和 ALIYUN_ACCESS_KEY_SECRET 两个 Secrets。工作流经现有私有 OSS 中转镜像，每次运行获取临时 ACR 登录令牌和 30 分钟集群配置，再由现有 ECS 导入内网镜像仓库并访问 ACK。集群配置使用临时证书加密传输，结束时删除临时文件和 OSS 中转对象。
 
-发布前核对团队测试环境并确认没有待执行或执行中的用例，发布后检查健康状态和鉴权设备列表，失败时恢复原镜像。
+发布前核对团队测试环境并确认没有执行中的用例；排队任务随持久化数据库保留，发布后检查健康状态和鉴权设备列表，失败时恢复原镜像。
 
 此工作流发布 Harness 后台。桌面内部预览包继续使用 desktop/scripts/build-macos.sh，测试环境现有 desktop-releases 初始化镜像负责提供已发布的安装包。

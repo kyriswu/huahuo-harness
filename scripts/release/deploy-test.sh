@@ -8,8 +8,8 @@ import {DatabaseSync} from 'node:sqlite';
 assert.equal(process.env.HUAHUO_AUTH_ENVIRONMENT, 'test');
 assert.equal(new URL(process.env.HARNESS_ADMIN_ORIGIN).origin, 'https://harness.hzkeyouxiang.cn');
 const db = new DatabaseSync(process.env.HARNESS_DB_PATH, {readOnly:true});
-assert.equal(db.prepare("SELECT count(*) n FROM harness_runs WHERE status IN ('running','queued')").get().n, 0,
-  'Wait for current test cases to finish.');
+assert.equal(db.prepare("SELECT count(*) n FROM harness_runs WHERE status = 'running'").get().n, 0,
+  'Wait for running test cases to finish.');
 JS
 previous="$(k get deploy huahuo-harness -o jsonpath='{.spec.template.spec.containers[?(@.name=="harness")].image}')"
 patch="$(jq -cn --arg from "$previous" --arg to "$HARNESS_RELEASE_IMAGE" '[{op:"test",path:"/spec/template/spec/containers/0/name",value:"harness"},{op:"test",path:"/spec/template/spec/containers/0/image",value:$from},{op:"replace",path:"/spec/template/spec/containers/0/image",value:$to}]')"
