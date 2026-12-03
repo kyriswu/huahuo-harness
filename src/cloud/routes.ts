@@ -29,6 +29,8 @@ import { normalizeCases } from './normalize.js';
 import { visionRecoveryEnabled } from './model-selection.js';
 import { assessPermissionScreen, permissionVisionRequestSchema } from './permission-vision.js';
 import { batchTimingFields, caseReportEvidence, renderBatchReport, runTimingFields, writeBatchReport } from './report.js';
+import { diagnoseExecution } from './failure-diagnosis.js';
+import { diagnosticReviewer } from './case-supervisor.js';
 import { HarnessStore, StaleInventory, StoreConflict } from './store.js';
 import { ApkUploadError, downloadTaskApk, hasTaskApk, saveTaskApk } from './task-apk.js';
 import { assessDeviceScreen, assessHandoffScreen, constrainVisualDecision, pairingButtonRelevant, privateHandoffTask, safeHandoffPages, visionRecoveryWindowMs, VisionUnavailable } from './vision.js';
@@ -778,9 +780,28 @@ export const harnessRoutes = [
     const flow = new URL(request.url).searchParams.get('view') === 'flow';
     const run = store.getRun(runId, { includeScreenshot: !flow });
     if (!run) return json({ error: 'Run not found' }, 404);
+    const lastConnection = run.status === 'interrupted' && !run.result ? store.lastRunConnection(runId) : undefined;
+    const {advice, analysisEvidence} = diagnoseExecution(run, run.events, lastConnection);
     return json({ run: { ...run, batchId: run.batchId ?? null, handoffs: store.runHandoffs(runId, { operatorView: flow }),
-      ...(!flow && { timing: runTimingFields(run), observations: store.runInputs(runId) }) } });
+      ...(advice && { diagnosis: advice }),
+      ...(!flow && { timing: runTimingFields(run), observations: store.runInputs(runId),
+        ...(analysisEvidence && diagnosticReviewer() && { canAnalyzeDiagnostics: true }) }) } });
   }),
+  post('/runs/:id/analyze-diagnostics', 'operator', z.strictObject({}), async (_, runId, request) => {
+    if (!idSchema.safeParse(runId).success) return json({ error: 'Invalid run ID' }, 400);
+    const run = getStore().getRun(runId, { includeScreenshot: false });
+    if (!run) return json({ error: 'Run not found' }, 404);
+    const {analysisEvidence} = diagnoseExecution(run, run.events);
+    if (!analysisEvidence) return json({ error: '当前记录无需综合分析，请查看故障诊断和处理方法。' }, 409);
+    const review = diagnosticReviewer();
+    if (!review) return json({ error: '故障分析暂不可用，请查看已上报的诊断记录。' }, 503);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
+    try {
+      return json({ analysis: await review(run.job.platform, analysisEvidence, signal) });
+    } catch {
+      return json({ error: '这次未能完成故障分析。可以重试，也可以直接查看诊断记录。' }, 503);
+    }
+  }, 1024),
   get('/runs/:id/step-observations', (runId, request) => {
     const step = idSchema.safeParse(new URL(request.url).searchParams.get('step'));
     if (!idSchema.safeParse(runId).success || !step.success) return json({ error: 'Invalid run or step ID' }, 400);

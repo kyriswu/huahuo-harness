@@ -124,6 +124,7 @@ export const flowScript = String.raw`
       const result = view.run.result;
       const stepResult = result?.stepId === node.id;
       panel.append(heading('record', '现场证据'));
+      if (view.run.diagnosis?.stepId === node.id) appendFailureDiagnosis(panel, view.run.diagnosis);
       if (stepResult) {
         panel.append(element('p', resultMessage(view.run)));
         if (result.screenshotScope) panel.append(flowShot(view.run));
@@ -258,11 +259,11 @@ export const flowScript = String.raw`
       const unused = model.nodes.filter(n => n.label === '本次未走').length;
       const completed = unused && run.status === 'completed' && run.result?.verdict === 'passed'
         ? '已通过 · 已执行 ' + model.nodes.filter(n => n.state === 'done').length + ' 步 · 本次未走 ' + unused + ' 步' : summary;
-      byId('flow-summary').textContent = [deviceHint, completed].filter(Boolean).join(' · ');
+      byId('flow-summary').textContent = [deviceHint, !run.reviewPending && run.diagnosis?.title || completed].filter(Boolean).join(' · ');
       byId('flow-locate').disabled = !model.currentId;
       const pausedAt = run.status === 'interrupted' && run.interruptionReason === 'lease-expired'
         && (run.caseStartedAt || run.events.some(e => e.kind === 'started')) && model.nodes.find(n => n.state === 'pending')?.id;
-      const fallback = model.currentId || run.result?.stepId || pausedAt || model.nodes.findLast(n => n.events.length)?.id || model.nodes[0]?.id;
+      const fallback = model.currentId || run.result?.stepId || run.diagnosis?.stepId || pausedAt || model.nodes.findLast(n => n.events.length)?.id || model.nodes[0]?.id;
       const id = view.follow ? fallback : view.selected || fallback;
       if (id) {
         const moved = view.selected !== id;
@@ -282,7 +283,7 @@ export const flowScript = String.raw`
         byId('flow-error').hidden = true;
         const deviceHint = flowDeviceHint(run);
         const stamp = JSON.stringify([run.status,run.events.length,run.handoffs,run.result,run.installPrompt,run.caseStartedAt,run.interruptionReason,
-          run.reviewPending,deviceHint]);
+          run.reviewPending,run.diagnosis,deviceHint]);
         if (view.stamp !== stamp) {
           renderFlow(view, run, deviceHint);
           view.stamp = stamp;

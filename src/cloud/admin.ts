@@ -7,6 +7,7 @@ import { deviceOnboardingHtml, deviceOnboardingStyles, firstSetupHtml } from './
 import { diagnosticSignals, diagnosticStages } from './diagnostic-labels.js';
 import { formatExecutionDuration } from './execution-summary.js';
 import { xctest74Help } from './mac-setup-guide.js';
+import { failureGuidance, xctest74Message } from './failure-diagnosis.js';
 
 const brandLogo = 'data:image/png;base64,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';
 
@@ -861,6 +862,8 @@ ${buildVersionFields('batch')}
     const loginNote = byId('login-note');
     const apiPrefix = '/api/harness/v1';
     const xctest74 = ${JSON.stringify(xctest74Help)};
+    const failureGuidance = ${JSON.stringify(failureGuidance)};
+    const xctest74Message = new RegExp(${JSON.stringify(xctest74Message.source)}, 'i');
     const retried74Preparations = new Map();
     const statuses = {
       ready: ['就绪', 'good'], busy: ['使用中', 'active'], unverified: ['待验证', 'warning'],
@@ -892,7 +895,8 @@ ${buildVersionFields('batch')}
       if (!tags.length) tags.push(run.status);
       return tags.map(tag);
     }
-    function resultMessage(run) {
+    function resultMessage(run, diagnosis = run.diagnosis) {
+      if (diagnosis) return '当时记录 · ' + run.result.message;
       return run.result.verdict === 'needs-review' && !run.reviewPending
         ? '当时的执行记录 · ' + run.result.message : run.result.message;
     }
@@ -1132,7 +1136,7 @@ ${buildVersionFields('batch')}
       if (device.preparation74 || guide?.reason === 'handshake') {
         const help = element('section', undefined, 'connection-history');
         const steps = element('ol');
-        for (const text of [xctest74.setting + ' 回到待测 App 重试一次。', xctest74.authorization, xctest74.restart, xctest74.contact]) {
+        for (const text of [failureGuidance['xctest-exit-74'].next, xctest74.authorization, xctest74.restart, xctest74.contact]) {
           steps.append(element('li', text));
         }
         help.append(element('strong', 'XCTest 74 恢复步骤'), steps, element('p', xctest74.proof));
@@ -1142,8 +1146,8 @@ ${buildVersionFields('batch')}
       body.append(fields);
       if (guide) {
         const report = {
-          'startup-timeout': '等待 iPhone 的自动化连接启动超时。',
-          handshake: 'XCTest 测试运行器在建立控制会话前退出（74）。',
+          'startup-timeout': failureGuidance['wda-startup-timeout'].title,
+          handshake: failureGuidance['xctest-exit-74'].title,
           'usb-passed': 'Runner 已确认通过 USB 连接到这台 iPhone，并成功读取了应用窗口。',
           'usb-failed': '有线检查未能确认通过 USB 读取应用窗口。',
           'wifi-failed': '无线检查未能确认通过 Wi-Fi 读取应用窗口。',
@@ -1249,9 +1253,10 @@ ${buildVersionFields('batch')}
         return b;
       }
       let headline, next, showRecoverySteps = false;
+      const handshake = failureGuidance['xctest-exit-74'];
       if (device.preparation74) {
-        headline = '设备检查时，iPhone 测试连接未建立（74）。';
-        next = device.preparation74 === 'retried' ? xctest74.restart : xctest74.setting + ' 回到待测 App 后重试。';
+        headline = handshake.title;
+        next = device.preparation74 === 'retried' ? xctest74.restart : handshake.next;
         actions.append(preparationButton(device, '重试测试连接'));
         showRecoverySteps = true;
       } else if (['locked', 'screen-off', 'after-unlock'].includes(device.status) || guide.state === 'offline') {
@@ -1272,12 +1277,12 @@ ${buildVersionFields('batch')}
           actions.append(button('已拔线，检查无线连接', 'wifi'));
         }
       } else if (guide.reason === 'startup-timeout') {
-        headline = 'iPhone 测试连接启动超时。';
-        next = '请解锁 iPhone 并打开' + appName + '，再检查连接。';
+        headline = failureGuidance['wda-startup-timeout'].title;
+        next = failureGuidance['wda-startup-timeout'].next.replace('待测 App', appName);
         actions.append(button('重试测试连接', 'current'));
       } else if (guide.reason === 'handshake') {
-        headline = '上次 iPhone 测试连接未建立（74）。';
-        next = guide.lastMode ? xctest74.restart : xctest74.setting + ' 打开' + appName + '后重试。';
+        headline = handshake.title;
+        next = guide.lastMode ? xctest74.restart : handshake.next.replace('待测 App', appName);
         const usb = Boolean(guide.lastMode) || device.debugTransport === 'usb';
         actions.append(button(usb ? '重试有线连接' : '重试当前连接', usb ? 'usb' : 'current'));
         if (device.debugTransport === 'wireless') {
@@ -1470,11 +1475,9 @@ ${buildVersionFields('batch')}
       } else if (device.status !== 'offline') task.append(tag(device.status));
       if (review) next.append(renderPendingReview(device));
       if (device.status === 'offline' || device.status === 'unauthorized') {
-        const usualReconnect = device.status === 'offline' && !device.runnerOffline;
         const wireless = device.wirelessReconnect;
         if (wireless) next.prepend(wirelessActions(device, wireless, previousMac));
-        else next.prepend(element('p', usualReconnect ? '请用数据线或同一 Wi-Fi 重新连接 Mac。' : device.detail, 'fleet-note'));
-        if (usualReconnect && device.detail) extra.append(element('p', device.detail));
+        else next.prepend(element('p', device.detail, 'fleet-note'));
         if (device.request && !device.request.reply) extra.append(element('p', '连接后继续 · ' + device.request.prompt), fieldLink(device.request, '反馈现场'));
       } else if (device.attention) next.prepend(renderDeviceAttention(device, extra));
       else if ((device.preparation74 || device.testConnection) && !review) next.prepend(iphoneConnectionGuide(device, extra));
@@ -1867,8 +1870,7 @@ ${buildVersionFields('batch')}
 
     function hasPreparation74(device) {
       return device.platform === 'ios' && device.readiness === 'blocked' &&
-        (device.detail?.includes('XCTest 与 Xcode 的控制会话未能建立（退出码 74）')
-          || /\btest runner exited with code 74 before establishing connection\b/i.test(device.detail || ''));
+        xctest74Message.test(device.detail || '');
     }
 
     function deviceStatusDetail(device, status) {
@@ -1881,8 +1883,7 @@ ${buildVersionFields('batch')}
         case 'after-unlock':
           return '手机已解锁。请保持连接，检查通过后可用。';
         case 'offline':
-          return device.platform === 'ios' ? '建议用数据线连接 iPhone 和 Mac。无线连接请使用同一 Wi-Fi。'
-            : '建议用数据线连接 Mac，开启 USB 调试。也可在同一 Wi-Fi 下开启无线调试。';
+          return failureGuidance['device-disconnected'].next[device.platform];
         case 'unauthorized':
           return device.platform === 'android'
             ? '请解锁手机，按提示允许调试。使用无线调试时，请检查配对和连接。'
@@ -1902,6 +1903,10 @@ ${buildVersionFields('batch')}
         case 'blocked':
           if (iosTimeout) return '上次检查超时。请用数据线连接 iPhone，或确认它与 Mac 在同一 Wi-Fi 后再试。';
           if (device.detail?.startsWith('请解锁测试手机并保持亮屏')) return '请点亮并解锁手机。如果手机已解锁，可重新检查设备。';
+          if (device.platform === 'android' && device.detail?.startsWith(failureGuidance['helper-occupied'].title)) {
+            const helper = failureGuidance['helper-occupied'];
+            return helper.title + ' ' + helper.next;
+          }
           return device.detail?.replaceAll('重试准备', '重新检查设备') || '设备检查未通过，请确认手机已连接后再试。';
         default:
           return device.detail;
@@ -3720,6 +3725,7 @@ ${buildVersionFields('batch')}
           if (testCase.beforeRunIssue) row.append(element('span', testCase.beforeRunIssue, 'subline'));
           if (report) {
             if (entry.timing?.length) row.append(element('p', entry.timing.map(f => f.label + ' ' + f.value).join(' · '), 'subline'));
+            appendFailureDiagnosis(row, entry.evidence?.diagnosis);
             for (const field of entry.evidence?.fields || []) {
               row.append(element('p', field.label + ' · ' + field.value, 'subline'));
             }
@@ -3733,7 +3739,7 @@ ${buildVersionFields('batch')}
               row.append(link);
             }
             if (run?.result?.stepId) row.append(element('p', '对应步骤 · ' + run.result.stepId, 'subline'));
-            if (run?.result?.message) row.append(element('p', resultMessage(run)));
+            if (run?.result?.message) row.append(element('p', resultMessage(run, entry.evidence?.diagnosis)));
             if (run?.status === 'completed' && run.interruptionReason === 'lease-expired') {
               row.append(element('p', '连接中断后收到最终结果，已核对本次用例全部步骤。'));
             } else if (run?.interruptionReason) row.append(element('p', run.interruptionReason === 'build-preparation-interrupted' ? '安装准备期间设备租约到期' : '设备租约到期，用例已中断。'));
@@ -3742,6 +3748,7 @@ ${buildVersionFields('batch')}
               if (label) row.append(element('p', [localTime(change.at), label].join(' · '), 'subline'));
             }
             for (const event of entry.recoveryEvents || []) {
+              if (event.kind === 'started') continue;
               row.append(element('p', [eventKinds[event.kind] || event.kind, event.stepId, event.message, event.transport && ('实际通道 · ' + (event.transport === 'wired' ? 'USB' : 'Wi-Fi'))].filter(Boolean).join(' · '), 'subline'));
               for (const field of entry.evidence?.receipts?.[event.sequence] || []) {
                 row.append(element('p', field.label + ' · ' + field.value, 'subline'));
@@ -3779,7 +3786,7 @@ ${buildVersionFields('batch')}
           const list = element('ol', undefined, 'event-list');
           for (const item of diagnostics) {
             const row = element('li', [localTime(item.observedAt), item.caseId, item.model, item.osVersion,
-              item.runnerVersion && 'Runner ' + item.runnerVersion, item.message].filter(Boolean).join(' · '));
+              item.runnerVersion && 'Runner ' + item.runnerVersion, failureGuidance[item.code]?.title || item.message].filter(Boolean).join(' · '));
             row.append(actionButton('查看运行', '查看运行 ' + item.runId, () => openDetail('run', item.runId)));
             list.append(row);
           }
@@ -3792,6 +3799,39 @@ ${buildVersionFields('batch')}
         }
       });
       return details;
+    }
+
+    function appendFailureDiagnosis(container, diagnosis) {
+      if (!diagnosis) return;
+      const title = element('p');
+      title.append(element('strong', diagnosis.title));
+      container.append(title, element('p', diagnosis.next));
+    }
+
+    function renderRunDiagnosis(panel, run) {
+      if (!run.diagnosis && !run.canAnalyzeDiagnostics) return;
+      const section = element('section', undefined, 'detail-block');
+      section.append(element('h3', '故障诊断'));
+      appendFailureDiagnosis(section, run.diagnosis);
+      if (run.canAnalyzeDiagnostics) {
+        const output = element('div', undefined, 'subline');
+        output.setAttribute('role', 'status');
+        const button = actionButton('分析关联日志', '让现有 Agent 分析关联日志', async (trigger) => {
+          if (trigger.disabled) return;
+          trigger.disabled = true;
+          output.textContent = '正在分析已上报的日志…';
+          try {
+            const { analysis } = await api('/runs/' + encodeURIComponent(run.job.runId) + '/analyze-diagnostics', { body: {} });
+            output.replaceChildren(element('p', 'AI 分析 · ' + analysis.summary), element('p', '建议核对 · ' + analysis.nextCheck));
+          } catch (error) {
+            trigger.disabled = false;
+            if (error.status === 401) disconnect(errorMessage(error));
+            else output.textContent = errorMessage(error);
+          }
+        });
+        section.append(button, output);
+      }
+      panel.append(section);
     }
 
     const runInputDrafts = new Map();
@@ -3910,6 +3950,7 @@ ${buildVersionFields('batch')}
         );
         panel.append(review);
       }
+      renderRunDiagnosis(panel, run);
       if (run.result) {
         const result = element('section', undefined, 'detail-block');
         result.append(element('h3', '执行结果'), element('p', resultMessage(run), 'notice'));

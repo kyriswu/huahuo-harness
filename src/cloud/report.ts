@@ -6,6 +6,7 @@ import type { BatchRecord, RunSummary } from './store.js';
 import { locatorDisplayText } from './chat-case-document.js';
 import { executionDurationMs, formatExecutionDuration, recordedHumanWaitMs, summarizeExecutions } from './execution-summary.js';
 import { diagnosticSignals, diagnosticStages } from './diagnostic-labels.js';
+import { diagnoseExecution } from './failure-diagnosis.js';
 
 const batchLabels: Record<BatchRecord['status'], string> = {
   queued: '待执行',
@@ -109,6 +110,9 @@ export function batchTimingFields(batch: BatchRecord) {
 // A warning, a human reply or a recovered connection is not a completed step.
 export function caseReportEvidence(entry: BatchRecord['cases'][number]) {
   const { run, recoveryEvents } = entry;
+  const lastConnection = entry.phoneChanges?.reduce<'connected' | 'disconnected' | undefined>(
+    (last, { value }) => value === 'connected' || value === 'disconnected' ? value : last, undefined);
+  const { advice: diagnosis } = diagnoseExecution(run, recoveryEvents, lastConnection);
   const { businessContext: context, steps } = entry.case;
   const fields = context ? [{ label: '测试目标', value: context.goal }, { label: '通过条件', value: context.passCondition }] : [];
   const scope = run?.result?.screenshotScope ?? (run?.result?.screenshot ? 'viewport' : undefined);
@@ -183,7 +187,7 @@ export function caseReportEvidence(entry: BatchRecord['cases'][number]) {
     if (event.recoveryReceipt) details.push({ label: '视觉恢复', value: '第 ' + event.recoveryReceipt.round + ' 轮后已核对原步骤' });
     if (details.length) receipts[event.sequence] = details;
   }
-  return { fields, receipts };
+  return { fields, receipts, diagnosis };
 }
 
 export function renderBatchReport(batch: BatchRecord): string {
@@ -216,6 +220,9 @@ export function renderBatchReport(batch: BatchRecord): string {
     const evidence = caseReportEvidence(entry);
     lines.push(`## ${index + 1}. ${inline(source.title ?? source.caseId)}`, '', `- 状态 · ${caseStatus(entry)}`);
     lines.push(`- 用例 · ${inline(source.caseId)}（用例版本 ${inline(source.caseVersion)}，策略版本 ${inline(source.policyVersion)}）`);
+    if (evidence.diagnosis) {
+      lines.push(`- 故障诊断 · ${inline(evidence.diagnosis.title)}`, `- 处理方法 · ${inline(evidence.diagnosis.next)}`);
+    }
     for (const { label, value } of evidence.fields) lines.push(`- ${label} · ${inline(value)}`);
     if (source.beforeRunIssue) lines.push(`- 未映射原因 · ${inline(source.beforeRunIssue)}`);
     if (run) {
@@ -231,7 +238,7 @@ export function renderBatchReport(batch: BatchRecord): string {
       }
       if (run.result?.stepId) lines.push(`- 对应步骤 · ${inline(run.result.stepId)}`);
       if (run.result?.message) {
-        const label = run.result.verdict === 'needs-review' && !run.reviewPending ? '当时记录' : '执行说明';
+        const label = evidence.diagnosis || (run.result.verdict === 'needs-review' && !run.reviewPending) ? '当时记录' : '执行说明';
         lines.push(`- ${label} · ${inline(run.result.message)}`);
       }
     }
@@ -240,6 +247,7 @@ export function renderBatchReport(batch: BatchRecord): string {
       lines.push(`- 手机状态 · ${dateFormat.format(at)} · ${status}`);
     }
     for (const { sequence, kind, stepId, message, diagnostic, completionSource } of recoveryEvents ?? []) {
+      if (kind === 'started') continue;
       const label = completionSource === 'branch-not-taken' ? '本次未走' : completionSource === 'operator-skipped' ? '步骤跳过' : kind === 'recovery' ? '恢复' : kind === 'preparation' ? '版本准备' : kind === 'step' ? '步骤完成' : '提示';
       const step = stepId ? `${inline(stepId)} · ` : '';
       lines.push(`- ${label} · ${step}${inline(message)}`);

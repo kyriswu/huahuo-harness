@@ -7,6 +7,8 @@ import { createDurableAgent } from '@mastra/core/agent/durable';
 import { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
+import type { Platform } from '../shared/protocol.js';
+import type { DiagnosticRecord } from './failure-diagnosis.js';
 
 const branch = z.enum(['wait','navigate','dismiss','report','needs-review','guide']);
 export const reviewScene = z.enum(['loading','changed','explicit-error','unclear']);
@@ -36,6 +38,10 @@ export type SupervisorObservation = z.infer<typeof observation>;
 export type SupervisorChoice = z.infer<typeof choiceSchema>;
 const permissionKey = 'huahuo-supervisor-invocation';
 const permissionSchema = z.strictObject({key: observation.shape.key, nonce: z.uuid()});
+const diagnosticAnalysis = z.strictObject({
+  summary: z.string().trim().min(1).max(360),
+  nextCheck: z.string().trim().min(1).max(240),
+});
 
 export function createCaseSupervisor({ model, routingModel = model, dbPath }: {model: MastraModelConfig; routingModel?: MastraModelConfig; dbPath: string}) {
   const db = new DatabaseSync(dbPath, { timeout: 5000 });
@@ -132,7 +138,16 @@ export function createCaseSupervisor({ model, routingModel = model, dbPath }: {m
       tracingOptions:{hideInput:true,hideOutput:true}, structuredOutput:{schema:evidenceChoice}, providerOptions:{openai:{store:false}}});
     return evidenceChoice.parse(result.object);
   }
-  return {agent, reviewEvidence, close: () => db.close(), async decide(input: SupervisorObservation, signal?: AbortSignal): Promise<SupervisorChoice> {
+  async function reviewDiagnostics(platform: Platform, records: DiagnosticRecord[], signal: AbortSignal) {
+    const facts = records.map(({sequence, diagnostic: { evidenceId: _localId, ...diagnostic }}) => ({sequence, ...diagnostic}));
+    const result = await stepReviewer.generate(JSON.stringify({platform, records: facts}), {
+      instructions: '用中文解释这些自动化故障记录之间的关系。引用记录序号，说明观察到的事实、还不能确定的原因和一项最有判别力的只读检查。VPN 在线、退出码或时间相邻本身不足以证明原因。只分析所给记录，勿建议操作用例、改动系统设置或改变测试结论。',
+      activeTools:[], toolChoice:'none', maxSteps:1, abortSignal:signal,
+      tracingOptions:{hideInput:true,hideOutput:true}, structuredOutput:{schema:diagnosticAnalysis}, providerOptions:{openai:{store:false}},
+    });
+    return diagnosticAnalysis.parse(result.object);
+  }
+  return {agent, reviewEvidence, reviewDiagnostics, close: () => db.close(), async decide(input: SupervisorObservation, signal?: AbortSignal): Promise<SupervisorChoice> {
     const fork = observation.parse(input);
     const deadline = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(10_000)]);
     deadline.throwIfAborted();
@@ -162,3 +177,5 @@ export async function reviewConflictingEvidence(input: EvidenceReview, signal: A
   signal.throwIfAborted();
   return registered?.reviewEvidence(input, signal);
 }
+
+export function diagnosticReviewer() { return registered?.reviewDiagnostics; }

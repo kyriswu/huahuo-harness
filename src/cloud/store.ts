@@ -14,6 +14,7 @@ import type {
 } from '../shared/protocol.js';
 
 import { initializePhoneObservations, recordPhoneObservations, type PhoneObservation } from './phone-observations.js';
+import { knownBlockingFailure } from './failure-diagnosis.js';
 import { isWirelessReport, wirelessAllowed, wirelessChoice, wirelessRoutes, type WirelessChoice } from './wireless-reconnect.js';
 
 type RunStatus = 'queued' | 'running' | 'completed' | 'interrupted';
@@ -997,7 +998,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       `).all(batchId) as BatchEntryRow[];
       const recoveryEvents = includeRecoveryEvents ? this.db.prepare(`
         SELECT event_json FROM harness_events WHERE run_id = ?
-          AND json_extract(event_json, '$.kind') IN ('recovery', 'warning', 'preparation', 'step')
+          AND json_extract(event_json, '$.kind') IN ('started', 'recovery', 'warning', 'preparation', 'step')
         ORDER BY sequence
       `) : undefined;
       const phoneChanges = includeRecoveryEvents ? this.db.prepare(
@@ -1547,22 +1548,23 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     let outcome = this.latestIosOutcome.get(device.id);
     if (outcome?.runId !== runId) {
       const row = this.db.prepare(`SELECT json_extract(job_json,'$.appId') app, json_extract(job_json,'$.caseId') name,
-        json_extract(result_json,'$.verdict') verdict, json_extract(result_json,'$.message') message FROM harness_runs WHERE run_id=?`).get(runId)!;
+        json_extract(result_json,'$.verdict') verdict, json_extract(result_json,'$.message') message,
+        json_extract(result_json,'$.preparationIssue') preparationIssue, json_extract(result_json,'$.stepId') stepId
+        FROM harness_runs WHERE run_id=?`).get(runId)!;
       const mode = iosConnectionCheckMode(runId, String(row.name));
       if (latest.status === 'interrupted' && !mode) return;
-      // Older Runner versions only include the XCTest failure in the final message.
-      const message = String(row.message);
-      const legacy74 = /(?:xctest|webdriveragent|\bwda\b|test runner)[^。\n]{0,160}?(?:退出(?:码)?|返回(?:码)?|exit(?:ed)?(?:\s+with)?(?:\s+code)?|code)\s*[:：=]?\s*74(?!\d)/i.test(message);
-      const lastEvidence = row.verdict === 'blocked' ? this.db.prepare(`
+      const blocked = row.verdict === 'blocked' && !row.preparationIssue;
+      const lastEvidence = blocked ? this.db.prepare(`
         SELECT json_extract(event_json,'$.diagnostic') AS diagnostic FROM harness_events
-        WHERE run_id=? AND (diagnostic_context IS NOT NULL OR json_extract(event_json,'$.kind')='step')
-        ORDER BY sequence DESC LIMIT 1`).get(runId) : undefined;
+        WHERE run_id=? AND (json_extract(event_json,'$.kind')='started'
+          OR (json_extract(event_json,'$.kind')='step' AND json_extract(event_json,'$.completionSource') IS NOT 'branch-not-taken')
+          OR (diagnostic_context IS NOT NULL AND json_extract(event_json,'$.diagnostic.stage')<>'close'
+            AND coalesce(json_extract(event_json,'$.stepId')=?,1)))
+        ORDER BY sequence DESC LIMIT 1`).get(runId, row.stepId ?? null) : undefined;
       const diagnostic: RunnerDiagnostic | undefined = lastEvidence?.diagnostic ? JSON.parse(String(lastEvidence.diagnostic)) : undefined;
-      const failedHandshake = row.verdict === 'blocked' && (legacy74 || diagnostic?.code === 'xctest-exit-74');
-      // Existing Runners record the WDA launch deadline in the result and the
-      // stage in the event. An assertion or a generic HTTP timeout is unrelated.
-      const startupTimeout = diagnostic?.code === 'session-open-failed' && ['open', 'reopen'].includes(diagnostic.stage)
-        && message.startsWith('等待 WDA 在当前连接上就绪已超时（') && message.endsWith('）：context deadline exceeded');
+      const failure = blocked ? knownBlockingFailure('ios', String(row.message), diagnostic) : undefined;
+      const failedHandshake = failure === 'xctest-exit-74';
+      const startupTimeout = failure === 'wda-startup-timeout';
       const wiredCheck = mode === 'usb' || (mode === 'current' && row.verdict === 'passed' && this.windowTransport(runId) === 'wired');
       const reason = failedHandshake ? 'handshake' : startupTimeout ? 'startup-timeout' : wiredCheck ? (row.verdict === 'passed' ? 'usb-passed' : 'usb-failed')
         : mode && row.verdict !== 'passed' ? (mode === 'wifi' ? 'wifi-failed' : 'probe-failed') : undefined;
@@ -2729,6 +2731,12 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     const rows = this.db.prepare('SELECT event_json FROM harness_events WHERE run_id=? ORDER BY sequence DESC LIMIT ?')
       .all(runId, recentEventLimit) as EventRow[];
     return rows.reverse().map(row => JSON.parse(row.event_json) as JobEvent);
+  }
+
+  lastRunConnection(runId: string): 'connected' | 'disconnected' | undefined {
+    const value = this.db.prepare(`SELECT value FROM harness_run_phone_changes
+      WHERE run_id=? AND channel='connection' ORDER BY observed_at DESC,id DESC LIMIT 1`).get(runId)?.value;
+    return value === 'connected' || value === 'disconnected' ? value : undefined;
   }
 
   getRun(runId: string, { includeScreenshot = true } = {}): RunRecord | null {
