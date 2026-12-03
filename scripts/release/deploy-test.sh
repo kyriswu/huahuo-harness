@@ -4,9 +4,31 @@ test -s "${KUBECONFIG:?}"
 k() { ./kubectl -n ns-applications --request-timeout=20s "$@"; }
 k exec -i deploy/huahuo-harness -c harness -- node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
+import {lookup} from 'node:dns/promises';
+import {request} from 'node:https';
 assert.equal(process.env.HUAHUO_AUTH_ENVIRONMENT, 'test');
 assert.equal(new URL(process.env.HARNESS_ADMIN_ORIGIN).origin, 'https://harness.hzkeyouxiang.cn');
-
+const label = error => [error?.cause?.code, error?.code, error?.name === 'TimeoutError' && 'TIMEOUT']
+  .find(value => typeof value === 'string' && /^[A-Z][A-Z_0-9]{1,38}$/.test(value)) || 'UNKNOWN';
+const check = async (name, hostname) => {
+  for (const [mode, probe] of [
+    ['dns', async () => (await lookup(hostname, {all:true})).length],
+    ['connect', async () => (await fetch('https://'+hostname+'/', {
+      method:'HEAD', redirect:'manual',signal:AbortSignal.timeout(4500),
+    })).status],
+    ['ipv4', () => new Promise((resolve,reject) => {
+      const req = request({hostname, method:'HEAD', family:4, signal:AbortSignal.timeout(4500)}, response => {
+        response.resume(); resolve(response.statusCode);
+      });
+      req.on('error',reject); req.end();
+    })],
+  ]) {
+    try { console.log('HARNESS_RELEASE_NETWORK',name,mode,await probe()); }
+    catch (error) { console.log('HARNESS_RELEASE_NETWORK',name,mode,label(error)); }
+  }
+};
+console.log('HARNESS_RELEASE_NETWORK feishu proxy', process.env.HTTPS_PROXY || process.env.https_proxy ? 1 : 0);
+await Promise.all([check('feishu','open.feishu.cn'),check('accounts','accounts.feishu.cn')]);
 JS
 printf 'HARNESS_RELEASE_CHECK auth_mount\n'
 secret_name="$(k get deploy huahuo-auth -o json | jq -er '
@@ -64,11 +86,18 @@ assert.equal(process.env.HARNESS_FEISHU_LOGIN_APP_ID, 'cli_aa733af7c4f89bf1');
 const secret = process.env.HARNESS_FEISHU_DIRECT_APP_SECRET;
 if (!secret) throw new Error('Feishu direct app secret was not mounted');
 console.log('HARNESS_RELEASE_CHECK feishu_config');
-const token = await fetch('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
-  method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
-  headers: {'Content-Type':'application/json'},
-  body: JSON.stringify({app_id:process.env.HARNESS_FEISHU_LOGIN_APP_ID, app_secret:secret}),
-});
+let token;
+try {
+  token = await fetch('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(12000),
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({app_id:process.env.HARNESS_FEISHU_LOGIN_APP_ID, app_secret:secret}),
+  });
+} catch (error) {
+  const code = error?.cause?.code || (error?.name === 'TimeoutError' ? 'TIMEOUT' : 'UNKNOWN');
+  if (/^[A-Z][A-Z_0-9]{1,38}$/.test(code)) console.log('HARNESS_RELEASE_NETWORK feishu connect', code);
+  throw new Error('Feishu direct notification app API could not be reached');
+}
 console.log('HARNESS_RELEASE_CHECK feishu_api', token.status);
 const code = (await token.json()).code;
 if (!token.ok || code !== 0) {
