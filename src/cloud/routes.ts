@@ -702,6 +702,8 @@ export const harnessRoutes = [
     },
   }),
   get('/handoffs', (_, request) => json({ handoffs: getStore().listHandoffs(undefined, new URL(request.url).searchParams.get('state') === 'waiting') })),
+  get('/handoffs/:id/screenshot', id => z.uuid().safeParse(id).success
+    ? screenshotResponse(getStore().handoffReviewScreenshot(id)) : json({ error: 'Invalid request ID' }, 400)),
   get('/handoffs/:id/observations', id => z.uuid().safeParse(id).success
     ? fieldThreadResponse(getStore().handoffObservationContext(id)) : json({ error: 'Invalid request ID' }, 400)),
   post('/handoffs/:id/observations', 'operator', observationInput, async ({ turnId, note }, id) => {
@@ -957,8 +959,8 @@ export const harnessRoutes = [
     const update = store.handoff(nodeId, runId, leaseToken, stepId, mode, challenge, previousRequestId, observation, request.headers.get('X-Harness-Handoff-Decisions') === '1');
     // The phone can reconnect or receive new operator evidence between the
     // model response and opening the request. Its recommendation then expires.
-    if (!update && challenge === 'pairing-button' && mode === 'open' && store.activeJob(nodeId, runId, leaseToken)) {
-      return json({ error: 'Pairing request no longer matches the current checkpoint and observation' }, 412);
+    if (!update && (challenge === 'pairing-button' || challenge === 'assertion-review') && mode === 'open' && store.activeJob(nodeId, runId, leaseToken)) {
+      return json({ error: 'Review request no longer matches the current checkpoint and observation' }, 412);
     }
     if (!update) return json({ error: 'Handoff did not match the active run and step' }, 409);
     const { handoff } = update;
@@ -974,7 +976,8 @@ export const harnessRoutes = [
         catch { console.warn('Could not persist verified handoff history'); }
       }
     }
-    if (mode === 'open' && handoff.challenge !== 'manual-verification' && handoff.state === 'waiting' && handoff.reply?.decision !== 'blocked') {
+    if (mode === 'open' && handoff.challenge !== 'manual-verification' && handoff.challenge !== 'assertion-review' &&
+        handoff.state === 'waiting' && handoff.reply?.decision !== 'blocked') {
       try {
         const appConfig = feishuHandoffAppConfigFromEnv();
         const webhookConfig = appConfig ? undefined : feishuHandoffConfigFromEnv();
@@ -1028,7 +1031,7 @@ export const harnessRoutes = [
       const saved = store.stepReceiptForMemory(runId, event.sequence);
       const step = saved?.job.steps.find(s => s.id === event.stepId);
       if (saved?.source === 'branch-not-taken' || step?.action === 'branch') return json({ok:true});
-      if (step?.action === 'handoff' && (saved?.source === 'operator-skipped' || saved?.source === 'operator-confirmed')) return json({ok:true});
+      if (saved?.source === 'operator-skipped' || (step?.action === 'handoff' && saved?.source === 'operator-confirmed')) return json({ok:true});
       if (saved && step && (step.action !== 'tap' || step.after)) {
         if (step.action === 'handoff' && step.verifyAction) {
           if (saved.source !== 'observed-transition') return json({ ok: true });
@@ -1185,7 +1188,11 @@ export const harnessRoutes = [
     if (store.runObservationVersion(job.runId) !== observationVersion) {
       assessment = { decision: 'wait', reason: '已收到新的现场信息，正在重新核对原步骤。', recheckIfUnchanged: true };
     }
-    if (input.round && reservationToken && !getCaseMemory().finishVisualTurn(job, step.id, input.round, assessment, reservationToken)) {
+    const review = assessment.disposition === 'assertion-review' ? {
+      reason: assessment.reason,
+      screenshot: input.retainScreenshot && process.env.HARNESS_ALLOW_SCREENSHOTS === '1' ? input.screenshot : undefined,
+    } : undefined;
+    if (input.round && reservationToken && !getCaseMemory().finishVisualTurn(job, step.id, input.round, assessment, reservationToken, review)) {
       return json({ error: 'Visual reservation expired' }, 409);
     }
     noteObservedRound();

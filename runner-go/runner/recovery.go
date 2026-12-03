@@ -187,7 +187,8 @@ func (r *stepRecovery) assess(ctx context.Context, kind string, alert *Alert) (p
 		}
 		return nil
 	}
-	request := protocol.VisionRequest{StepID: r.step.ID, Kind: kind, Round: used + 1, Resume: state.AwaitingDecision}
+	request := protocol.VisionRequest{StepID: r.step.ID, Kind: kind, Round: used + 1, Resume: state.AwaitingDecision,
+		RetainScreenshot: r.executor.Screenshots}
 	if request.Resume {
 		request.PreviousOutcome = state.RequestOutcome
 	} else if used > 0 {
@@ -1021,6 +1022,19 @@ func (r stepRecovery) findInApp(ctx context.Context, timeout time.Duration, expe
 			if assessment.Disposition == "" {
 				unresolved = err
 				break
+			}
+			// The approved case step, not a temporary locator for a tap, must be an assertion.
+			assigned := r.journal.Assignment.Job.Steps[r.journal.Checkpoint]
+			if assessment.Disposition == assertionReviewKind && r.executor.Handoff != nil &&
+				(assigned.Action == "assertVisible" || assigned.Action == "assertText") {
+				if err := wait(ctx, 750*time.Millisecond); err != nil {
+					return nil, err
+				}
+				element, err = r.waitForCurrentView(ctx, timeout, expected, unique)
+				if !missingProof(err) || err == errTextMismatch {
+					return element, err
+				}
+				return nil, &HumanChallenge{Kind: assertionReviewKind}
 			}
 			if assessment.Disposition != "pairing-button" || r.executor.Handoff == nil ||
 				(r.step.Action != "wait" && r.step.Action != "assertVisible" && r.step.Action != "assertText") {

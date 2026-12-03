@@ -119,6 +119,7 @@ export const flowScript = String.raw`
         panel.append(heading('handoff', request.challenge ? challengeTitle(request) : '人工接手记录'));
         if (request.prompt !== node.title) panel.append(element('p', request.prompt));
         panel.append(element('p', handoffStatus(request), 'subline'), fieldLink(request, '查看现场反馈'));
+        if (request.hasReviewScreenshot) appendHandoffScreenshot(panel, request);
       }
       const result = view.run.result;
       const stepResult = result?.stepId === node.id;

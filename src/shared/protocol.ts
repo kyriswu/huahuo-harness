@@ -471,7 +471,7 @@ export const heartbeatSchema = z.strictObject({ ...runner, devices: z.array(devi
   preparedRequests: z.array(preparationRequestSchema).max(32).default([]),
 });
 export const leaseSchema = z.strictObject(lease);
-const humanChallengeSchema = z.enum(['permission', 'picker', 'biometric', 'membership', 'unexpected-prompt', 'manual-verification', 'pairing-button']);
+const humanChallengeSchema = z.enum(['permission', 'picker', 'biometric', 'membership', 'unexpected-prompt', 'manual-verification', 'pairing-button', 'assertion-review']);
 export type HumanChallenge = z.infer<typeof humanChallengeSchema>;
 const handoffObservationSchema = z.strictObject({ requestId: z.uuid(), observedAt: z.number().int().positive() });
 export const handoffRequestSchema = z.strictObject({
@@ -494,12 +494,12 @@ export const handoffStateSchema = z.strictObject({
   state: z.enum(['waiting', 'completed', 'expired', 'blocked']),
   expiresAt: z.number().int().positive(),
   recheckRevision: z.number().int().nonnegative().optional(), reminderCount: z.number().int().nonnegative().optional(),
-  operatorControls: z.literal(true).optional(), monitoring: z.boolean().optional(), lastReminderAt: z.number().int().nonnegative().optional(), guidance: z.string().max(600).optional(),
+  operatorControls: z.literal(true).optional(), hasReviewScreenshot: z.literal(true).optional(), monitoring: z.boolean().optional(), lastReminderAt: z.number().int().nonnegative().optional(), guidance: z.string().max(600).optional(),
   reply: handoffReplySchema.extend({ source: handoffReplySourceSchema }).optional(),
 });
 export const reconnectRequestSchema = z.strictObject({ ...lease, hardwareHash: hardwareHashSchema });
 export const resumeCheckpointSchema = reconnectRequestSchema.extend({
-  checkpoint: z.number().int().min(0).max(49), stepId: idSchema, resumeId: z.uuidv4(),
+  checkpoint: z.number().int().min(0).max(maxCaseSteps - 1), stepId: idSchema, resumeId: z.uuidv4(),
   settlementOnly: z.literal(true).optional(), verifyAfterTap: z.literal(true).optional(), handoffObservation: handoffObservationSchema.optional(),
 });
 export const screenRestoreRequestSchema = z.strictObject({
@@ -529,6 +529,7 @@ export const handoffVisionGuidance = {
 export const visualRequestSchema = z.strictObject({
   ...lease, stepId: idSchema, kind: z.enum(['unexpected-alert', 'missing-target']),
   screenshot: jobResultSchema.shape.screenshot.unwrap(),
+  retainScreenshot: z.literal(true).optional(),
   alertText: z.string().max(1200).optional(), buttons: z.array(z.string().max(150)).max(20).optional(),
   round: visualRound.optional(), resume: z.literal(true).optional(),
   previousOutcome: z.enum(['target-still-missing', 'alert-still-present', 'screen-changed', 'action-unavailable']).optional(),
@@ -544,7 +545,7 @@ export const visualRequestSchema = z.strictObject({
 });
 export const visualAssessmentSchema = z.object({
   decision: z.enum(['wait', 'dismiss', 'navigate', 'report']),
-  disposition: z.enum(['pairing-button', 'needs-review']).optional(),
+  disposition: z.enum(['pairing-button', 'needs-review', 'assertion-review']).optional(),
   reason: z.string().trim().min(1).max(400), buttonLabel: z.string().max(150).optional(), targetText: navigationLabel.optional(),
   recheckIfUnchanged: z.literal(true).optional(),
 });

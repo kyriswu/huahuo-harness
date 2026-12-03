@@ -179,6 +179,10 @@ test('one conflicting observation gets one independent review before any recover
   assert.deepEqual(calls,['huahuo-visual-recovery']);
   review = {decision:'navigate',label:'提交',reason:'没有看到原对象。'};
   assert.equal((await assess()).disposition,'needs-review');
+  review = {decision:'keep',label:null,reason:'当前在列表，未进入原来要验证的详情。'};
+  const mismatch = await assess();
+  assert.equal(mismatch.disposition,'assertion-review');
+  assert.match(mismatch.reason,/当前在列表.*复核 Agent 已核对/);
   const before = calls.length;
   primary = {decision:'wait',reason:'页面还在加载',label:null,goalMismatch:false};
   const stillLoading = await assess();

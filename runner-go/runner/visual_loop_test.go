@@ -533,3 +533,113 @@ func TestInFlightPollCannotExceedTheRoundDeadline(t *testing.T) {
 		t.Fatal(err, calls)
 	}
 }
+
+func TestReviewedAssertionWaitsForAnOperatorDecision(t *testing.T) {
+	for _, choice := range []string{"recheck", "phone-updated", "skipped", "stopped"} {
+		t.Run(choice, func(t *testing.T) {
+			phone, j := newNavigationTest(t, protocol.Android, "录音列表")
+			j.Assignment.Job.Steps = append(j.Assignment.Job.Steps, step("later", "assertVisible"))
+			phone.state["later"] = "Available"
+			screenChanged := make(chan struct{}, 1)
+			waiting := 0
+			completed := false
+			executor := Executor{Store: recoveryStore(t), ScreenChanged: screenChanged,
+				Vision: func(context.Context, protocol.VisionRequest) (protocol.VisionAssessment, error) {
+					return protocol.VisionAssessment{Decision: "report", Disposition: "assertion-review", Reason: "当前在列表，未见目标。"}, nil
+				},
+				Handoff: func(_ context.Context, id, mode string) (protocol.Handoff, int64, error) {
+					if id != "record-list" || j.HandoffChallenge != "assertion-review" {
+						t.Fatalf("unexpected handoff %s %s", id, j.HandoffChallenge)
+					}
+					now := time.Now().UnixMilli()
+					reply := protocol.Handoff{RequestID: "392da001-1d1b-4bae-a731-afccd3137132", RunID: j.Assignment.Job.RunID,
+						CaseID: j.Assignment.Job.CaseID, StepID: id, DeviceID: j.Assignment.DeviceID, State: "waiting",
+						ExpiresAt: j.HandoffUntil}
+					if mode == "observe" {
+						completed = true
+						reply.State = "completed"
+						if j.HandoffProof == nil {
+							t.Fatal("assertion finished without a phone observation")
+						}
+						return reply, now, nil
+					}
+					waiting++
+					if waiting == 1 {
+						screenChanged <- struct{}{}
+						return reply, now, nil
+					}
+					if choice == "recheck" || choice == "phone-updated" {
+						phone.state["record-list"] = "我的录音"
+						if choice == "recheck" {
+							reply.RecheckRevision = 1
+						}
+					} else {
+						reply.Reply = &protocol.HandoffReply{Source: "admin", Decision: choice}
+						reply.State = "completed"
+						if choice == "stopped" {
+							reply.State = "blocked"
+						}
+					}
+					return reply, now, nil
+				},
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			result, err := executor.Execute(ctx, phone, &j)
+			if err != nil || result == nil || waiting < 2 || len(phone.taps) != 0 {
+				t.Fatalf("result=%+v err=%v waiting=%d taps=%v", result, err, waiting, phone.taps)
+			}
+			switch choice {
+			case "recheck", "phone-updated":
+				if !completed || result.Verdict != "passed" || j.Checkpoint != 2 {
+					t.Fatalf("original assertion did not pass on new phone proof: %+v", result)
+				}
+			case "skipped":
+				if completed || result.Verdict != "inconclusive" || j.Checkpoint != 2 ||
+					!slices.ContainsFunc(j.Events, func(e protocol.Event) bool {
+						return e.CompletionSource == "operator-skipped" && e.StepID == "record-list"
+					}) {
+					t.Fatalf("missing skip receipt or the next step: %+v", result)
+				}
+			case "stopped":
+				if completed || result.Verdict != "inconclusive" || j.Checkpoint != 0 || slices.Contains(phone.finds, "later") {
+					t.Fatalf("case failed to stop before the next step: %+v", result)
+				}
+			}
+		})
+	}
+}
+
+type settlingAssertionPhone struct {
+	*navigationPhone
+	remainingReads int
+}
+
+func (p *settlingAssertionPhone) Find(ctx context.Context, target protocol.Locator) ([]Element, error) {
+	if p.remainingReads > 0 && target.Value == "record-list" {
+		p.remainingReads--
+		if p.remainingReads == 0 {
+			p.state[target.Value] = "我的录音"
+		}
+	}
+	return p.navigationPhone.Find(ctx, target)
+}
+
+func TestSecondReadAfterReviewCanAvoidOpeningAHandoff(t *testing.T) {
+	phone, j := newNavigationTest(t, protocol.Android, "录音列表")
+	session := &settlingAssertionPhone{navigationPhone: phone}
+	executor := Executor{Store: recoveryStore(t),
+		Vision: func(context.Context, protocol.VisionRequest) (protocol.VisionAssessment, error) {
+			session.remainingReads = 2
+			return protocol.VisionAssessment{Decision: "report", Disposition: assertionReviewKind, Reason: "当前在列表，未见目标。"}, nil
+		},
+		Handoff: func(context.Context, string, string) (protocol.Handoff, int64, error) {
+			t.Fatal("the second read should independently verify the assertion")
+			return protocol.Handoff{}, 0, nil
+		},
+	}
+	result, err := executor.Execute(context.Background(), session, &j)
+	if err != nil || result == nil || result.Verdict != "passed" || j.Checkpoint != 1 {
+		t.Fatalf("result=%+v error=%v checkpoint=%d", result, err, j.Checkpoint)
+	}
+}

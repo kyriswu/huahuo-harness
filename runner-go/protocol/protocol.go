@@ -257,6 +257,7 @@ type VisionRequest struct {
 	StepID           string   `json:"stepId"`
 	Kind             string   `json:"kind"`
 	Screenshot       []byte   `json:"screenshot"`
+	RetainScreenshot bool     `json:"retainScreenshot,omitempty"`
 	AlertText        string   `json:"alertText,omitempty"`
 	Buttons          []string `json:"buttons,omitempty"`
 	Round            int      `json:"round,omitempty"`

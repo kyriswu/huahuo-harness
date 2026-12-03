@@ -30,6 +30,7 @@ const challengeInstructions: Record<HumanChallenge, string> = {
   biometric: '手机正在等待本人验证。请拿起测试手机，按系统提示完成指纹或人脸验证。无法验证时请反馈当前提示。',
   membership: '出现了会员开通提示。请保留现场，核对当前测试账号及用例要求的权益，并反馈核对结果。请勿为继续测试更改权益。',
   'manual-verification': '请查看设备，核对本步骤在手机上的实际结果。',
+  'assertion-review': '本步复核发现现场与预期不一致。',
   'pairing-button': '请核对本用例指定的实物编号和测试手机上的设备标识。两者一致后，按一次该实物的配对键。无法确定是哪台设备时，请反馈现场。',
   'unexpected-prompt': '当前步骤遇到了无法自动处理的弹窗。请查看测试手机，描述弹窗标题和可选操作。Runner 会保留当前步骤。',
 };
@@ -152,7 +153,7 @@ export interface BatchSummary {
   finished: number;
 }
 
-type WaitActivity = { stepId: string; rechecks: number; reminders: number };
+type WaitActivity = { stepId: string; rechecks: number; reminders: number; hasReviewScreenshot?: true };
 
 export interface BatchRecord extends BatchSummary {
   children?: Array<Pick<BatchSummary, 'batchId' | 'deviceId' | 'platform' | 'createdAt'>>;
@@ -1005,11 +1006,15 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       const waitsByRun = new Map<string, WaitActivity[]>();
       if (includeRecoveryEvents && entries.some(entry => entry.run_id !== null)) {
         const rows = this.db.prepare(`
-          SELECT h.run_id AS runId, h.step_id AS stepId, h.recheck_revision AS rechecks, h.reminder_count AS reminders
+          SELECT h.run_id AS runId, h.step_id AS stepId, h.recheck_revision AS rechecks, h.reminder_count AS reminders,
+            (h.challenge='assertion-review' AND EXISTS (SELECT 1 FROM harness_visual_turns turn WHERE turn.run_id=h.run_id
+              AND turn.step_id=h.step_id AND turn.label='assertion-review' AND turn.review_screenshot IS NOT NULL)) AS reviewScreenshot
           FROM harness_handoffs h JOIN harness_batch_entries e ON e.run_id=h.run_id
-          WHERE e.batch_id=? AND (h.recheck_revision>0 OR h.reminder_count>0) ORDER BY h.rowid
-        `).all(batchId) as (WaitActivity & { runId: string })[];
-        for (const { runId, ...activity } of rows) {
+          WHERE e.batch_id=? AND (h.recheck_revision>0 OR h.reminder_count>0 OR h.challenge='assertion-review') ORDER BY h.rowid
+        `).all(batchId) as ({ runId: string; reviewScreenshot: number | null } & Omit<WaitActivity, 'hasReviewScreenshot'>)[];
+        for (const { runId, reviewScreenshot, ...counts } of rows) {
+          if (!reviewScreenshot && !counts.rechecks && !counts.reminders) continue;
+          const activity: WaitActivity = { ...counts, ...(reviewScreenshot ? { hasReviewScreenshot: true } : {}) };
           const group = waitsByRun.get(runId);
           if (group) group.push(activity);
           else waitsByRun.set(runId, [activity]);
@@ -1082,6 +1087,16 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
 
   resultScreenshot(runId: string): string | undefined {
     const row = this.db.prepare("SELECT json_extract(result_json, '$.screenshot') AS png FROM harness_runs WHERE run_id=?").get(runId);
+    return typeof row?.png === 'string' ? row.png : undefined;
+  }
+
+  handoffReviewScreenshot(requestId: string): string | undefined {
+    const row = this.db.prepare(`
+      SELECT turn.review_screenshot AS png FROM harness_handoffs handoff JOIN harness_visual_turns turn
+        ON turn.run_id=handoff.run_id AND turn.step_id=handoff.step_id
+      WHERE handoff.request_id=? AND handoff.challenge='assertion-review' AND turn.label='assertion-review'
+      ORDER BY turn.round DESC LIMIT 1
+    `).get(requestId);
     return typeof row?.png === 'string' ? row.png : undefined;
   }
 
@@ -1983,7 +1998,8 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         .get(runId, stepId, previousRequestId ?? null) as HandoffRow | undefined;
       // A tester and a phone observation can resolve the same request concurrently.
       // Return the committed decision to a retry, including after a Runner restart.
-      if (existing && !challenge && !existing.challenge && existing.state !== 'waiting' && existing.reply_json
+      if (existing && (challenge ?? null) === existing.challenge && (!challenge || challenge === 'assertion-review') &&
+        existing.state !== 'waiting' && existing.reply_json
         && (!observation || observation.requestId === existing.request_id)) {
         const closed = readHandoff(existing);
         if (['skipped','attested','stopped'].includes(closed.reply!.decision)) return {handoff:closed, created:false};
@@ -2044,6 +2060,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (!step) return null;
       const branched = job.steps.some(item => item.action === 'branch');
       if (branched && (!this.isCurrentStep(job, stepId) || this.branchDisposition(job, job.steps.indexOf(step)) !== 'active')) return null;
+      let assertionDifference: string | undefined;
       if (challenge) {
         if (step.action === 'handoff' || mode !== 'open') return null;
         if (!this.isCurrentStep(job, stepId)) return null;
@@ -2051,6 +2068,17 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           SELECT 1 FROM harness_visual_turns WHERE run_id=? AND step_id=? AND situation='missing-target'
             AND decision='report' AND label='pairing-button' AND outcome IS NULL`).get(runId, stepId))) return null;
         if (challenge === 'manual-verification' && (step.action !== 'tap' || !step.manualVerification)) return null;
+        if (challenge === 'assertion-review') {
+          if (!operatorControls || job.buildCheckOnly || (step.action !== 'assertVisible' && step.action !== 'assertText')) return null;
+          const reason = this.db.prepare(`
+            SELECT review_reason FROM harness_visual_turns WHERE run_id=? AND step_id=?
+              AND situation='missing-target' AND decision='report' AND label='assertion-review' AND outcome IS NULL
+            ORDER BY round DESC LIMIT 1
+          `).get(runId, stepId)?.review_reason;
+          if (typeof reason !== 'string' || !reason) return null;
+          const expected = step.action === 'assertText' ? step.expectedText : locatorDisplayText(step.target) || step.id;
+          assertionDifference = `本步预期显示「${modelSafeText(expected).slice(0, 150)}」。${reason.slice(0, 400)}`;
+        }
       } else {
         const completed = this.db.prepare("SELECT count(*) AS count FROM harness_handoffs WHERE run_id=? AND state='completed' AND challenge IS NULL").get(runId) as { count: number };
         if (step.action !== 'handoff' || !branched && job.steps.filter(s => s.action === 'handoff')[completed.count]?.id !== stepId) return null;
@@ -2063,7 +2091,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         this.db.prepare('UPDATE harness_handoffs SET state=?,resolved_at=? WHERE request_id=?').run(state, now, prior.requestId);
         if (state === 'blocked') return { handoff: { ...prior, state }, created: false };
       }
-      let prompt = step.action === 'handoff' ? step.prompt : challengeInstructions[challenge!];
+      let prompt = step.action === 'handoff' ? step.prompt : assertionDifference ?? challengeInstructions[challenge!];
       if (challenge === 'pairing-button') {
         const goal = job.businessContext?.goal;
         const expected = step.action === 'assertText' ? step.expectedText : locatorDisplayText(step.target);
@@ -2099,7 +2127,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         INSERT INTO harness_handoffs (request_id, run_id, case_id, step_id, hardware_hash, prompt, state, expires_at, resolved_at, challenge, previous_request_id, last_progress_at, opened_at, operator_controls)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(handoff.requestId, runId, job.caseId, stepId, handoff.deviceId, handoff.prompt, handoff.state, handoff.expiresAt,
-        mode === 'observe' ? now : null, challenge ?? null, previousRequestId ?? null, now, mode === 'open' ? now : null, Number(operatorControls && !challenge));
+        mode === 'observe' ? now : null, challenge ?? null, previousRequestId ?? null, now, mode === 'open' ? now : null, Number(operatorControls && (!challenge || challenge === 'assertion-review')));
       if (mode === 'open') {
         this.db.prepare('UPDATE harness_runs SET human_requests=human_requests+1 WHERE run_id=?').run(runId);
       }
@@ -2142,7 +2170,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
 
   runHandoffs(runId: string, { operatorView = false } = {}): HandoffState[] {
     const rows = this.db.prepare('SELECT * FROM harness_handoffs WHERE run_id=? ORDER BY rowid').all(runId) as HandoffRow[];
-    return operatorView ? rows.map(row => this.operatorHandoff(row)) : rows.map(readHandoff);
+    return rows.map(row => operatorView || row.challenge === 'assertion-review' ? this.operatorHandoff(row) : readHandoff(row));
   }
 
   private readObservationContext(requestId: string): FieldContext | null {
@@ -2205,6 +2233,12 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
 
   private operatorHandoff(row: HandoffRow): HandoffState {
     const handoff = readHandoff(row);
+    if (handoff.challenge === 'assertion-review') {
+      if (this.db.prepare(`SELECT 1 FROM harness_visual_turns WHERE run_id=? AND step_id=?
+        AND label='assertion-review' AND review_screenshot IS NOT NULL`).get(row.run_id, row.step_id)) handoff.hasReviewScreenshot = true;
+      if (row.operator_controls && handoff.state === 'waiting' && handoff.expiresAt > this.now()) handoff.operatorControls = true;
+      return handoff;
+    }
     if (handoff.state === 'waiting' && handoff.expiresAt > this.now() && handoff.reply?.decision !== 'blocked') {
       if (!handoff.challenge) {
         if (row.operator_controls) handoff.operatorControls = true;
@@ -2228,7 +2262,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       this.expireWork(now);
       const row = this.db.prepare('SELECT * FROM harness_handoffs WHERE request_id=?').get(requestId) as HandoffRow | undefined;
       if (!row) return null;
-      const handoff = readHandoff(row);
+      const handoff = row.challenge === 'assertion-review' ? this.operatorHandoff(row) : readHandoff(row);
       if (handoff.state !== 'waiting' || handoff.expiresAt <= now || handoff.reply?.decision === 'blocked') return { handoff, accepted: false };
       const inserted = this.db.prepare('INSERT OR IGNORE INTO harness_handoff_rechecks(request_id,turn_id) VALUES(?,?)').run(requestId, turnId);
       if (!inserted.changes) return { handoff, accepted: false };
@@ -2253,14 +2287,17 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (handoff.state !== 'waiting' || handoff.expiresAt <= now || handoff.reply) return { handoff, accepted: false };
       if (reply.decision === 'attested' || reply.decision === 'skipped' || reply.decision === 'stopped') {
         const run = this.runRow(handoff.runId);
-        if (source !== 'admin' || !existing.operator_controls || handoff.challenge || run?.status !== 'running'
+        const review = handoff.challenge === 'assertion-review' && reply.decision !== 'attested';
+        if (source !== 'admin' || !existing.operator_controls || (handoff.challenge && !review) || run?.status !== 'running'
           || !this.isCurrentStep(JSON.parse(run.job_json) as Job, handoff.stepId)) return {handoff, accepted:false};
         const response = {...reply, source};
-        const state = reply.decision === 'stopped' ? 'blocked' : 'completed';
+        const state: HandoffState['state'] = reply.decision === 'stopped' ? 'blocked' : 'completed';
         this.db.prepare('UPDATE harness_handoffs SET reply_json=?,state=?,resolved_at=? WHERE request_id=?')
           .run(JSON.stringify(response), state, now, requestId);
-        return {handoff:{...handoff, reply:response, state}, accepted:true};
+        const resolved = review ? this.operatorHandoff(read.get(requestId) as HandoffRow) : { ...handoff, reply: response, state };
+        return { handoff: resolved, accepted: true };
       }
+      if (handoff.challenge === 'assertion-review') return { handoff, accepted: false };
       const manual = handoff.challenge === 'manual-verification';
       if ((reply.decision === 'confirmed' && (!manual || source !== 'admin')) || (manual && reply.decision === 'recheck')) {
         return { handoff, accepted: false };
@@ -2313,10 +2350,11 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         const index = job.steps.findIndex(step => step.id === event.stepId);
         const step = job.steps[index];
         if (!step || !this.isCurrentStep(job, step.id)) return false;
-        if (step.action === 'handoff' && (event.completionSource === 'operator-confirmed' || event.completionSource === 'operator-skipped')) {
+        if (event.completionSource === 'operator-skipped' || (step.action === 'handoff' && event.completionSource === 'operator-confirmed')) {
           if (!this.db.prepare(`SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND state='completed'
-            AND challenge IS NULL AND json_extract(reply_json,'$.source')='admin' AND json_extract(reply_json,'$.decision')=?`)
-            .get(runId,step.id,event.completionSource === 'operator-skipped' ? 'skipped' : 'attested')) return false;
+            AND challenge IS ? AND json_extract(reply_json,'$.source')='admin' AND json_extract(reply_json,'$.decision')=?`)
+            .get(runId, step.id, step.action === 'handoff' ? null : 'assertion-review',
+              event.completionSource === 'operator-skipped' ? 'skipped' : 'attested')) return false;
         } else if (event.completionSource === 'operator-confirmed') {
           if (step.action !== 'tap' || !step.manualVerification || !this.db.prepare(`
             SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND state='completed'
@@ -2519,9 +2557,9 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           probeIssue = '窗口读取未核实到请求的实际传输方式，请检查连接与 Runner 版本后再试。';
         }
       }
-      const operatorDecision = job.steps.some(step => step.action === 'handoff') && this.db.prepare(`
+      const operatorDecision = this.db.prepare(`
         SELECT step_id, json_extract(reply_json,'$.decision') AS decision FROM harness_handoffs WHERE run_id=?
-          AND challenge IS NULL AND (json_extract(reply_json,'$.decision')='stopped'
+          AND (challenge IS NULL OR challenge='assertion-review') AND (json_extract(reply_json,'$.decision')='stopped'
             OR (json_extract(reply_json,'$.decision')='skipped' AND ?='passed'))
           ORDER BY (json_extract(reply_json,'$.decision')='stopped') DESC, rowid LIMIT 1`).get(runId,result.verdict);
       const effectiveResult: JobResult = operatorDecision ? {...result, verdict:'inconclusive', stepId:String(operatorDecision.step_id),

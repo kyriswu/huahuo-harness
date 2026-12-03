@@ -636,3 +636,68 @@ test('a skipped step preserves the diagnostic from an unresolved later step', t 
   assert.equal(store.complete(nodeId,task.runId,claim.leaseToken,result),true);
   assert.deepEqual(store.getRun(task.runId)?.result,result);
 });
+
+test('a reviewed assertion keeps the observed evidence and lets the operator continue, skip or stop', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'harness-assertion-review-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const decision of ['recheck', 'skipped', 'stopped'] as const) {
+    const path = join(directory, decision + '.sqlite');
+    const {store, advance} = fixture(t, path);
+    const memory = new HarnessCaseMemory(path, () => 1_000);
+    t.after(() => memory.close());
+    const task = job('assertion-' + decision, [{id:'read',action:'assertVisible',target}]);
+    store.enqueue(task);
+    const claim = store.claim(nodeId, [hardwareHash], [], false, true)!;
+    const kind = 'assertion-review';
+    const open = () => store.handoff(nodeId, task.runId, claim.leaseToken, 'read', 'open', kind, undefined, undefined, true);
+    assert.equal(open(), null);
+    const turn = memory.reserveVisualTurn(task, 'read', 1, undefined, null, 'missing-target', 'b'.repeat(64));
+    assert.ok(turn.state === 'reserved');
+    const screenshot = 'iVBORw0KGgo=';
+    const reason = '当前显示列表，未见预期的首页。';
+    assert.ok(memory.finishVisualTurn(task, 'read', 1, {decision:'report',disposition:kind}, turn.token, {reason,screenshot}));
+
+    const opened = open()!;
+    assert.ok(opened?.created);
+    const id = opened.handoff.requestId;
+    assert.equal(open()!.handoff.requestId, id);
+    assert.equal(store.getRun(task.runId)?.humanRequests, 1);
+    // A quiet operator and a dropped lease keep the same pending request.
+    advance(150);
+    assert.equal(store.getRun(task.runId)?.status, 'running');
+    assert.ok(store.reconnect(nodeId, task.runId, claim.leaseToken, hardwareHash));
+    assert.equal(open()!.handoff.expiresAt, opened.handoff.expiresAt);
+    const shown = handoffStateSchema.parse(store.listHandoffs()[0]);
+    assert.equal(shown.operatorControls, true);
+    assert.equal(shown.hasReviewScreenshot, true);
+    assert.match(shown.prompt, /Home.*当前显示列表/);
+    assert.equal(store.handoffReviewScreenshot(id), screenshot);
+    assert.equal(store.replyToHandoffOutcome(id, {decision:'attested'}, 'admin')?.accepted, false);
+    assert.equal(store.replyToHandoffOutcome(id, {decision:'skipped'}, 'feishu')?.accepted, false);
+    const receipt = { kind:'step',sequence:1,stepId:'read',message:'记录本步结果。' } as const;
+    assert.equal(store.appendEvent(nodeId, task.runId, claim.leaseToken, {...receipt,completionSource:'operator-skipped'}), false);
+    const observed = () => store.handoff(nodeId, task.runId, claim.leaseToken, 'read', 'observe', kind,
+      undefined, {requestId:id,observedAt:1_000}, true);
+    if (decision === 'recheck') {
+      const recheck = store.requestHandoffRecheck(id, 'again')?.handoff;
+      assert.equal(recheck?.recheckRevision, 1);
+      assert.equal(recheck?.operatorControls, true);
+      assert.equal(recheck?.hasReviewScreenshot, true);
+      assert.equal(open()!.handoff.state, 'waiting');
+      assert.equal(observed()?.handoff.state, 'completed');
+      assert.equal(store.appendEvent(nodeId, task.runId, claim.leaseToken, receipt), true);
+    } else {
+      const decisionState = store.replyToHandoffOutcome(id, {decision}, 'admin');
+      assert.equal(decisionState?.accepted, true);
+      assert.equal(decisionState?.handoff.hasReviewScreenshot, true);
+      assert.equal(observed()?.handoff.reply?.decision, decision);
+      if (decision === 'skipped') {
+        assert.equal(store.appendEvent(nodeId, task.runId, claim.leaseToken, {...receipt,completionSource:'operator-skipped'}), true);
+      }
+    }
+    const result = decision === 'stopped' ? {verdict:'failed',message:'Late assertion'} as const : {verdict:'passed',message:'Done'} as const;
+    assert.equal(store.complete(nodeId, task.runId, claim.leaseToken, result), true);
+    assert.equal(store.getRun(task.runId)?.result?.verdict, decision === 'recheck' ? 'passed' : 'inconclusive');
+    assert.equal(store.handoffReviewScreenshot(id), screenshot);
+  }
+});

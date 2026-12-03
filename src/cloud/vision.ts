@@ -156,7 +156,8 @@ export function constrainVisualDecision(request: VisualRequest, proposal: { deci
   if (challenge) return { decision: 'report', reason: challenge };
   const { decision, buttonLabel, targetText, reason } = proposal;
   if (decision === 'report' && request.round && request.kind === 'missing-target' && proposal.disposition) {
-    const disposition = proposal.disposition === 'pairing-button' && allowPairing && !request.alertText && !request.buttons?.length ? 'pairing-button' : 'needs-review';
+    const disposition = proposal.disposition === 'assertion-review' ? 'assertion-review'
+      : proposal.disposition === 'pairing-button' && allowPairing && !request.alertText && !request.buttons?.length ? 'pairing-button' : 'needs-review';
     return { decision, reason, disposition };
   }
   const { cancelButtons, navigation } = permittedActions(request, caseLabels);
@@ -235,6 +236,10 @@ export async function assessDeviceScreen(
         {screenshot:request.screenshot, context, proposed:primary});
       const reason = review ? modelSafeText(review.reason).slice(0, 320) + '（复核 Agent 已核对）'
         : (primary.disposition === 'needs-review' ? primary.reason : '当前画面与本步预期不一致，尚未核实原目标。');
+      if (request.kind === 'missing-target' && (step.action === 'assertVisible' || step.action === 'assertText')
+        && (review?.decision === 'review' || (review?.decision === 'keep' && primary.decision === 'report'))) {
+        return { decision: 'report', disposition: 'assertion-review', reason };
+      }
       if (review?.decision === 'keep') return {...primary, reason};
       if (review?.decision === 'wait') return {decision:'wait', reason};
       if (review?.decision === 'navigate' && review.label && actions.navigation.includes(review.label)) {

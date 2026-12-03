@@ -9,6 +9,7 @@ import (
 )
 
 const manualVerificationKind = "manual-verification"
+const assertionReviewKind = "assertion-review"
 
 var errChallengeUnverified = errors.New("当前手机现场仍需人工判断，保留原步骤和记录，请复核后继续。")
 var errVisualReview = errors.New("当前证据不足以核实本步骤的预期结果，已保留现场记录供复核。")
@@ -16,7 +17,7 @@ var errBusinessReview = errors.New("执行中出现会员开通提示。请核�
 
 func knownChallenge(kind string) bool {
 	switch kind {
-	case "permission", "picker", "biometric", "membership", "unexpected-prompt", "pairing-button", manualVerificationKind:
+	case "permission", "picker", "biometric", "membership", "unexpected-prompt", "pairing-button", manualVerificationKind, assertionReviewKind:
 		return true
 	}
 	return false
@@ -89,9 +90,8 @@ func pickerPermission(ctx context.Context, session Session, j *Journal, ui alert
 }
 
 func challengeCleared(ctx context.Context, session Session, j *Journal, inspectPicker bool, pickerPending func(context.Context, bool) error) (bool, error) {
-	if j.HandoffChallenge == "pairing-button" {
-		// The physical button has no system dialog to dismiss. Wait for the
-		// original signed device condition, including its expected text.
+	if j.HandoffChallenge == "pairing-button" || j.HandoffChallenge == assertionReviewKind {
+		// Read the original condition without changing the phone.
 		return explicitHandoffObserved(ctx, session, j, j.Assignment.Job.Steps[j.Checkpoint], nil)
 	}
 	ui, ok := session.(alertSession)
@@ -329,7 +329,7 @@ func (e Executor) waitForManualVerification(ctx context.Context, session Session
 }
 
 func (e Executor) resumeHumanStep(ctx context.Context, session Session, j *Journal, step protocol.Step) error {
-	if j.HandoffChallenge == manualVerificationKind {
+	if j.HandoffChallenge == manualVerificationKind || j.HandoffChallenge == assertionReviewKind {
 		return e.handoff(ctx, session, j, step)
 	}
 	if j.HandoffUntil != 0 {

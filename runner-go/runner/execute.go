@@ -290,6 +290,8 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 		return errors.New("human handoff is unavailable")
 	}
 	var progress handoffProgress
+	assertionReview := j.HandoffChallenge == assertionReviewKind
+	operatorDecision := assertionReview || step.Action == "handoff" && j.HandoffChallenge == ""
 	captureOrigin := j.HandoffID == "" && j.HandoffUntil == 0 && step.Action == "handoff" && j.HandoffChallenge == ""
 	var actionStart *protocol.Step
 	if j.HandoffUntil == 0 {
@@ -360,7 +362,7 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 			}
 			var status *cloud.StatusError
 			if errors.As(err, &status) && (status.Status == 400 || status.Status == 412) &&
-				mode == "open" && j.HandoffChallenge == "pairing-button" && j.HandoffID == "" {
+				mode == "open" && (j.HandoffChallenge == "pairing-button" || assertionReview) && j.HandoffID == "" {
 				return h, errVisualReview
 			}
 			if errors.As(err, &status) && status.Status == 409 {
@@ -403,13 +405,13 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 				return h, err
 			}
 		}
-		if step.Action == "handoff" && j.HandoffChallenge == "" && h.Reply != nil && h.Reply.Source == "admin" {
+		if operatorDecision && h.Reply != nil && h.Reply.Source == "admin" {
 			switch {
 			case h.State == "blocked" && h.Reply.Decision == "stopped":
 				return h, errOperatorStopped
 			case h.State == "completed" && h.Reply.Decision == "skipped":
 				return h, errOperatorSkipped
-			case h.State == "completed" && h.Reply.Decision == "attested":
+			case !assertionReview && h.State == "completed" && h.Reply.Decision == "attested":
 				return h, errOperatorAttested
 			}
 		}
@@ -503,9 +505,16 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 		if deadlineReached() {
 			return false, nil
 		}
-		probe, cancel := context.WithDeadline(ctx, time.UnixMilli(j.HandoffUntil))
-		defer cancel()
 		readStart := time.Now()
+		deadline := time.UnixMilli(j.HandoffUntil)
+		if assertionReview {
+			limit := readStart.Add(12 * time.Second)
+			if limit.Before(deadline) {
+				deadline = limit
+			}
+		}
+		probe, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
 		var done bool
 		var err error
 		if j.HandoffChallenge != "" {
@@ -620,7 +629,7 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 	for ctx.Err() == nil {
 		wasAway := away
 		var opened *protocol.Handoff
-		if j.HandoffChallenge != "" && j.HandoffID == "" {
+		if assertionReview || j.HandoffChallenge != "" && j.HandoffID == "" {
 			initial, err := apply("open")
 			if err != nil {
 				return err
@@ -641,9 +650,10 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 		}
 		var visible bool
 		var observationErr error
-		idle := supportsLayout && step.Action == "handoff" && j.HandoffChallenge == "" && !away && !recoveringRead && progress.first.IsZero() && !j.HandoffNavigation
+		idle := assertionReview || (supportsLayout && step.Action == "handoff" && j.HandoffChallenge == "" &&
+			!away && !recoveringRead && progress.first.IsZero() && !j.HandoffNavigation)
 		samplePhone := !idle || woken || !time.Now().Before(nextIdleRead)
-		if samplePhone {
+		if samplePhone && (!assertionReview || opened.RecheckRevision <= j.HandoffViewRevision) {
 			visible, observationErr = observed(false)
 			delay := 15 * time.Second
 			if nextIdleRead.IsZero() {
@@ -721,6 +731,9 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 		}
 		if newReply || freshRecheck {
 			visible, err = observed(freshRecheck || newReply)
+			if assertionReview {
+				nextIdleRead = time.Now().Add(15 * time.Second)
+			}
 			if err != nil && !(blocked && errors.As(err, &next)) {
 				return err
 			}
@@ -1122,6 +1135,8 @@ func (e Executor) Execute(ctx context.Context, session Session, j *Journal) (*pr
 				}
 			} else if errors.Is(err, errPermissionNotObserved) || errors.Is(err, errPermissionChoiceUnverified) || errors.Is(err, errVisualReview) {
 				result.Verdict, result.Message = "inconclusive", err.Error()
+			} else if j.HandoffChallenge == assertionReviewKind && errors.Is(err, errHandoffExpired) {
+				result.Verdict, result.Message = "inconclusive", "人工等待已到期，原断言仍未核实。"
 			} else if errors.Is(err, errBusinessReview) {
 				result.Verdict, result.Message = "needs-review", err.Error()
 			} else if errors.Is(err, errNavigationUnverified) {

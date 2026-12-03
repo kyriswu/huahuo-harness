@@ -1047,7 +1047,16 @@ ${buildVersionFields('batch')}
 
     function challengeTitle(request) {
       return ({ permission: '需要你核对系统授权', picker: '需要你在手机上选择文件或照片', biometric: '需要本人验证', membership: '需要核对会员权益',
-        'manual-verification': '请核对当前步骤', 'unexpected-prompt': '需要你查看手机弹窗' })[request?.challenge] || '需要你在现场操作';
+        'manual-verification': '请核对当前步骤', 'assertion-review': '请决定如何继续核对', 'unexpected-prompt': '需要你查看手机弹窗' })[request?.challenge] || '需要你在现场操作';
+    }
+
+    function appendHandoffScreenshot(parent, request) {
+      if (!request.hasReviewScreenshot) return;
+      const link = element('a', '查看复核截图', 'text-button');
+      link.href = apiPrefix + '/handoffs/' + encodeURIComponent(request.requestId) + '/screenshot';
+      link.target = '_blank';
+      link.rel = 'noopener';
+      parent.append(link);
     }
 
     function waitActivity(request) {
@@ -1076,17 +1085,23 @@ ${buildVersionFields('batch')}
       if (locked) box.append(element('p', '解锁后会重新检查当前步骤。', 'subline'));
       if (!request) return box;
       if (locked) extra.append(element('p', '解锁后，' + request.prompt));
-      else if (!replied && request.challenge !== 'manual-verification') box.append(element('p', device.proof, 'subline'));
+      else if (!replied && request.challenge !== 'manual-verification' && request.challenge !== 'assertion-review') {
+        box.append(element('p', device.proof, 'subline'));
+      }
       if (device.goal) extra.append(element('p', '正在验证 · ' + device.goal));
       if (request.guidance) extra.append(element('p', request.guidance));
       if (locked && device.proof) extra.append(element('p', '完成条件 · ' + device.proof));
       extra.append(element('p', [device.waitStep || request.stepId, '等待至 ' + localTime(request.expiresAt), waitActivity(request)].filter(Boolean).join(' · '), 'subline'));
-      (locked || replied ? extra : box).append(fieldLink(request, '反馈现场'));
+      const evidence = locked || replied ? extra : box;
+      const evidenceLinks = element('div', undefined, 'toolbar');
+      appendHandoffScreenshot(evidenceLinks, request);
+      evidenceLinks.append(fieldLink(request, '反馈现场'));
+      evidence.append(evidenceLinks);
       if (replied?.decision !== 'blocked' && !handoffOverdue(request)) {
         const actions = element('div', undefined, 'toolbar');
         appendHandoffActions(actions, request, device.name + ' 的步骤 ' + request.stepId);
         const observing = device.stepMonitoring?.stepId === request.stepId || request.monitoring || request.guidance;
-        ((!locked && !replied && (request.challenge === 'manual-verification' || request.operatorControls && observing)) ? box : extra).append(actions);
+        ((!locked && !replied && (request.challenge === 'manual-verification' || request.operatorControls && (observing || request.challenge === 'assertion-review'))) ? box : extra).append(actions);
       }
       if (device.replyError) box.append(element('p', device.replyError, 'notice error'));
       return box;
@@ -2741,9 +2756,9 @@ ${buildVersionFields('batch')}
       };
       if (request.challenge === 'manual-verification') {
         if (!request.reply) add('确认并继续', 'confirmed');
-      } else add('重新检查', 'recheck');
+      } else add(request.challenge === 'assertion-review' ? '继续等' : '重新检查', 'recheck');
       if (request.operatorControls && !request.reply) {
-        add('人工确认本步完成', 'attested');
+        if (request.challenge !== 'assertion-review') add('人工确认本步完成', 'attested');
         add('跳过本步', 'skipped');
         add('终止本条用例', 'stopped');
       } else if (!request.reply) add('无法处理', 'blocked');
@@ -2794,6 +2809,7 @@ ${buildVersionFields('batch')}
         }
         const actions = element('div', undefined, 'toolbar');
         actions.append(actionButton('查看任务', '查看任务 ' + request.runId, () => openDetail('run', request.runId)));
+        appendHandoffScreenshot(actions, request);
         if (request.state === 'waiting' && !handoffOverdue(request) && request.reply?.decision !== 'blocked' && thread?.active !== false) {
           const label = element('label', '描述你看到的情况');
           const input = element('textarea');
@@ -3880,6 +3896,7 @@ ${buildVersionFields('batch')}
           const item = element('li');
           item.append(element('strong', '步骤 ' + request.stepId + ' · ' + challengeTitle(request)),
             element('p', request.prompt), element('p', handoffStatus(request), 'subline'), fieldLink(request, '查看现场记录'));
+          appendHandoffScreenshot(item, request);
           entries.append(item);
         }
         section.append(entries);

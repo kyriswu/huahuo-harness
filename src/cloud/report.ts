@@ -115,6 +115,7 @@ export function caseReportEvidence(entry: BatchRecord['cases'][number]) {
   if (scope) fields.push({ label: '现场截图', value: scope === 'document' && entry.case.publicDocumentScreenshot
     ? '公开文档正文 · 从「' + entry.case.publicDocumentScreenshot.startText + '」到「' + entry.case.publicDocumentScreenshot.endText + '」。'
     : entry.case.publicDocumentScreenshot ? '当前可见区域，未取得完整正文。' : '当前可见区域。' });
+  else if (entry.waitActivity?.some(wait => wait.hasReviewScreenshot)) fields.push({ label: '现场截图', value: '可在对应步骤的人工接手记录中查看复核截图。' });
   else if (run?.result && (entry.case.publicDocumentScreenshot || run.result.verdict === 'inconclusive')) fields.push({ label: '现场截图', value: '本次未保存截图。' });
   if (run?.result?.verdict === 'inconclusive' || run?.result?.verdict === 'needs-review') {
     const index = steps.findIndex(step => step.id === run.result?.stepId);
@@ -139,7 +140,7 @@ export function caseReportEvidence(entry: BatchRecord['cases'][number]) {
   }
   for (const wait of entry.waitActivity ?? []) {
     const counts = [wait.rechecks && `请求复查 ${wait.rechecks} 次`, wait.reminders && `后台提醒 ${wait.reminders} 次`].filter(Boolean);
-    fields.push({ label: '等待记录', value: [wait.stepId, ...counts].join(' · ') });
+    if (counts.length) fields.push({ label: '等待记录', value: [wait.stepId, ...counts].join(' · ') });
   }
   const receipts: Record<number, Array<{ label: string; value: string }>> = {};
   const interrupted = new Set<string>();

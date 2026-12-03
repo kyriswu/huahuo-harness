@@ -36,7 +36,7 @@ const legacyReservationMs = 25_000; // A crashed worker cannot strand the round.
 type TurnReservation = { state: 'reserved'; token: string } | { state: 'decided'; suggestion: VisualAssessment } |
   { state: 'in-flight' } | { state: 'conflict' };
 type Turn = { id: number; round: number; batch_id: string | null; situation: Situation; decision: Decision | null;
-  label: string | null; page_index: number | null; outcome: string | null; digest: string; reserved_until: number };
+  label: string | null; page_index: number | null; outcome: string | null; digest: string; reserved_until: number; review_reason: string | null };
 
 function replaySuggestion(turn: Turn, job: Job): VisualAssessment | undefined {
   const reason = '恢复同一次请求的已保存建议。';
@@ -45,6 +45,8 @@ function replaySuggestion(turn: Turn, job: Job): VisualAssessment | undefined {
     if (targetText) return { decision: 'navigate', targetText, reason };
   } else if (turn.decision === 'dismiss') {
     if (turn.label) return { decision: 'dismiss', buttonLabel: turn.label, reason };
+  } else if (turn.decision === 'report' && turn.label === 'assertion-review' && turn.review_reason) {
+    return { decision: 'report', disposition: 'assertion-review', reason: turn.review_reason };
   } else if (turn.decision === 'report' && (turn.label === 'needs-review' || turn.label === 'pairing-button')) {
     return { decision: 'report', disposition: turn.label, reason };
   } else if (turn.decision) {
@@ -61,13 +63,26 @@ export function initializeVisualMemory(db: DatabaseSync) {
     CREATE TABLE IF NOT EXISTS harness_visual_turns (
       id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, step_id TEXT NOT NULL, round INTEGER NOT NULL,
       batch_id TEXT, situation TEXT NOT NULL, decision TEXT, label TEXT, outcome TEXT, page_index INTEGER,
-      digest TEXT NOT NULL, token TEXT, reserved_until INTEGER NOT NULL,
+      digest TEXT NOT NULL, token TEXT, reserved_until INTEGER NOT NULL, review_reason TEXT, review_screenshot TEXT,
       UNIQUE (run_id,step_id,round)
     );
     CREATE INDEX IF NOT EXISTS harness_visual_thread ON harness_visual_turns(run_id,id DESC);
     CREATE INDEX IF NOT EXISTS harness_visual_verified_batch ON harness_visual_turns(batch_id,id DESC)
       WHERE batch_id IS NOT NULL AND outcome='verified';
   `);
+  const columns = () => new Set(db.prepare('PRAGMA table_info(harness_visual_turns)').all().map(({ name }) => name));
+  if (columns().has('review_screenshot')) return;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const present = columns();
+    for (const name of ['review_reason', 'review_screenshot']) {
+      if (!present.has(name)) db.exec(`ALTER TABLE harness_visual_turns ADD COLUMN ${name} TEXT`);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 export function readHandoffVisionGuidance(db: DatabaseSync, requestId: string, revision = 0): string | undefined {
@@ -158,7 +173,8 @@ export class HarnessCaseMemory {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const current = this.db.prepare(`
-        SELECT * FROM harness_visual_turns WHERE run_id=? AND step_id=? ORDER BY round DESC LIMIT 1
+        SELECT id,round,batch_id,situation,decision,label,outcome,page_index,digest,reserved_until,review_reason
+        FROM harness_visual_turns WHERE run_id=? AND step_id=? ORDER BY round DESC LIMIT 1
       `).get(job.runId, stepId) as Turn | undefined;
       const now = this.now();
       let result: TurnReservation = { state: 'conflict' };
@@ -203,17 +219,20 @@ export class HarnessCaseMemory {
     `).run(job.runId, stepId, round, token).changes === 1;
   }
 
-  finishVisualTurn(job: Job, stepId: string, round: number, suggestion: VisualSuggestion, token: string) {
-    // Never persist free-form reasons or screenshot data. A custom page is a reference into this immutable job.
+  finishVisualTurn(job: Job, stepId: string, round: number, suggestion: VisualSuggestion, token: string,
+    review?: { reason: string; screenshot?: string }) {
+    // Only a reviewed assertion keeps evidence for its operator request.
+    if (suggestion.disposition !== 'assertion-review') review = undefined;
     const { decision, targetText, buttonLabel } = suggestion;
     const label = decision === 'navigate' && visualNavigationLabels.some(known => known === targetText) ? targetText
       : decision === 'dismiss' && buttonLabel && visualCloseLabel(buttonLabel) ? buttonLabel
       : decision === 'report' ? suggestion.disposition : null;
     const index = decision === 'navigate' && !label && targetText ? job.recovery.navigationLabels?.indexOf(targetText) : undefined;
     return this.db.prepare(`
-      UPDATE harness_visual_turns SET decision=?,label=?,page_index=?,token=NULL
+      UPDATE harness_visual_turns SET decision=?,label=?,page_index=?,token=NULL,review_reason=?,review_screenshot=?
       WHERE run_id=? AND step_id=? AND round=? AND decision IS NULL AND outcome IS NULL AND token=? AND reserved_until>?
-    `).run(decision, label ?? null, index !== undefined && index >= 0 ? index : null, job.runId, stepId, round, token, this.now()).changes === 1;
+    `).run(decision, label ?? null, index !== undefined && index >= 0 ? index : null,
+      review?.reason ?? null, review?.screenshot ?? null, job.runId, stepId, round, token, this.now()).changes === 1;
   }
 
   context(job: Job, stepId: string, events: JobEvent[], batchId: string | null = null) {
