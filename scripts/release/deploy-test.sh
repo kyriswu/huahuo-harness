@@ -8,6 +8,7 @@ assert.equal(process.env.HUAHUO_AUTH_ENVIRONMENT, 'test');
 assert.equal(new URL(process.env.HARNESS_ADMIN_ORIGIN).origin, 'https://harness.hzkeyouxiang.cn');
 
 JS
+printf 'HARNESS_RELEASE_CHECK auth_mount\n'
 secret_name="$(k get deploy huahuo-auth -o json | jq -er '
   .spec.template.spec as $pod
   | [$pod.containers[] | select(.name=="auth") | .volumeMounts[]
@@ -33,6 +34,7 @@ deployment="$(k get deploy huahuo-harness -o json | jq -ce --argjson settings "$
           else error("Conflicting Harness private notification settings") end]}
     end
 ')"
+printf 'HARNESS_RELEASE_CHECK deployment_read\n'
 container='/spec/template/spec/containers/0'
 patch="$(jq -cn --argjson deployment "$deployment" --arg to "$HARNESS_RELEASE_IMAGE" --arg container "$container" '
   [{op:"test",path:"/metadata/resourceVersion",value:$deployment.version},
@@ -41,28 +43,39 @@ patch="$(jq -cn --argjson deployment "$deployment" --arg to "$HARNESS_RELEASE_IM
   + [$deployment.add[] | {op:"add",path:($container+"/env/-"),value:.}]
 ')"
 k patch deploy huahuo-harness --type=json -p "$patch"
+printf 'HARNESS_RELEASE_CHECK deployment_patch\n'
 if ./kubectl -n ns-applications rollout status deploy/huahuo-harness --timeout=180s &&
   k exec -i deploy/huahuo-harness -c harness -- node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
+console.log('HARNESS_RELEASE_CHECK rollout');
 const root = 'http://127.0.0.1:4111';
 const health = await fetch(root + '/healthz', {signal:AbortSignal.timeout(8000)});
+console.log('HARNESS_RELEASE_CHECK health', health.status);
 assert.equal(health.status, 200);
 assert.equal((await health.json()).status, 'ok');
 const overview = await fetch(root + '/api/harness/v1/overview', {
   headers:{Authorization:'Bearer ' + process.env.HARNESS_OPERATOR_TOKEN}, signal:AbortSignal.timeout(8000),
 });
+console.log('HARNESS_RELEASE_CHECK overview', overview.status);
 assert.equal(overview.status, 200);
 const data = await overview.json();
 assert.ok(Array.isArray(data.nodes) && Array.isArray(data.devices));
 assert.equal(process.env.HARNESS_FEISHU_LOGIN_APP_ID, 'cli_aa733af7c4f89bf1');
 const secret = process.env.HARNESS_FEISHU_DIRECT_APP_SECRET;
 if (!secret) throw new Error('Feishu direct app secret was not mounted');
+console.log('HARNESS_RELEASE_CHECK feishu_config');
 const token = await fetch('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
   method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
   headers: {'Content-Type':'application/json'},
   body: JSON.stringify({app_id:process.env.HARNESS_FEISHU_LOGIN_APP_ID, app_secret:secret}),
 });
-if (!token.ok || (await token.json()).code !== 0) throw new Error('Feishu rejected the direct notification app credentials');
+console.log('HARNESS_RELEASE_CHECK feishu_api', token.status);
+const code = (await token.json()).code;
+if (!token.ok || code !== 0) {
+  if (Number.isInteger(code)) console.log('HARNESS_RELEASE_CHECK feishu_api',code);
+  throw new Error('Feishu rejected the direct notification app credentials');
+}
+console.log('HARNESS_RELEASE_CHECK feishu_ready');
 JS
 then
   printf 'Deployed test commit %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
@@ -77,5 +90,6 @@ else
   ')"
   k patch deploy huahuo-harness --type=json -p "$rollback"
   ./kubectl -n ns-applications rollout status deploy/huahuo-harness --timeout=180s
+  printf 'HARNESS_RELEASE_CHECK rollback\n'
   exit 1
 fi

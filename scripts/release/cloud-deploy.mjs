@@ -53,6 +53,11 @@ async function onNode(script, label) {
     const result = poll.Invocation?.InvocationResults?.InvocationResult?.find(item => item.InstanceId === instance);
     if (result?.InvocationStatus === 'Success' && result.ExitCode === 0) return String(result.Output ?? '').trim();
     if (result && !['Pending', 'Running', 'Stopping', 'Scheduled', 'Waiting', 'Registering'].includes(result.InvocationStatus)) {
+      for (const entry of String(result.Output ?? '').split('\n')) {
+        if (/^HARNESS_RELEASE_CHECK (?:auth_mount|deployment_read|deployment_patch|rollout|health|overview|feishu_config|feishu_api|feishu_ready|rollback)(?: [0-9]{1,10})?$/u.test(entry)) {
+          log('release.check', { detail: entry });
+        }
+      }
       throw new Error('HOST_' + label + '_' + result.InvocationStatus);
     }
     await sleep(4000);
