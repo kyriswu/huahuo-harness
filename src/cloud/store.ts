@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { branchArm, allowedVisualNavigation, defaultHeartbeatMs, handoffWaitMs, iosConnectionCheckMode, maxCaseSteps, type IosCheckMode } from '../shared/protocol.js';
 import { handoffReminderMs, initializeVisualMemory, invalidatePendingVisualActions, readHandoffVisionGuidance, verifyVisualReceipt } from './case-memory.js';
 import type { FieldContext, FieldObservation } from './handoff-guidance.js';
+import type { FeishuNotificationRecipient } from './feishu-login.js';
 import type {
   Batch, CheckpointRequest, DeviceReport, HandoffMode, HandoffReply, HandoffReplySource, HandoffState, HumanChallenge,
   Job, JobEvent, JobResult, Platform, RunnerBuildScope, RunnerDiagnostic, VersionConfig,
@@ -528,6 +529,10 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         started_at INTEGER
       );
       CREATE INDEX IF NOT EXISTS harness_batches_by_hardware ON harness_batches (hardware_hash, started_at);
+      CREATE TABLE IF NOT EXISTS harness_batch_feishu_recipients (
+        batch_id TEXT PRIMARY KEY REFERENCES harness_batches(batch_id) ON DELETE CASCADE,
+        open_id TEXT NOT NULL, tenant_key TEXT NOT NULL, app_id TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS harness_batch_entries (
         batch_id TEXT NOT NULL REFERENCES harness_batches (batch_id),
         position INTEGER NOT NULL,
@@ -843,7 +848,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     return row ? JSON.parse(String(row.batch_json)) as Batch : null;
   }
 
-  enqueueBatch(batch: Batch, parentBatchId: string | null = null): void {
+  enqueueBatch(batch: Batch, parentBatchId: string | null = null, recipient?: FeishuNotificationRecipient): void {
     this.transact(() => {
       const existing = this.db.prepare('SELECT batch_json, parent_batch_id FROM harness_batches WHERE batch_id = ?').get(batch.batchId);
       if (batch.androidBuild) {
@@ -875,6 +880,10 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       this.db.prepare(`
         INSERT INTO harness_batches (batch_id, hardware_hash, batch_json, created_at, parent_batch_id) VALUES (?, ?, ?, ?, ?)
       `).run(batch.batchId, batch.deviceId, encoded, now, parentBatchId);
+      if (recipient) {
+        this.db.prepare('INSERT INTO harness_batch_feishu_recipients VALUES (?,?,?,?)')
+          .run(batch.batchId, recipient.openId, recipient.tenantKey, recipient.appId);
+      }
       const insertEntry = this.db.prepare(`
         INSERT INTO harness_batch_entries (batch_id, position, run_id) VALUES (?, ?, ?)
       `);
@@ -1055,6 +1064,14 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     const entry = this.db.prepare('SELECT batch_id FROM harness_batch_entries WHERE run_id = ?')
       .get(runId) as { batch_id: string } | undefined;
     return entry?.batch_id ?? null;
+  }
+
+  feishuRecipientForRun(runId: string): FeishuNotificationRecipient | undefined {
+    return this.db.prepare(`
+      SELECT recipient.open_id AS openId, recipient.tenant_key AS tenantKey, recipient.app_id AS appId
+      FROM harness_batch_entries entry JOIN harness_batch_feishu_recipients recipient ON recipient.batch_id=entry.batch_id
+      WHERE entry.run_id=?
+    `).get(runId) as FeishuNotificationRecipient | undefined;
   }
 
   resolveBatch(batchId: string): boolean {

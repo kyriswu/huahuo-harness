@@ -183,6 +183,16 @@ test('an existing app sender uses an idempotent message ID and carries no privat
   assert.equal(calls, 2);
 });
 
+test('private cards require the same Feishu application as the login OpenID', async () => {
+  const { feishuHandoffDirectConfigFromEnv, feishuHandoffAppConfigFromEnv } = await import('../src/cloud/feishu-handoff-app.js');
+  const env = { HARNESS_FEISHU_APP_ID: appId, HARNESS_FEISHU_APP_SECRET: 'fixture-secret', HARNESS_FEISHU_ADMIN_URL: adminUrl };
+  assert.equal(feishuHandoffDirectConfigFromEnv(env), undefined);
+  assert.equal(feishuHandoffDirectConfigFromEnv({ ...env, HARNESS_FEISHU_LOGIN_APP_ID: 'cli_other' }), undefined);
+  const sameApp = { ...env, HARNESS_FEISHU_LOGIN_APP_ID: appId };
+  assert.equal(feishuHandoffDirectConfigFromEnv(sameApp)?.appId, appId);
+  assert.equal(feishuHandoffAppConfigFromEnv(sameApp), undefined);
+});
+
 test('mock reminder deliveries preserve original request actions and use a distinct stable app message UUID', async () => {
   const { notifyFeishuAppHandoff } = await import('../src/cloud/feishu-handoff-app.js');
   const followup = { ...notice, reminder: true };

@@ -162,7 +162,7 @@ type CardElement = {
   behaviors?: CardBehavior[];
 };
 
-export function feishuHandoffAppCard(notice: FeishuHandoffNotice, adminUrl: string) {
+export function feishuHandoffAppCard(notice: FeishuHandoffNotice, adminUrl: string, linkOnly = false) {
   const admin = adminDestination(adminUrl);
   admin.searchParams.set('handoff', notice.requestId);
   admin.hash = 'handoff';
@@ -176,7 +176,7 @@ export function feishuHandoffAppCard(notice: FeishuHandoffNotice, adminUrl: stri
     body: {
       elements: [
         { tag: 'div', text: { tag: 'plain_text', content: handoffCardText(notice) } },
-        button('我已处理，请核对', 'recheck'), button('标记受阻', 'blocked'),
+        ...(linkOnly ? [] : [button('我已处理，请核对', 'recheck'), button('标记受阻', 'blocked')]),
         { tag: 'button', text: { tag: 'plain_text', content: '打开测试后台' },
           type: 'default', behaviors: [{ type: 'open_url', default_url: admin.href }] },
       ] as CardElement[],

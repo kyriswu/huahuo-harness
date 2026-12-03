@@ -18,7 +18,7 @@ import { HarnessCaseMemory } from './case-memory.js';
 import { getCaseAgentMemory, rememberCaseEvent } from './agent-runtime.js';
 import { fieldGuidance, observationBrief, observationInput, type FieldContext } from './handoff-guidance.js';
 import { feishuHandoffConfigFromEnv, feishuHandoffCallbackConfigFromEnv, notifyFeishuHandoff, verifyFeishuHandoffCallback } from './feishu-handoff.js';
-import { feishuHandoffAppConfigFromEnv, notifyFeishuAppHandoff } from './feishu-handoff-app.js';
+import { feishuHandoffAppConfigFromEnv, feishuHandoffDirectConfigFromEnv, notifyFeishuAppHandoff } from './feishu-handoff-app.js';
 import { adminHtml } from './admin.js';
 import { macSetupPath } from './device-onboarding.js';
 import { macSetupGuide } from './mac-setup-guide.js';
@@ -423,12 +423,12 @@ const regressionSchema = z.discriminatedUnion('versionMode', [
 
 let chat: HarnessChat | undefined;
 function getChat() {
-  return chat ??= new HarnessChat(statePath(process.env.HARNESS_CHAT_DB_PATH, '.harness/chat.sqlite'), getStore(), async (batch) => {
+  return chat ??= new HarnessChat(statePath(process.env.HARNESS_CHAT_DB_PATH, '.harness/chat.sqlite'), getStore(), async (batch, recipient) => {
     await requireTaskApk(batch.apkId);
     const run = await batchWorkflow.createRun();
     const result = await run.start({ inputData: batch });
     if (result.status !== 'success') throw new Error('Could not prepare batch');
-    getStore().enqueueBatch(result.result);
+    getStore().enqueueBatch(result.result, null, recipient);
     refreshBatchReport(batch.batchId);
   });
 }
@@ -442,6 +442,13 @@ function refreshBatchReport(batchId: string) {
 const feishuClient = 'huahuo-harness';
 const feishuCallbackPath = `${apiPrefix}/session/feishu/callback`;
 const loginSettings = () => feishuLoginConfig(process.env, process.env.HARNESS_ADMIN_ORIGIN);
+
+function batchFeishuRecipient(request: Request) {
+  if (request.headers.has('authorization')) return;
+  const subject = adminSession(request)?.subject;
+  const appId = process.env.HARNESS_FEISHU_LOGIN_APP_ID?.trim();
+  if (subject && appId && /^cli_[A-Za-z0-9]{1,120}$/.test(appId)) return { ...subject, appId };
+}
 const loginSchema = z.strictObject({
   username: z.string().min(1).max(128),
   password: z.string().min(1).max(1024),
@@ -746,7 +753,8 @@ export const harnessRoutes = [
   }, 2_048),
   get('/chat/:id', (id) => z.uuid().safeParse(id).success
     ? json({ conversation: getChat().read(id) }) : json({ error: 'Invalid conversation ID' }, 400)),
-  post('/chat/messages', 'operator', chatRequestSchema, (input) => json({ conversation: getChat().accept(input) }, 202), 12_000_000),
+  post('/chat/messages', 'operator', chatRequestSchema, (input, _, request) =>
+    json({ conversation: getChat().accept(input, batchFeishuRecipient(request)) }, 202), 12_000_000),
   post('/devices/:id/wireless-connect', 'operator', z.strictObject({ nodeId: idSchema, cancelExpiresAt: z.number().int().positive().optional() }), ({ nodeId, cancelExpiresAt }, deviceId) => {
     if (!hardwareHashSchema.safeParse(deviceId).success) return json({ error: 'Invalid device ID' }, 400);
     getStore().requestWirelessConnection(deviceId, nodeId, cancelExpiresAt);
@@ -871,16 +879,18 @@ export const harnessRoutes = [
       'X-Content-Type-Options': 'nosniff',
     } }) : json({ error: 'Batch not found' }, 404);
   }),
-  post('/batches', 'operator', batchSchema, async (input) => {
+  post('/batches', 'operator', batchSchema, async (input, _, request) => {
+    const recipient = batchFeishuRecipient(request);
     if (input.apkId && input.androidBuild) return json({ error: '请选择一种 APK 版本来源。' }, 400);
     await requireTaskApk(input.apkId);
     const run = await batchWorkflow.createRun();
     const result = await run.start({ inputData: input });
     if (result.status !== 'success') return json({ error: 'Could not prepare batch' }, 422);
-    getStore().enqueueBatch(result.result);
+    getStore().enqueueBatch(result.result, null, recipient);
     return json({ batch: refreshBatchReport(input.batchId) }, 202);
   }),
-  post('/batches/:id/regressions', 'operator', regressionSchema, async (input, parentId) => {
+  post('/batches/:id/regressions', 'operator', regressionSchema, async (input, parentId, request) => {
+    const recipient = batchFeishuRecipient(request);
     if (!idSchema.safeParse(parentId).success || input.batchId === parentId) return json({ error: '需要独立的子批次编号。' }, 400);
     const store = getStore();
     const original = store.getBatchDefinition(parentId);
@@ -907,7 +917,7 @@ export const harnessRoutes = [
     const batch = batchSchema.safeParse({ ...original, apkId, versionConfig, androidBuild, batchId: input.batchId, deviceId: input.deviceId });
     if (!batch.success) return json({ error: '测试版本与原批次的平台或用例不匹配。' }, 400);
     await requireTaskApk(batch.data.apkId);
-    store.enqueueBatch(batch.data, parentId);
+    store.enqueueBatch(batch.data, parentId, recipient);
     return json({ batch: refreshBatchReport(input.batchId) }, 202);
   }),
   post('/batches/normalize', 'operator', normalizeBatchSchema, async (input) => {
@@ -1000,14 +1010,22 @@ export const harnessRoutes = [
     if (mode === 'open' && handoff.challenge !== 'manual-verification' && handoff.challenge !== 'assertion-review' &&
         handoff.state === 'waiting' && handoff.reply?.decision !== 'blocked') {
       try {
-        const appConfig = feishuHandoffAppConfigFromEnv();
-        const webhookConfig = appConfig ? undefined : feishuHandoffConfigFromEnv();
-        const kind = (appConfig || webhookConfig) && getCaseMemory().claimHandoffNotice(handoff);
+        const recipient = store.feishuRecipientForRun(runId);
+        const directConfig = feishuHandoffDirectConfigFromEnv();
+        const direct = recipient && directConfig?.appId === recipient.appId ? directConfig : undefined;
+        const auth = direct ? loginSettings() : undefined;
+        const appConfig = auth ? undefined : feishuHandoffAppConfigFromEnv();
+        const webhookConfig = auth || appConfig ? undefined : feishuHandoffConfigFromEnv();
+        const kind = (auth || appConfig || webhookConfig) && getCaseMemory().claimHandoffNotice(handoff);
         if (kind) {
           const deviceModel = store.observedDeviceModel(nodeId, handoff.deviceId);
           const payload = { ...handoff, deviceModel, reminder: kind === 'reminder' };
-          const notice = appConfig ? notifyFeishuAppHandoff(appConfig, payload, fetch, () => getCaseMemory().handoffNoticeCurrent(handoff)) : webhookConfig && notifyFeishuHandoff(webhookConfig, payload);
-          void notice?.then(() => { if (kind === 'initial') getCaseMemory().markNoticeSent(handoff.requestId); })
+          const current = () => getCaseMemory().handoffNoticeCurrent(handoff);
+          const notice = auth && direct && recipient
+            ? currentBusinessRole(auth, feishuClient, recipient).then(() => current() && notifyFeishuAppHandoff(direct, payload, fetch, current, recipient.openId))
+            : appConfig ? notifyFeishuAppHandoff(appConfig, payload, fetch, current)
+              : webhookConfig && notifyFeishuHandoff(webhookConfig, payload);
+          void notice?.then((sent) => { if (sent !== false && kind === 'initial') getCaseMemory().markNoticeSent(handoff.requestId); })
             .catch(() => console.warn('Feishu handoff notification could not be delivered; Admin remains available.'));
         }
       } catch { console.warn('Feishu handoff notification configuration is unavailable; Admin remains available.'); }

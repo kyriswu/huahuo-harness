@@ -3,11 +3,13 @@ import { createCipheriv, createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { createHonoServer } from '@mastra/deployer/server';
 import { mastra } from '../src/mastra/index.js';
 import { getCaseAgentMemory } from '../src/cloud/agent-runtime.js';
 import { HarnessCaseMemory } from '../src/cloud/case-memory.js';
+import { startAdminSession } from '../src/cloud/admin-auth.js';
 import { apiPrefix, assignmentSchema, maxHandoffWaitMs, protocolVersion } from '../src/shared/protocol.js';
 
 const operator = 'o'.repeat(32);
@@ -47,6 +49,8 @@ test('the authenticated Admin and Feishu callback store on the same request, and
     HARNESS_FEISHU_CALLBACK_ENCRYPT_KEY: encryptKey, HARNESS_FEISHU_OPERATOR_OPEN_IDS: 'ou_fixture',
     HARNESS_FEISHU_WEBHOOK_URL: 'https://open.feishu.cn/open-apis/bot/v2/hook/test-card',
     HARNESS_FEISHU_ADMIN_URL: 'https://qa.example.test/admin', HARNESS_FEISHU_APP_SECRET: '', HARNESS_FEISHU_CHAT_ID: '',
+    HARNESS_FEISHU_LOGIN_APP_ID: '', HUAHUO_AUTH_URL: '', HUAHUO_AUTH_PUBLIC_ORIGIN: '',
+    HUAHUO_AUTH_ENVIRONMENT: '', HUAHUO_AUTH_CLIENT_SECRET: '', HARNESS_ADMIN_ORIGIN: '',
   };
   const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -58,7 +62,20 @@ test('the authenticated Admin and Feishu callback store on the same request, and
     rmSync(directory, { recursive: true, force: true });
   });
   let sentCard = '';
+  const privateCards: { receive_id: string; uuid: string; content: string }[] = [];
   t.mock.method(globalThis, 'fetch', async (url: URL, request: RequestInit) => {
+    if (String(url) === 'https://auth.example.test/v1/access') {
+      assert.deepEqual(JSON.parse(String(request.body)), { openId: 'ou_batch_operator', tenantKey: 'fixture-team' });
+      return Response.json({ roleKey: 'access', environment: 'test' });
+    }
+    if (String(url).endsWith('/auth/v3/tenant_access_token/internal')) {
+      assert.equal(JSON.parse(String(request.body)).app_id, appId);
+      return Response.json({ code: 0, tenant_access_token: 'fixture-app-token' });
+    }
+    if (String(url) === 'https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id') {
+      privateCards.push(JSON.parse(String(request.body)));
+      return Response.json({ code: 0 });
+    }
     assert.equal(String(url), env.HARNESS_FEISHU_WEBHOOK_URL);
     sentCard = JSON.parse(String(request.body)).card.body.elements[0].text.content;
     return Response.json({ code: 0 });
@@ -202,4 +219,38 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   const accept = { runId: offer.job.runId, leaseToken: offer.leaseToken, hardwareHash: deviceId, connectionId: 'test-phone' };
   assert.equal((await run('accept-claim', accept)).status, 409);
   assert.equal((await run('accept-claim', accept, capability)).status, 200);
+
+  Object.assign(process.env, {
+    HARNESS_FEISHU_LOGIN_APP_ID: appId, HARNESS_FEISHU_APP_SECRET: 'fixture-secret',
+    HUAHUO_AUTH_URL: 'https://auth.example.test', HUAHUO_AUTH_PUBLIC_ORIGIN: 'https://auth.example.test',
+    HUAHUO_AUTH_ENVIRONMENT: 'test', HUAHUO_AUTH_CLIENT_SECRET: 's'.repeat(32),
+    HARNESS_ADMIN_ORIGIN: 'http://127.0.0.1:4111',
+  });
+  const otherDevice = 'b'.repeat(64);
+  const otherHeartbeat = await run('heartbeat', { devices: [{
+    id: otherDevice, hardwareHash: otherDevice, connectionId: 'other-phone', model: 'Other test phone',
+    platform: 'android', connection: 'connected', readiness: 'ready',
+  }] });
+  assert.equal(otherHeartbeat.status, 200, await otherHeartbeat.text());
+  const origin = new URL('http://127.0.0.1:4111');
+  const cookie = startAdminSession(new Request(origin), origin, 'Fixture operator',
+    { openId: 'ou_batch_operator', tenantKey: 'fixture-team' }).split(';')[0];
+  const create = await app.request(url('/batches/handoff-demo/regressions'), {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie, origin: origin.origin },
+    body: JSON.stringify({ batchId: 'personal-regression', deviceId: otherDevice, versionMode: 'installed' }),
+  });
+  const createdBody = await create.text();
+  assert.equal(create.status, 202, createdBody);
+  assert.doesNotMatch(createdBody, /ou_batch_operator/);
+  const privateRun = assignmentSchema.parse((await (await run('claim', { hardwareHashes: [otherDevice], supportsHandoff: true })).json()).assignment);
+  const openPrivate = { runId: privateRun.job.runId, leaseToken: privateRun.leaseToken, mode: 'open', stepId: 'signin' };
+  const { handoff: privateHandoff } = await (await run('handoff', openPrivate)).json();
+  for (let attempt = 0; !privateCards.length && attempt < 20; attempt++) await delay(10);
+  assert.equal(privateCards.length, 1);
+  assert.equal(privateCards[0].receive_id, 'ou_batch_operator');
+  assert.equal(privateCards[0].uuid, privateHandoff.requestId);
+  assert.match(privateCards[0].content, /打开测试后台/);
+  assert.doesNotMatch(privateCards[0].content, /callback|请在测试手机上登录/);
+  assert.equal((await run('handoff', openPrivate)).status, 200);
+  assert.equal(privateCards.length, 1);
 });

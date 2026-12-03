@@ -14,6 +14,7 @@ import { ChatMaterialLimitError, splitChatMaterials } from './chat-materials.js'
 import { chatHistoryTurns, isCaseAuthoring, loginResultQuestion, planChatMaterials } from './chat-planner.js';
 import { chatUtilityRequest, readChatMaterial } from './chat-utility.js';
 import { StoreConflict, type HarnessStore } from './store.js';
+import type { FeishuNotificationRecipient } from './feishu-login.js';
 
 const MiB = 1024 * 1024;
 const attachmentSchema = z.strictObject({
@@ -48,7 +49,7 @@ type StoredFile = { name: string; status: 'read' | 'warning'; message?: string }
 type StoredStatus = 'planning' | 'queued' | 'completed' | 'needs-input' | 'failed';
 type MessageRow = {
   id: string; conversation_id: string; text: string; files_json: string; created_at: number;
-  input_hash: string; status: StoredStatus; reply: string;
+  input_hash: string; status: StoredStatus; reply: string; feishu_recipient: string | null;
 };
 
 const useRecentDocument = /^(?:(?:请|帮我|直接|现在)\s*)?(?:执行|运行|跑(?:一遍|一下)?)\s*(?:刚才|上面|上一条|这份|刚生成)(?:的)?(?:测试)?(?:用例|文档|清单)?[。！!\s]*$/;
@@ -117,13 +118,13 @@ export class HarnessChat {
   private readonly planning = new Set<string>();
   private readonly dispatching = new Set<string>();
 
-  constructor(path: string, private readonly harness: HarnessStore, private readonly dispatch: (batch: Batch) => Promise<void>,
+  constructor(path: string, private readonly harness: HarnessStore, private readonly dispatch: (batch: Batch, recipient?: FeishuNotificationRecipient) => Promise<void>,
     private readonly documentKey = process.env.HARNESS_OPERATOR_TOKEN || randomBytes(32).toString('hex')) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path, { timeout: 5000 });
     this.db.exec(`CREATE TABLE IF NOT EXISTS harness_chat_messages (
       conversation_id TEXT NOT NULL, id TEXT NOT NULL, text TEXT NOT NULL, files_json TEXT NOT NULL,
-      created_at INTEGER NOT NULL, input_hash TEXT NOT NULL, status TEXT NOT NULL, reply TEXT NOT NULL,
+      created_at INTEGER NOT NULL, input_hash TEXT NOT NULL, status TEXT NOT NULL, reply TEXT NOT NULL, feishu_recipient TEXT,
       PRIMARY KEY (conversation_id, id)
     );
     CREATE TABLE IF NOT EXISTS harness_chat_materials (
@@ -138,15 +139,19 @@ export class HarnessChat {
       conversation_id TEXT NOT NULL, message_id TEXT NOT NULL, draft_id TEXT NOT NULL,
       PRIMARY KEY (conversation_id, message_id)
     )`);
+    if (!this.db.prepare('PRAGMA table_info(harness_chat_messages)').all().some(({ name }) => name === 'feishu_recipient')) {
+      this.db.exec('ALTER TABLE harness_chat_messages ADD COLUMN feishu_recipient TEXT');
+    }
   }
 
-  accept(input: Input) {
+  accept(input: Input, recipient?: FeishuNotificationRecipient) {
     const inputHash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
     const pendingFiles = input.attachments.map(({ name }) => ({ name, status: 'read' as const, message: '正在读取。' }));
     this.db.prepare(`INSERT INTO harness_chat_messages
-      (conversation_id,id,text,files_json,created_at,input_hash,status,reply) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
+      (conversation_id,id,text,files_json,created_at,input_hash,status,reply,feishu_recipient) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
       .run(input.conversationId, input.messageId, input.runDocumentFrom ? '确认执行测试用例' : input.text, JSON.stringify(pendingFiles),
-        Date.now(), inputHash, 'planning', input.runDocumentFrom ? '正在为已确认的用例匹配设备。' : '正在读取需求并整理测试步骤。');
+        Date.now(), inputHash, 'planning', input.runDocumentFrom ? '正在为已确认的用例匹配设备。' : '正在读取需求并整理测试步骤。',
+        recipient && (input.runDocumentFrom || confirmsLatest.test(input.text)) ? JSON.stringify(recipient) : null);
     const row = this.db.prepare('SELECT * FROM harness_chat_messages WHERE conversation_id = ? AND id = ?')
       .get(input.conversationId, input.messageId) as MessageRow;
     if (row.input_hash !== inputHash) throw new StoreConflict('此消息 ID 已用于不同内容。');
@@ -231,7 +236,7 @@ export class HarnessChat {
   }
 
   private finish(row: MessageRow, status: StoredStatus, reply: string, files: StoredFile[]) {
-    this.db.prepare('UPDATE harness_chat_messages SET status=?,reply=?,files_json=? WHERE conversation_id=? AND id=?')
+    this.db.prepare('UPDATE harness_chat_messages SET status=?,reply=?,files_json=?,feishu_recipient=NULL WHERE conversation_id=? AND id=?')
       .run(status, reply, JSON.stringify(files), row.conversation_id, row.id);
   }
 
@@ -307,7 +312,8 @@ export class HarnessChat {
     try {
       this.db.prepare('INSERT OR REPLACE INTO harness_chat_confirmations (conversation_id,message_id,draft_id) VALUES (?,?,?)')
         .run(row.conversation_id, row.id, draftId);
-      await this.dispatch(batch);
+      const recipient = row.feishu_recipient ? JSON.parse(row.feishu_recipient) as FeishuNotificationRecipient : undefined;
+      await this.dispatch(batch, recipient);
       const name = selected.name?.trim() || selected.model;
       this.finish(row, 'queued', `已确认并下发到 ${name}。我会在这里更新每条用例的结果。`, []);
     } finally {

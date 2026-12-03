@@ -3,6 +3,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 export const businessRoles = [{ key: 'access', name: '允许登录' }] as const;
 export type BusinessRole = typeof businessRoles[number]['key'];
 export interface FeishuSubject { openId: string; tenantKey: string }
+export interface FeishuNotificationRecipient extends FeishuSubject { appId: string }
 
 function knownRole(key: unknown): key is BusinessRole {
   return businessRoles.some(role => role.key === key);

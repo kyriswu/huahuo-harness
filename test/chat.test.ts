@@ -37,27 +37,34 @@ test('chat retains status and per-case result, and a transport retry does not en
   const harness = new HarnessStore(':memory:');
   const nodeId = 'mac';
   harness.heartbeat(nodeId, [android]);
-  const chat = new HarnessChat(join(directory, 'chat.sqlite'), harness, async (batch) => { harness.enqueueBatch(batch); });
+  const chat = new HarnessChat(join(directory, 'chat.sqlite'), harness, async (batch, recipient) => {
+    harness.enqueueBatch(batch, null, recipient);
+  });
   const payload = chatRequestSchema.parse({ conversationId: randomUUID(), messageId: randomUUID(), text: '检查“无限花火”是否可见', attachments: [] });
   try {
-    chat.accept(payload);
+    const recipient = { openId: 'ou_confirmer', tenantKey: 'tenant', appId: 'cli_fixture' };
+    const other = { ...recipient, openId: 'ou_draft_author' };
+    chat.accept(payload, other);
     const draft = await settled(chat, payload.conversationId);
     assert.ok('document' in draft && draft.canRunDocument);
     assert.match(draft.document, /覆盖清单[\s\S]*预期结果/);
     assert.equal(harness.listBatches().length, 0);
     const confirm = confirmation(payload.conversationId, payload.messageId);
-    chat.accept(confirm);
+    chat.accept(confirm, recipient);
     assert.equal((await settled(chat, payload.conversationId)).status, 'queued');
     const submitted = chat.read(payload.conversationId).messages.find(message => message.id === payload.messageId);
     assert.ok(submitted && 'document' in submitted);
     assert.equal(submitted.canRunDocument, false);
     assert.equal('batchId' in submitted && submitted.batchId, harness.listBatches()[0].batchId);
-    chat.accept(confirm);
+    chat.accept(confirm, other);
     assert.equal(harness.listBatches().length, 1);
     const assignment = harness.claim(nodeId);
     assert(assignment);
     assert.equal(assignment.deviceId, android.id);
     const runId = assignment.job.runId;
+    assert.deepEqual({ ...harness.feishuRecipientForRun(runId) }, recipient);
+    assert.doesNotMatch(JSON.stringify(chat.read(payload.conversationId)), /ou_confirmer/);
+    assert.doesNotMatch(JSON.stringify(harness.listBatches()), /ou_confirmer/);
     harness.appendEvent(nodeId, runId, assignment.leaseToken, { sequence: 1, kind: 'recovery', message: '测试通知已消失。', stepId: 'step-1' });
     assert.equal(chat.read(payload.conversationId).messages.at(-1)?.status, 'running');
     harness.complete(nodeId, runId, assignment.leaseToken, { verdict: 'failed', message: '未找到标题。', stepId: 'step-1' });
