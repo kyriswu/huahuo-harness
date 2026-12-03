@@ -115,7 +115,13 @@ func (s *Session) ensureHelper(ctx context.Context, checkBuild bool, report func
 			return err
 		}
 		if present {
-			return errForeignHelper // Replacing an APK would terminate this process.
+			released, err := s.releaseIdleHelper(ctx)
+			if err != nil {
+				return err
+			}
+			if !released {
+				return errForeignHelper // Replacing an APK would terminate this process.
+			}
 		}
 	}
 	for i, item := range bundle {

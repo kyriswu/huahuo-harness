@@ -368,6 +368,13 @@ func (s Service) executeAssignment(leaseCtx context.Context, j Journal, device p
 				}
 				return client.ChallengeHandoff(ctx, lease, step, mode, j.HandoffChallenge)
 			}
+			// The cloud needs the choice and earlier receipts before it can open
+			// a human request on the selected path, even after a slow upload.
+			if mode == "open" && hasBusinessBranch(j.Assignment.Job.Steps) {
+				if err := publish(ctx, j.Events); err != nil {
+					return protocol.Handoff{}, 0, err
+				}
+			}
 			return s.Cloud.Handoff(ctx, lease, step, mode)
 		},
 		Publish: func(events []protocol.Event) {

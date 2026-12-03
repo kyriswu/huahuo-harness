@@ -157,7 +157,7 @@ func readDialog(nodes []Node, owner string) *Dialog {
 	return dialog
 }
 
-// Exact-ID state markers share one foreground hierarchy. No raw tree is retained.
+// State markers share one foreground hierarchy. No raw tree is retained.
 func (s *Session) StateMarkerFrame(ctx context.Context, app string, locators []Locator) ([][]Node, error) {
 	nodes, err := s.Hierarchy(ctx, app)
 	if err != nil || readDialog(nodes, app) != nil {
@@ -165,9 +165,6 @@ func (s *Session) StateMarkerFrame(ctx context.Context, app string, locators []L
 	}
 	result := make([][]Node, len(locators))
 	for i, l := range locators {
-		if l.Using != "id" {
-			return nil, ErrLocator
-		}
 		result[i], err = Match(nodes, app, l)
 		if err != nil {
 			return nil, err

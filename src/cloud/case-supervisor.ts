@@ -10,7 +10,7 @@ import { z } from 'zod';
 
 const branch = z.enum(['wait','navigate','dismiss','report','needs-review','guide']);
 export const reviewScene = z.enum(['loading','changed','explicit-error','unclear']);
-const stepAction = z.enum(['tap','typeText','assertVisible','assertText','wait','handoff']);
+const stepAction = z.enum(['branch','tap','typeText','assertVisible','assertText','wait','handoff']);
 const observation = z.strictObject({
   key: z.string().regex(/^[0-9a-f]{64}$/),
   stepAction,

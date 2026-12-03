@@ -1,7 +1,7 @@
 import { permissionDescription, pickerDescription } from './case-system-surface.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { appIdSchema, batchCaseSchema, handoffWaitMs, idSchema, platformSchema, stateOnlyIssue, type JobStep, type Locator } from '../shared/protocol.js';
+import { branchArm, appIdSchema, batchCaseSchema, handoffWaitMs, idSchema, platformSchema, stateOnlyIssue, type JobStep, type Locator } from '../shared/protocol.js';
 
 export const maxChatCaseDocumentChars = 360_000;
 const documentSchema = z.strictObject({
@@ -89,6 +89,10 @@ function waitDuration(ms: number): string {
 function describeStep(step: JobStep, defaultWaitMs: number) {
   const target = locatorLabel(step.target);
   switch (step.action) {
+    case 'branch': {
+      const marker = (loc: Locator) => '「' + inline(locatorDisplayText(loc) || loc.value) + '」';
+      return { action: '按页面选择路径', target: marker(step.target) + ' / ' + marker(step.alternative), expected: '只有一个标志可见时进入对应路径' };
+    }
     case 'wait':
       return { action: '等待', target, expected: target + '出现' };
     case 'assertVisible':
@@ -166,7 +170,11 @@ function renderBody(document: ChatCaseDocument, notes: ChatCaseDocumentNotes | u
     if (operations?.length) {
       lines.push('', '| 序号 | 操作 | 目标 / 数据 | 预期结果 |', '|---|---|---|---|');
       operations.forEach(({ action, target, expected }, index) => {
-        lines.push('| ' + (index + 1) + ' | ' + action + ' | ' + target + ' | ' + expected + ' |');
+        const arm = ready && branchArm(entry.steps, index);
+        const loc = arm && (arm.path === 'first' ? arm.fork.target : arm.fork.alternative);
+        const join = ready && entry.steps.some((s,i) => s.action === 'branch' && i+1+s.firstSteps+s.secondSteps === index);
+        const scope = loc ? '若「' + inline(locatorDisplayText(loc) || loc.value) + '」可见 · ' : join ? '汇合后 · ' : '';
+        lines.push('| ' + (index + 1) + ' | ' + scope + action + ' | ' + target + ' | ' + expected + ' |');
       });
     }
     if (entry.sourceText) {

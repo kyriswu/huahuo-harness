@@ -1,3 +1,4 @@
+import { authoringExample, branchExample, branchInstructions, linearExample } from './branch-authoring.js';
 import { locatorDisplayText } from './chat-case-document.js';
 import { flowDialogHtml, flowScript, flowStyles } from './run-flow-view.js';
 import { flowSteps } from './run-flow-model.js';
@@ -706,7 +707,7 @@ ${flowStyles}
         <button id="chat-close" type="button" class="button">关闭</button></div>
       </div>
       <div id="chat-log" class="chat-log" role="region" aria-label="对话记录" tabindex="0">
-        <div class="chat-empty"><h3>想测什么？</h3><p>直接描述需求，或上传用例文件。</p></div>
+        <div class="chat-empty"><h3>想测什么？</h3><p>可以描述测试目标，也可以批量导入带分支的 Markdown 用例。</p></div>
       </div>
       <p id="chat-progress" class="sr-only" role="status"></p>
       <form id="chat-form" class="chat-composer">
@@ -717,9 +718,11 @@ ${flowStyles}
         </div>
         <fieldset id="chat-fields" disabled>
           <label class="sr-only" for="chat-text">测试要求</label>
-          <textarea id="chat-text" rows="2" maxlength="${maxChatCaseDocumentChars + 2_000}" placeholder="描述需求或添加附件，先查看用例草稿，再确认执行。"></textarea>
+          <textarea id="chat-text" rows="2" maxlength="${maxChatCaseDocumentChars + 2_000}" placeholder="描述测试目标，或上传含顺序、分支用例的 Markdown 文件。"></textarea>
           <details class="chat-build">
-            <summary>怎样写页面检查和人工步骤？</summary>
+            <summary>怎样写分支、页面检查和人工步骤？</summary>
+            <p>${branchInstructions}</p><pre>${branchExample}</pre>
+            <p><a download="分支用例示例.md" href="data:text/markdown;charset=utf-8,${encodeURIComponent(authoringExample)}">下载批量用例示例（.md）</a></p>
             <p>只需打开页面时，可以写「仅打开页面『《隐私政策》』，检查『无限花火隐私政策』可见」。如果某步明确要测试员操作，请写清要做什么、怎样算完成。其他步骤按正常操作顺序写，Runner 会根据现场决定何时请人。</p>
             <p>只关心最终状态时，可在用例中按下例写明页面和结果。请把示例 ID 换成测试应用的实际控件 ID。Runner 会核对等待前后的变化，无法确认时会暂停。</p>
             <pre>等待人工「核对测试用户」直到出现「账号已核对」（id: verified_user）
@@ -742,13 +745,15 @@ ${buildVersionFields('chat')}
           </div>
           <textarea id="chat-authoring-prompt" aria-label="用例生成提示词" rows="5" readonly hidden>请根据我提供的素材，生成一份可以上传到花火 Harness「发起测试」的 Markdown 测试用例文件，保存在当前工作区，完成后给我文件路径。
 
-素材可以是需求、截图、缺陷描述、文档、代码或提交记录，给哪种就用哪种。如果给了 GitHub 分支、PR 或 commit 链接，用现有只读权限查看对应版本，优先复用本地仓库，记下实际 commit。围绕这条用例，用项目现有工具或 git grep 从相关页面代码提取控件 ID、无障碍标签和固定文案，记下文件路径。相关 API 文档可用于核对前置条件和预期。同时查看这条旅程的路由入口和进入条件，写明有哪些目的页标志足以证明准备状态已经满足。保留文件路径和 commit，标清只能从源码推断的部分。实际是否出现由真机验证。链接读不到时说明缺少哪份依据，已有素材足以验证的用例照常生成。用需求和已确认的产品规则确定预期，用代码和截图核对页面入口、控件名称和受影响的操作。如果素材对“怎样才算通过”有冲突，只问我影响结论的那个问题。
+素材可以是需求、Figma 设计稿、截图、缺陷描述、文档、代码或提交记录，给哪种就用哪种。如果给了 GitHub 分支、PR 或 commit 链接，用现有只读权限查看对应版本，优先复用本地仓库，记下实际 commit。围绕这条用例，用项目现有工具或 git grep 从相关页面代码提取控件 ID、无障碍标签和固定文案，记下文件路径。相关 API 文档可用于核对前置条件和预期。同时查看这条旅程的路由入口和进入条件，写明有哪些目的页标志足以证明准备状态已经满足。保留文件路径和 commit，标清只能从源码推断的部分。实际是否出现由真机验证。链接读不到时说明缺少哪份依据，已有素材足以验证的用例照常生成。用需求和已确认的产品规则确定预期，用代码和截图核对页面入口、控件名称和受影响的操作。如果素材对“怎样才算通过”有冲突，只问我影响结论的那个问题。
 
-每个业务目标用一个二级标题，其准备、操作、结果检查在同一条用例内依次写。若目标允许复用已有状态，在用例内写明可复用的状态和唯一可见标志。例如写一行“起点处理：若已在「设备详情」，跳过准备步骤”，把「设备详情」替换为本用例目的页的真实标志。本人需要协助准备时，把入口操作写在人工步骤的提示中，以目的页标志作为完成条件。若目标要求这次实际执行某个操作，另写起点和本次变化。只在起始状态影响结论时写明如何核实它。用仍能识别的字段或页面标志定位，已填写的输入框可能不再显示占位文字。检查一次操作是否生效，要写出操作前后的可见变化。把最后要核实的结果写成一条检查。下面是文件正文示例，生成时请换成素材中的真实名称：
+每个业务目标用一个二级标题。顺序用例依次写准备、操作和结果检查。有两条互斥路径的用例，按下方分支示例编写。若目标允许复用已有状态，在用例内写明可复用的状态和唯一可见标志。例如写一行“起点处理：若已在「设备详情」，跳过准备步骤”，把「设备详情」替换为本用例目的页的真实标志。本人需要协助准备时，把入口操作写在人工步骤的提示中，以目的页标志作为完成条件。若目标要求这次实际执行某个操作，另写起点和本次变化。只在起始状态影响结论时写明如何核实它。用仍能识别的字段或页面标志定位，已填写的输入框可能不再显示占位文字。检查一次操作是否生效，要写出操作前后的可见变化。把最后要核实的结果写成一条检查。下面是文件正文示例，生成时请换成素材中的真实名称：
 
-## HH-APP-001 · 打开搜索页
-1. 点击「搜索」。
-通过条件：检查「搜索历史」可见。
+${linearExample}
+
+${branchInstructions}
+
+${branchExample}
 
 有确切控件 ID 时也可写「断言文本 id=控件ID => 预期值」。已明确由测试员操作，或必须本人操作时，写清动作和完成标志，例如：等待人工「按下测试硬件的配对键」直到显示「硬件已连接」。验证码在手机上处理，写出素材里登录成功后才出现的文字，接着列后续步骤。普通输入写明字段、测试值和回读结果。真实前置条件写在对应的用例内。缺少入口、目标或通过证据时，在对话里说明缺什么；不能靠省略步骤来生成可执行用例。
 
@@ -1434,7 +1439,7 @@ ${buildVersionFields('batch')}
           device.runId ? '执行中' : batch?.status === 'queued' ? '排队中' : '批次进行中'];
         if (device.progress) {
           const {done, total, unit} = device.progress;
-          const label = (unit === '条用例' ? '已处理 ' : '已完成 ') + done + ' / ' + total + ' ' + unit;
+          const label = (unit === '条用例' || device.progress.branched ? '已处理 ' : '已完成 ') + done + ' / ' + total + ' ' + unit;
           caption.push(label);
           const line = element('progress', undefined, 'row-progress');
           line.max = total;
@@ -1472,7 +1477,7 @@ ${buildVersionFields('batch')}
     function deviceWorkProgress(batch, run) {
       const steps = run?.job?.steps?.length;
       if ((!batch || batch.total === 1) && steps > 0 && Number.isInteger(run.completedSteps) && run.completedSteps >= 0 && run.completedSteps <= steps)
-        return {done: run.completedSteps, total: steps, unit: '步'};
+        return {done: run.completedSteps, total: steps, unit: '步', branched: run.job.steps.some(step => step.action === 'branch')};
       if (Number.isInteger(batch?.total) && batch.total > 0 && Number.isInteger(batch.finished) && batch.finished >= 0 && batch.finished <= batch.total)
         return {done: batch.finished, total: batch.total, unit: '条用例'};
       return null;
@@ -2387,7 +2392,7 @@ ${buildVersionFields('batch')}
       log.replaceChildren(...messages.map(message => renderChatTurn(message, message === next)));
       if (!messages.length) {
         const empty = element('div', undefined, 'chat-empty');
-        empty.append(element('h3', '想测什么？'), element('p', '直接描述需求，或上传用例文件。'));
+        empty.append(element('h3', '想测什么？'), element('p', '可以描述测试目标，也可以批量导入带分支的 Markdown 用例。'));
         log.append(empty);
       }
       renderChatNextStep(next);

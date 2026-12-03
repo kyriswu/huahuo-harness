@@ -5,7 +5,7 @@ import { locatorDisplayText } from './chat-case-document.js';
 import type { AndroidBuild, AndroidManifest } from './android-builds.js';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { allowedVisualNavigation, defaultHeartbeatMs, handoffWaitMs, iosConnectionCheckMode, maxCaseSteps, type IosCheckMode } from '../shared/protocol.js';
+import { branchArm, allowedVisualNavigation, defaultHeartbeatMs, handoffWaitMs, iosConnectionCheckMode, maxCaseSteps, type IosCheckMode } from '../shared/protocol.js';
 import { handoffReminderMs, initializeVisualMemory, invalidatePendingVisualActions, readHandoffVisionGuidance, verifyVisualReceipt } from './case-memory.js';
 import type { FieldContext, FieldObservation } from './handoff-guidance.js';
 import type {
@@ -1609,7 +1609,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
   claim(nodeId: string, hardwareHashes?: readonly string[], buildHardwareHashes: readonly string[] = [],
     supportsBuildPhase = false, supportsHandoff = false, buildScope?: RunnerBuildScope,
     supportsTestFlight = false, supportsClearData = false, supportsExternalCompletion = false,
-    claimRequests?: Readonly<Record<string, string>>, supportsPermissionChoice: boolean | 'scoped' = false, supportsManualVerification = false, supportsLongHandoff = false, supportsLongCases = false): Claim | null {
+    claimRequests?: Readonly<Record<string, string>>, supportsPermissionChoice: boolean | 'scoped' = false, supportsManualVerification = false, supportsLongHandoff = false, supportsLongCases = false, supportsBranches = false): Claim | null {
     return this.transact(() => {
       const now = this.now();
       this.expireWork(now);
@@ -1634,13 +1634,14 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
             AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps')
               WHERE json_type(value,'$.permission')='object' OR (?=0 AND json_type(value,'$.picker')='object')))
             AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps') WHERE json_type(value,'$.manualVerification')='text'))
+            AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps') WHERE json_extract(value,'$.action')='branch'))
             AND ${compatibleHandoffWait('r.job_json')}
             AND json_array_length(r.job_json, '$.steps') <= ?
             AND ((o.readiness='ready' AND c.hardware_hash IN (SELECT value FROM json_each(?)))
               OR (EXISTS(SELECT 1 FROM harness_build_preparations b WHERE b.run_id=r.run_id)
                 AND json_extract(o.report_json,'$.supportsBuildInstall') IS 1 AND c.hardware_hash IN (SELECT value FROM json_each(?))))
             ORDER BY r.queue_position LIMIT 1
-        `).get(requestKeys, nodeId, freshAfter, Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsLongHandoff), stepLimit, filter, JSON.stringify(buildHardwareHashes)) as { job_json: string; hardware_hash: string; request_id: string;
+        `).get(requestKeys, nodeId, freshAfter, Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsBranches), Number(supportsLongHandoff), stepLimit, filter, JSON.stringify(buildHardwareHashes)) as { job_json: string; hardware_hash: string; request_id: string;
           offer_token: string; connection_id: string; managed: number } | undefined;
         if (offer) return { job: JSON.parse(offer.job_json), deviceId: offer.hardware_hash, hardwareHash: offer.hardware_hash,
           connectionId: offer.connection_id, leaseToken: offer.offer_token, leaseExpiresAt: now + this.leaseMs,
@@ -1672,6 +1673,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           AND (? OR NOT EXISTS (SELECT 1 FROM json_each(run.job_json,'$.steps')
             WHERE json_type(value,'$.permission')='object' OR (?=0 AND json_type(value,'$.picker')='object')))
           AND (? OR NOT EXISTS (SELECT 1 FROM json_each(run.job_json,'$.steps') WHERE json_type(value,'$.manualVerification')='text'))
+          AND (? OR NOT EXISTS (SELECT 1 FROM json_each(run.job_json,'$.steps') WHERE json_extract(value,'$.action')='branch'))
           AND ${compatibleHandoffWait('run.job_json')}
           AND json_array_length(run.job_json, '$.steps') <= ?
           AND observation.readiness = 'ready' AND observation.quarantine = 0
@@ -1704,7 +1706,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           AND (device.reserved_batch_id IS NULL OR device.reserved_batch_id = entry.batch_id)
         ORDER BY run.queue_position, device.hardware_hash LIMIT 1
       `).get(nodeId, freshAfter, Number(buildScope === undefined), Number(supportsTestFlight), Number(allowUploadedAPK),
-        JSON.stringify(deliveries ?? []), Number(supportsClearData), Number(supportsHandoff), Number(supportsExternalCompletion), Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsLongHandoff), stepLimit, filter, filter,
+        JSON.stringify(deliveries ?? []), Number(supportsClearData), Number(supportsHandoff), Number(supportsExternalCompletion), Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsBranches), Number(supportsLongHandoff), stepLimit, filter, filter,
         JSON.stringify(buildHardwareHashes), requestKeys, freshAfter) as {
         run_id: string; job_json: string; hardware_hash: string; connection_id: string; batch_id: string | null;
       } | undefined;
@@ -1746,7 +1748,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     });
   }
 
-  acceptClaim(nodeId: string, runId: string, hardwareHash: string, connectionId: string, offerToken: string, scopedPermission = false, supportsLongHandoff = false) {
+  acceptClaim(nodeId: string, runId: string, hardwareHash: string, connectionId: string, offerToken: string, scopedPermission = false, supportsLongHandoff = false, supportsBranches = false) {
     return this.transact(() => {
       const now = this.now();
       this.expireWork(now);
@@ -1755,8 +1757,9 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         WHERE c.node_id=? AND c.run_id=? AND c.hardware_hash=? AND c.offer_token=?
           AND r.node_id=c.node_id AND r.assigned_hardware_hash=c.hardware_hash AND r.result_json IS NULL
           AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps') WHERE json_type(value,'$.permission')='object'))
+          AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps') WHERE json_extract(value,'$.action')='branch'))
           AND ${compatibleHandoffWait('r.job_json')}`)
-        .get(nodeId, runId, hardwareHash, offerToken, Number(scopedPermission), Number(supportsLongHandoff)) as {accepted: number; status: RunStatus; lease_token: string;
+        .get(nodeId, runId, hardwareHash, offerToken, Number(scopedPermission), Number(supportsBranches), Number(supportsLongHandoff)) as {accepted: number; status: RunStatus; lease_token: string;
           lease_expires_at: number; review_state: string; interruption_reason: string | null} | undefined;
       if (!receipt) return null;
       // Once execution evidence exists, a delayed offer response must never
@@ -1874,7 +1877,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (request.handoffObservation) {
         if (request.verifyAfterTap || !matchesHandoffObservation(handoff, request.handoffObservation, now)
           || (handoff.state === 'expired' && readHandoff(handoff).reply?.decision === 'blocked')) return null;
-      } else if (request.verifyAfterTap ? current.action !== 'tap' || !current.after : !isReadOnlyStep(current)) return null;
+      } else if (request.verifyAfterTap ? current.action !== 'tap' || !current.after : !isReadOnlyStep(current) && current.action !== 'branch' && this.branchDisposition(job, checkpoint) !== 'unused') return null;
       if (row.result_json || this.hasCompletedStep(runId, stepId)) return null;
       const observation = (freshSince: number) => this.db.prepare(`SELECT connection_id FROM harness_verified_device_observations
         WHERE node_id=? AND hardware_hash=? AND connection='connected' AND last_seen_at>? AND last_seen_at>=?
@@ -1891,9 +1894,9 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         || (row.lease_token !== leaseToken && !receipt) || now >= retryUntil) return null;
       const receipts = this.stepReceipts(runId);
       let receiptIndex = 0;
-      for (const previous of job.steps.slice(0, checkpoint)) {
+      for (const [index, previous] of job.steps.slice(0, checkpoint).entries()) {
         if (receipts[receiptIndex]?.id === previous.id) receiptIndex++;
-        else if (!isReadOnlyStep(previous)) return null; // Never skip an unacknowledged tap or handoff.
+        else if (!isReadOnlyStep(previous) && previous.action !== 'branch' && this.branchDisposition(job, index) !== 'unused') return null;
       }
       if (receiptIndex !== receipts.length) return null; // Never rewind a cloud-confirmed checkpoint.
       const priorHandoffs = job.steps.slice(0, checkpoint).filter(step => step.action === 'handoff').map(step => step.id);
@@ -2039,6 +2042,8 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (this.db.prepare("SELECT 1 FROM harness_handoffs WHERE run_id=? AND state='waiting' AND request_id<>?").get(runId, previousRequestId ?? '')) return null;
       const step = job.steps.find((item) => item.id === stepId);
       if (!step) return null;
+      const branched = job.steps.some(item => item.action === 'branch');
+      if (branched && (!this.isCurrentStep(job, stepId) || this.branchDisposition(job, job.steps.indexOf(step)) !== 'active')) return null;
       if (challenge) {
         if (step.action === 'handoff' || mode !== 'open') return null;
         if (!this.isCurrentStep(job, stepId)) return null;
@@ -2048,7 +2053,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         if (challenge === 'manual-verification' && (step.action !== 'tap' || !step.manualVerification)) return null;
       } else {
         const completed = this.db.prepare("SELECT count(*) AS count FROM harness_handoffs WHERE run_id=? AND state='completed' AND challenge IS NULL").get(runId) as { count: number };
-        if (step.action !== 'handoff' || job.steps.filter(s => s.action === 'handoff')[completed.count]?.id !== stepId) return null;
+        if (step.action !== 'handoff' || !branched && job.steps.filter(s => s.action === 'handoff')[completed.count]?.id !== stepId) return null;
       }
       if (previous?.state === 'waiting') {
         const prior = readHandoff(previous);
@@ -2295,7 +2300,15 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       }
       if (event.handoffRead && !this.db.prepare(`SELECT 1 FROM harness_handoffs
         WHERE request_id=? AND run_id=? AND step_id=? AND opened_at IS NOT NULL`).get(event.handoffRead.requestId, runId, event.stepId ?? '')) return false;
-      if (event.completionSource) {
+      if (event.kind === 'step' && (event.branchPath || event.completionSource === 'branch-not-taken' || run.job_json.includes('"action":"branch"'))) {
+        const job = JSON.parse(run.job_json) as Job;
+        const index = job.steps.findIndex(s => s.id === event.stepId);
+        if (index < 0 || !this.isCurrentStep(job, job.steps[index].id)) return false;
+        const disposition = this.branchDisposition(job, index);
+        if (disposition === 'undecided' || (disposition === 'unused') !== (event.completionSource === 'branch-not-taken')
+          || (job.steps[index].action === 'branch') !== !!event.branchPath) return false;
+      }
+      if (event.completionSource && event.completionSource !== 'branch-not-taken') {
         const job = JSON.parse(run.job_json) as Job;
         const index = job.steps.findIndex(step => step.id === event.stepId);
         const step = job.steps[index];
@@ -2376,7 +2389,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       // Opening it first (including behind an overlay) is no evidence of an action.
       const unseen = job.steps.find(step => step.action === 'handoff' && step.verifyAction && !this.db.prepare(`
         SELECT 1 FROM harness_events WHERE run_id=? AND json_extract(event_json,'$.stepId')=?
-          AND json_extract(event_json,'$.kind')='step' AND json_extract(event_json,'$.completionSource')='observed-transition'`
+          AND json_extract(event_json,'$.kind')='step' AND json_extract(event_json,'$.completionSource') IN ('observed-transition','branch-not-taken')`
       ).get(job.runId, step.id));
       return unseen ? { ...result, verdict: 'inconclusive', stepId: unseen.id,
         message: '接手时已看到完成页面，未观察到本次要求的操作。' } : result;
@@ -2496,7 +2509,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           delete result.screenshot;
         }
       }
-      const unverifiedTap = result.verdict === 'passed' && job.steps.find(step => step.action === 'tap' && !step.after);
+      const unverifiedTap = result.verdict === 'passed' && job.steps.find((step, i) => step.action === 'tap' && !step.after && this.branchDisposition(job, i) !== 'unused');
       const mode = result.verdict === 'passed' && iosConnectionCheckMode(runId, job.caseId);
       let probeIssue: string | undefined;
       if (mode) {
@@ -2538,12 +2551,16 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           (h.state<>'completed' OR NOT EXISTS (SELECT 1 FROM harness_events e WHERE e.run_id=h.run_id
             AND json_extract(e.event_json,'$.kind')='step' AND json_extract(e.event_json,'$.stepId')=h.step_id))
         LIMIT 1`).get(runId)) return false;
+      if (result.verdict === 'passed' && job.steps.some(s => s.action === 'branch') && this.stepReceipts(runId).length !== job.steps.length) return false;
       if (result.verdict === 'passed' && !(operatorDecision && operatorDecision.decision === 'stopped') && this.db.prepare(`
         SELECT 1 FROM json_each(?, '$.steps') AS step
         WHERE json_extract(step.value, '$.action') = 'handoff' AND NOT EXISTS (
+          SELECT 1 FROM harness_events WHERE run_id=? AND json_extract(event_json,'$.stepId')=json_extract(step.value,'$.id')
+            AND json_extract(event_json,'$.completionSource')='branch-not-taken'
+        ) AND NOT EXISTS (
           SELECT 1 FROM harness_handoffs WHERE run_id = ? AND step_id = json_extract(step.value, '$.id') AND state = 'completed'
         ) LIMIT 1
-      `).get(row.job_json, runId)) return false;
+      `).get(row.job_json, runId, runId)) return false;
 
       const status = row.status === 'running' ? 'completed' : row.status;
       this.db.prepare('UPDATE harness_runs SET status = ?, result_json = ?, updated_at = ? WHERE run_id = ?')
@@ -2578,6 +2595,14 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         AND (status='running' OR review_state='required' OR claimed_at>=?))`)
       .run(now, run.run_id, run.assigned_hardware_hash, run.run_id, run.lease_expires_at);
     // The ordinary device probe still needs to clear any connection quarantine.
+  }
+
+  private branchDisposition(job: Job, index: number) {
+    const arm = branchArm(job.steps, index);
+    if (!arm) return 'active';
+    const choice = this.db.prepare(`SELECT json_extract(event_json,'$.branchPath') AS path FROM harness_events
+      WHERE run_id=? AND json_extract(event_json,'$.kind')='step' AND json_extract(event_json,'$.stepId')=?`).get(job.runId, arm.fork.id)?.path;
+    return choice === 'first' || choice === 'second' ? (choice === arm.path ? 'active' : 'unused') : 'undecided';
   }
 
   private stepReceipts(runId: string) {
@@ -2648,7 +2673,8 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     const index = job.steps.findIndex(s => s.id === stepId);
     if (index < 0) return;
     const current = job.steps[index]!;
-    return job.steps.slice(Math.max(0, index - 2), index + 3).map(step => {
+    const branched = job.steps.some(s => s.action === 'branch');
+    return job.steps.slice(Math.max(0, index - 2), index + 3).filter(s => !branched || this.branchDisposition(job, job.steps.indexOf(s)) === 'active').map(step => {
       const position = job.steps.indexOf(step) - index;
       const events = position > 0 ? [] : this.stepObservations(job.runId, step.id, position === 0 ? 8 : 3);
       return { position, id: step.id, action: step.action,

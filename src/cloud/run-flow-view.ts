@@ -16,7 +16,7 @@ export const flowDialogHtml = `
 </dialog>`;
 
 export const flowStyles = `
-#flow-dialog { width:min(980px,calc(100% - 24px)); max-height:90dvh; }
+#flow-dialog { width:min(1180px,calc(100% - 24px)); max-height:90dvh; }
 #flow-dialog[open] { display:flex; flex-direction:column; overflow:hidden; }
 #flow-dialog .dialog-heading { align-items:center; padding:16px 20px; flex:none; }
 #flow-title { margin:0; overflow-wrap:anywhere; font-size:20px; }
@@ -34,25 +34,36 @@ export const flowStyles = `
 .flow-zoom button { font-size:16px; min-width:30px; }
 #flow-scale { min-width:38px; text-align:center; font-size:12px; font-variant-numeric:tabular-nums; }
 #flow-error { margin:5px 18px; color:var(--danger); }
-.flow-layout { display:grid; grid-template-columns:minmax(0,3fr) minmax(250px,2fr); height:min(60vh,580px); min-height:0; }
+.flow-layout { display:grid; grid-template-rows:minmax(176px,1.3fr) minmax(130px,1fr); height:min(64dvh,640px); min-height:0; }
 #flow-viewport { overflow:auto; background:var(--recessed); overscroll-behavior:contain; }
-#flow-track { list-style:none; margin:0; padding:20px 24px; width:max-content; min-width:100%; }
-.flow-row { position:relative; display:flex; align-items:center; width:max-content; min-height:64px; }
-.flow-row:not(:last-child)::before { content:""; position:absolute; width:2px; top:50%; bottom:-50%; left:16px; background:#c5c0b9; }
-.flow-step { position:relative; display:flex; align-items:center; gap:10px; text-align:start; width:248px; padding:6px 9px 6px 0; border:1px solid transparent; border-radius:8px; background:transparent; color:var(--ink); font:inherit; cursor:pointer; }
-.flow-step[aria-pressed=true] { background:var(--surface); border-color:var(--border); box-shadow:0 1px 3px #241e1510; }
-.flow-number { position:relative; display:grid; place-items:center; border:1px solid #b9b3aa; background:var(--surface); width:32px; height:32px; flex:none; border-radius:50%; font:600 12px var(--mono); }
+#flow-track,.flow-lane ol { list-style:none; margin:0; display:flex; align-items:center; gap:28px; }
+#flow-track { padding:24px 26px; justify-content:safe center; width:max-content; min-width:100%; min-height:100%; box-sizing:border-box; }
+.flow-row { position:relative; flex:none; display:flex; align-items:center; min-height:68px; }
+#flow-track > li:not(:last-child)::after { content:""; position:absolute; top:50%; left:100%; width:28px; border-top:2px solid #b8b1a6; }
+.flow-step { position:relative; display:flex; align-items:center; gap:9px; text-align:start; width:172px; min-height:56px; padding:8px 10px;
+  border:1px solid var(--border); border-radius:9px; background:var(--surface); color:var(--ink); font:inherit; cursor:pointer; }
+.flow-step:hover { border-color:var(--muted); }
+.flow-step[aria-pressed=true] { outline:2px solid var(--accent); outline-offset:2px; }
+.flow-number { display:grid; place-items:center; background:var(--recessed); color:var(--secondary); width:25px; height:25px; flex:none; border-radius:50%; font:600 11px var(--mono); }
 .flow-step strong { font-size:13px; font-weight:600; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere; }
-.flow-step small { color:var(--muted); font-size:11px; }
-.flow-step[data-state=done] .flow-number { background:#e5f2ea; border-color:#84ae93; color:#225736; }
+.flow-step small { display:block; color:var(--muted); font-size:11px; }
+.flow-step[data-state=done] .flow-number { background:#e5f2ea; color:#225736; }
 .flow-step[aria-current=step] { background:#eaf1f9; border-color:var(--running); }
 .flow-step[data-state=waiting],.flow-step[data-state=problem] { background:#fbefdc; border-color:#b17a36; }
-.flow-step[data-state=waiting] .flow-number,.flow-step[data-state=problem] .flow-number { border-color:#b17a36; }
-.flow-branches { display:grid; gap:4px; padding-block:6px; justify-items:start; }
-.flow-branch { position:relative; margin-inline-start:18px; padding:4px 8px; font:inherit; font-size:12px; color:var(--secondary); border:1px dashed #aaa197; border-radius:6px; background:var(--surface); cursor:pointer; }
-.flow-branch::before { content:""; width:18px; border-top:1px dashed #aaa197; position:absolute; right:100%; top:50%; }
-.flow-branch[aria-pressed=true] { border-style:solid; border-color:var(--accent); }
-#flow-inspector { border-inline-start:1px solid var(--border); padding:18px; overflow:auto; overflow-wrap:anywhere; overscroll-behavior:contain; }
+.flow-step[data-state=skipped] { border-style:dashed; color:var(--muted); }
+.flow-branches { position:absolute; top:calc(100% + 5px); display:flex; gap:3px; flex-wrap:wrap; }
+.flow-branch { padding:2px 6px; font:inherit; font-size:11px; color:var(--secondary); border:1px solid var(--border); border-radius:5px; background:var(--surface); cursor:pointer; }
+.flow-branch[aria-pressed=true] { border-color:var(--accent); }
+.flow-fork { position:relative; display:grid; grid-template-rows:repeat(2,136px); }
+.flow-lane { position:relative; display:flex; align-items:center; padding:0 18px; min-width:0; }
+.flow-lane::before { content:""; position:absolute; inset-inline:0; height:50%; border:2px solid #b8b1a6; }
+.flow-lane:first-child::before { top:50%; border-block-end:0; border-radius:10px 10px 0 0; }
+.flow-lane:last-child::before { bottom:50%; border-block-start:0; border-radius:0 0 10px 10px; }
+.flow-lane[data-active=true]::before { border-color:#518565; }
+.flow-lane[data-active=false]::before { border-style:dashed; }
+.flow-lane > span { position:absolute; inset-block-start:6px; inset-inline-start:20px; font-size:11px; color:var(--secondary); max-width:calc(100% - 34px); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.flow-lane ol { padding:0; }
+#flow-inspector { border-top:1px solid var(--border); padding:14px 20px; overflow:auto; overflow-wrap:anywhere; overscroll-behavior:contain; }
 #flow-inspector h3 { margin:4px 0 10px; font-size:17px; }
 #flow-inspector h4 { margin:14px 0 4px; font-size:13px; }
 #flow-inspector p { margin:4px 0; }
@@ -62,7 +73,7 @@ export const flowStyles = `
 @media(max-width:650px) {
   .flow-layout { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) minmax(0,.7fr); height:63dvh; }
   #flow-inspector { border-inline-start:0; border-top:1px solid var(--border); padding:10px 16px; }
-  #flow-track { padding:10px 12px; } .flow-step { width:195px; } .flow-statusbar { padding:6px 12px; }
+  #flow-track { padding:18px 12px; } .flow-step { width:145px; } .flow-statusbar { padding:6px 12px; }
 }
 `;
 
@@ -85,7 +96,11 @@ export const flowScript = String.raw`
       panel.replaceChildren(element('div', '步骤 ' + (index + 1) + ' / ' + view.model.nodes.length + ' · ' + node.label, 'flow-meta'),
         element('h3', node.title));
       const step = view.run.job.steps[index];
-      if (step.target) {
+      if (node.fork) {
+        const f = node.fork;
+        const decision = node.state === 'problem' ? '本次未能区分' : '等待区分';
+        panel.append(element('p', f.choice ? '本次已核实「' + f[f.choice] + '」，沿这条路径继续。' : decision + '「' + f.first + '」和「' + f.second + '」。'));
+      } else if (step.target) {
         const expected = element('details');
         expected.dataset.record = 'definition';
         expected.append(element('summary', '查看步骤定义'), element('p', step.target.using + ' · ' + step.target.value),
@@ -122,7 +137,7 @@ export const flowScript = String.raw`
       }
       for (const {event, count} of records) {
         const box = element('div', undefined, 'flow-record');
-        const kind = event.kind === 'step' ? '步骤回执' : event.kind === 'recovery' ? '现场记录' : eventKinds[event.kind] || event.kind;
+        const kind = event.completionSource === 'branch-not-taken' ? '本次未走' : event.kind === 'step' ? '步骤回执' : event.kind === 'recovery' ? '现场记录' : eventKinds[event.kind] || event.kind;
         box.append(element('span', '#' + event.sequence + ' · ' + kind + (count > 1 ? ' · 连续 ' + count + ' 次' : ''), 'flow-meta'),
           element('p', event.message === 'Step completed.' ? 'Runner 已上报这一步完成。' : event.message));
         appendDiagnostic(box, event.diagnostic);
@@ -163,7 +178,7 @@ export const flowScript = String.raw`
         if (focusedRecord === details.dataset.record) details.querySelector('summary')?.focus({preventScroll:true});
       }
       if (branch && changedBranch) Array.from(inspector.querySelectorAll('[data-branch]')).find(h => h.dataset.branch === branch)?.scrollIntoView({block:'nearest'});
-      if (locate) chosen?.scrollIntoView({block:'nearest',inline:'nearest'});
+      if (locate) chosen?.scrollIntoView({block:'nearest',inline:'center'});
     }
 
     function flowDeviceHint(run) {
@@ -213,10 +228,36 @@ export const flowScript = String.raw`
         if (branches.childElementCount) row.append(branches);
         rows.push(row);
       }
-      track.replaceChildren(...rows);
+      const groups = [];
+      for (let i = 0; i < rows.length; i++) {
+        groups.push(rows[i]);
+        const fork = model.nodes[i].fork;
+        if (!fork) continue;
+        const group = element('li', undefined, 'flow-fork');
+        for (const key of ['first','second']) {
+          const count = key === 'first' ? fork.firstSteps : fork.secondSteps;
+          const lane = element('div', undefined, 'flow-lane');
+          const label = '若「' + fork[key] + '」可见';
+          const activity = fork.choice ? fork.choice === key ? ' · 本次路径' : ' · 本次未走' : '';
+          if (fork.choice) lane.dataset.active = String(fork.choice === key);
+          const caption = element('span', label + activity);
+          caption.title = caption.textContent;
+          const list = element('ol');
+          list.setAttribute('aria-label', label + activity);
+          list.append(...rows.slice(i + 1, i + 1 + count));
+          lane.append(caption, list);
+          group.append(lane);
+          i += count;
+        }
+        groups.push(group);
+      }
+      track.replaceChildren(...groups);
       const summary = run.result?.verdict === 'passed' && run.result.message === 'All steps completed.' && run.status === 'completed'
         ? '已通过 · ' + model.nodes.filter(n => n.state === 'done').length + ' / ' + model.nodes.length + ' 步已完成' : model.summary;
-      byId('flow-summary').textContent = [deviceHint, summary].filter(Boolean).join(' · ');
+      const unused = model.nodes.filter(n => n.label === '本次未走').length;
+      const completed = unused && run.status === 'completed' && run.result?.verdict === 'passed'
+        ? '已通过 · 已执行 ' + model.nodes.filter(n => n.state === 'done').length + ' 步 · 本次未走 ' + unused + ' 步' : summary;
+      byId('flow-summary').textContent = [deviceHint, completed].filter(Boolean).join(' · ');
       byId('flow-locate').disabled = !model.currentId;
       const pausedAt = run.status === 'interrupted' && run.interruptionReason === 'lease-expired'
         && (run.caseStartedAt || run.events.some(e => e.kind === 'started')) && model.nodes.find(n => n.state === 'pending')?.id;

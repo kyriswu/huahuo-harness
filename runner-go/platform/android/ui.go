@@ -186,6 +186,9 @@ func (s *Session) Hierarchy(ctx context.Context, appID string) ([]Node, error) {
 		// as a killed shell command without returning any XML.
 		if s.caseOwner != "" && ctx.Err() == nil && (errors.Is(err, ErrADB) || strings.TrimSpace(string(output)) == "Killed") {
 			released, releaseErr := s.retireHelper(ctx, s.caseOwner, nil)
+			if releaseErr == nil && !released {
+				released, releaseErr = s.releaseIdleHelper(ctx)
+			}
 			if releaseErr != nil {
 				return nil, releaseErr
 			}
@@ -193,7 +196,9 @@ func (s *Session) Hierarchy(ctx context.Context, appID string) ([]Node, error) {
 				if err := s.checkForeground(ctx, appID); err != nil {
 					return nil, err
 				}
-				s.helperRecoveryNote = "已释放本次用例残留的安卓测试助手，并在原步骤重新读取控件。"
+				if s.helperRecoveryNote == "" {
+					s.helperRecoveryNote = "已释放本次用例残留的安卓测试助手，并在原步骤重新读取控件。"
+				}
 				output, err = dump()
 			}
 		}

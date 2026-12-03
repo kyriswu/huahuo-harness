@@ -2,7 +2,8 @@ import { harnessModels } from './model-selection.js';
 import { applyHumanWait, readHumanWait } from './case-human-wait.js';
 import { Agent } from '@mastra/core/agent';
 import { z } from 'zod';
-import { stateOnlyMaterial, systemSurfaceMaterial } from './chat-planner.js';
+import { describesBranch, hasBranchSyntax } from './branch-authoring.js';
+import { branchMaterial, stateOnlyMaterial, systemSurfaceMaterial } from './chat-planner.js';
 import { mentionsSystemSurface, systemDecisionControl } from './case-system-surface.js';
 import { batchCaseSchema, handoffWaitMs, jobStepSchema, maxCaseSourceChars, maxCaseSteps, normalizeBatchSchema, stateOnlyIssue, type BatchCase, type JobStep } from '../shared/protocol.js';
 
@@ -75,7 +76,7 @@ export async function normalizeCases(input: Source): Promise<BatchCase[]> {
     catch { throw new Error('Structured case JSON is invalid'); }
   }
 
-  const blocks = splitCases(input.sourceText);
+  const blocks = hasBranchSyntax(input.sourceText) && !/^#{1,6}\s/m.test(input.sourceText) ? [input.sourceText] : splitCases(input.sourceText);
   if (blocks.length > 60 || blocks.some((block) => block.length > maxCaseSourceChars)) {
     throw new Error(`Provide at most 60 cases per batch and ${maxCaseSourceChars} characters per case`);
   }
@@ -92,6 +93,12 @@ export async function normalizeCases(input: Source): Promise<BatchCase[]> {
     }
   });
   const cases = policies.map(({ clean: sourceText }, index) => {
+    const branch = branchMaterial({ ...input,text:sourceText,files:[] },sourceText,index);
+    if (branch) return branch;
+    if (describesBranch(sourceText)) return batchCaseSchema.parse({
+      caseId: 'case-' + (index + 1), title: sourceText.split('\n')[0].slice(0, 160), sourceText,
+      beforeRunIssue: '请按分支示例写明两种页面标志、各自的步骤及汇合后的检查，或在「发起测试」中描述这条用例。',
+    });
     const surface = systemSurfaceMaterial({ ...input, text: sourceText, files: [] }, sourceText, index);
     if (surface) return surface;
     const stateOnly = stateOnlyMaterial({ ...input, text: sourceText, files: [] }, sourceText, index);
@@ -107,7 +114,7 @@ export async function normalizeCases(input: Source): Promise<BatchCase[]> {
   });
 
   const model = harnessModels().planner;
-  const pending = cases.filter((entry) => entry.beforeRunIssue && !mentionsSystemSurface(entry.sourceText ?? '') && !/(?:只验结果|只核对结果)\s*[：:]/u.test(entry.sourceText ?? ''));
+  const pending = cases.filter((entry) => entry.beforeRunIssue && !hasBranchSyntax(entry.sourceText ?? '') && !describesBranch(entry.sourceText ?? '') && !mentionsSystemSurface(entry.sourceText ?? '') && !/(?:只验结果|只核对结果)\s*[：:]/u.test(entry.sourceText ?? ''));
   if (!model || !/^[\w-]+\/.+$/.test(model) || pending.length === 0) return withWait(cases);
 
   const planner = new Agent({
@@ -124,7 +131,7 @@ export async function normalizeCases(input: Source): Promise<BatchCase[]> {
     const candidate = compiled.get(entry.caseId);
     const references = [entry.sourceText, input.screenMap].filter(Boolean).join('\n');
     const hasAssertion = candidate?.steps.some((step) => step.action === 'assertVisible' || step.action === 'assertText' || (step.action === 'tap' && step.after));
-    if (!candidate || candidate.steps.some(s => s.action === 'tap' && (s.externalCompletion || s.permission || s.picker || systemDecisionControl(s.target.value))) || candidate.issue || !hasAssertion || !candidate.steps.every((step) => isVerifiedLocator(step, references))) {
+    if (!candidate || candidate.steps.some(s => s.action === 'branch' || s.action === 'tap' && (s.externalCompletion || s.permission || s.picker || systemDecisionControl(s.target.value))) || candidate.issue || !hasAssertion || !candidate.steps.every((step) => isVerifiedLocator(step, references))) {
       return candidate?.issue ? { ...entry, beforeRunIssue: candidate.issue } : entry;
     }
     const steps = candidate.steps.map((step) => step.action === 'tap' ? { ...step, repeatSafe: false }

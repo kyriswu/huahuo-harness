@@ -1,3 +1,4 @@
+import { branchHeading, describesBranch, hasBranchSyntax } from './branch-authoring.js';
 import { harnessModels } from './model-selection.js';
 import { readHumanWait, applyHumanWait } from './case-human-wait.js';
 import { Agent } from '@mastra/core/agent';
@@ -34,7 +35,13 @@ const draftStepSchema = z.strictObject({
   manualVerification: z.string().trim().min(1).max(240).nullable().optional(),
   verifyAction: z.boolean().nullable().optional(),
 });
+const draftBranchSchema = z.strictObject({
+  at: z.number().int().nonnegative(), split: z.number().int().positive(), join: z.number().int().positive(),
+  first: z.string().trim().min(1).max(180), second: z.string().trim().min(1).max(180),
+});
+const branchPlannerInstruction = '同一条用例按现场的两种状态择一路径时，steps 依次列公共前序、路径一、路径二、汇合后的公共检查。branches 中 first、second 用原文中两个互斥的可见标志；at、split、join 分别是两条路径和公共步骤在 steps 中从 0 开始的下标。每条路径要有自己的正向依据和步骤，互斥动作不可串行。用户要求两种起点都验证时写成两条独立用例。缺少可区分的标志或公共通过条件时填 issue。顺序用例省略 branches。';
 const draftCaseSchema = z.strictObject({
+  branches: z.array(draftBranchSchema).max(Math.floor(maxCaseSteps / 3)).nullable().optional(),
   title: z.string().max(160),
   sourceText: z.string().max(maxCaseSourceChars),
   businessContext: businessContextSchema.nullable().optional(),
@@ -226,14 +233,17 @@ function caseBusinessContext(candidate: DraftCase, material: string, files: Chat
   });
   const goal = fields.find(({ name }) => name.endsWith('目标'))?.value
     ?? (supplied && scoped.includes(supplied.goal) ? supplied.goal : safeMaterialText(candidate.title.trim()));
-  const expected = candidate.steps.flatMap((step) => {
+  const lastJoin = candidate.branches?.at(-1)?.join;
+  const expected = candidate.steps.slice(lastJoin ?? 0).flatMap((step) => {
     if (step.action === 'assertText' && step.expectedText) return ['「' + step.target.value + '」显示「' + step.expectedText + '」'];
     if (step.action === 'assertVisible') return ['「' + step.target.value + '」可见'];
     if (step.action === 'handoff' && step.completionDescription) return [step.completionDescription];
     return [];
   });
-  const passCondition = fields.find(({ name }) => name === '通过条件')?.value
-    ?? (supplied && scoped.includes(supplied.passCondition) ? supplied.passCondition : safeMaterialText(expected.join('；')));
+  const conditions = fields.filter(({ name }) => name === '通过条件');
+  const condition = lastJoin === undefined ? conditions[0] : conditions.at(-1);
+  const passCondition = condition?.value
+    ?? (lastJoin === undefined && supplied && scoped.includes(supplied.passCondition) ? supplied.passCondition : safeMaterialText(expected.join('；')));
   const localName = sourceName || '本条用例';
   const rules = fields.filter(({ name }) => name.endsWith('规则')).map(({ value }) => ({ source: localName, text: value }));
   for (const rule of scoped ? supplied?.rules ?? [] : []) {
@@ -259,7 +269,7 @@ function compileCase(candidate: DraftCase, index: number, input: ChatInput, requ
   if (reuse) {
     const at = candidate.steps.findIndex(s => s.action === 'handoff' && s.target.value === reuse[1]);
     const preparation = candidate.steps.slice(0, at);
-    if (at >= 0 && preparation.every(s => s.action === 'assertVisible' || s.action === 'wait')) {
+    if (!candidate.branches?.length && at >= 0 && preparation.every(s => s.action === 'assertVisible' || s.action === 'wait')) {
       const boundary = candidate.steps[at]!;
       if (boundary.verifyAction !== true && boundary.prompt) {
         const cues = preparation.map(s => '「' + s.target.value + '」').join('、');
@@ -270,7 +280,7 @@ function compileCase(candidate: DraftCase, index: number, input: ChatInput, requ
   }
   const asksForLogin = requestsPhoneLogin(requested) || requestsPhoneLogin(safetyContext);
   const hasHandoff = candidate.steps.some(({ action }) => action === 'handoff');
-  if (asksForLogin && (!hasHandoff || candidate.steps.some(({ action }) => action === 'tap'))) return manualLoginCase(index, candidate.title, caseMaterial);
+  if (!candidate.branches?.length && !describesBranch(requested) && asksForLogin && (!hasHandoff || candidate.steps.some(({ action }) => action === 'tap'))) return manualLoginCase(index, candidate.title, caseMaterial);
   const businessContext = caseBusinessContext(candidate, caseMaterial, input.files, sourceName);
   const metadata = {
     caseId: `case-${index + 1}`,
@@ -280,6 +290,14 @@ function compileCase(candidate: DraftCase, index: number, input: ChatInput, requ
   };
   const blocked = (issue: string) => batchCaseSchema.parse({ ...metadata, beforeRunIssue: issue });
   if (candidate.issue) return blocked(candidate.issue);
+  const forks = candidate.branches ?? [];
+  if (!forks.length && describesBranch(requested)) return blocked('请给出两种情况各自可见的页面标志及汇合后的检查。');
+  for (const [i, f] of forks.entries()) {
+    if (f.at < (forks[i-1]?.join ?? 0) || f.at >= f.split || f.split >= f.join || f.join >= candidate.steps.length || f.first === f.second
+      || ![f.first,f.second].every(value => mentions(value, requested)) || !candidate.steps.slice(f.join).some(s => s.action === 'assertVisible' || s.action === 'assertText')) {
+      return blocked('请核对两种页面标志、各自的步骤，以及汇合后的公共检查。');
+    }
+  }
   if (!candidate.steps.some(step => step.surface) && splitClauses(requested).some(part => mentionsSystemSurface(part) && !readExactStep(part))) {
     return blocked(systemSurfaceIssue);
   }
@@ -302,6 +320,7 @@ function compileCase(candidate: DraftCase, index: number, input: ChatInput, requ
       return blocked('请明确普通输入框和要填写的测试文字。');
     }
     if (step.action === 'tap' && systemDecisionControl(step.target.value)) return blocked(systemSurfaceIssue);
+    if (step.action === 'tap' && isAuthControl(step.target.value) && forks.length) return blocked('请把需要本人完成的登录及其完成标志写在对应路径内。');
     if (step.action === 'tap' && isAuthControl(step.target.value)) return manualLoginCase(index, candidate.title, caseMaterial);
     if (!mentions(step.target.value, evidence) || (step.after && !mentions(step.after.value, evidence))
       || (step.expectedText && !mentions(step.expectedText, evidence))) {
@@ -310,7 +329,9 @@ function compileCase(candidate: DraftCase, index: number, input: ChatInput, requ
     if (step.action === 'tap' && (effectWords.test(safetyContext) || !tapIsSpecified(step.target, requested))) {
       return blocked('请明确要点的控件、测试对象和点击后的预期。涉及提交、发布等操作，先确认测试数据和副作用。');
     }
-    const next = candidate.steps[position + 1];
+    // The following arm cannot supply a tap's postcondition.
+    const endsSection = forks.some(f => f.at === position + 1 || f.split === position + 1 || f.join === position + 1);
+    const next = endsSection ? undefined : candidate.steps[position + 1];
     const after = step.after ?? (next && next.action !== 'tap' && next.action !== 'typeText' && next.action !== 'handoff' ? next.target : null);
     if (step.action === 'tap' && !after) return blocked('点击还缺少可核对的结果，请补充下一步应出现的界面元素。');
     if (step.surface && 'permission' in step.surface && after) {
@@ -345,9 +366,14 @@ function compileCase(candidate: DraftCase, index: number, input: ChatInput, requ
   if (missingManualFallback(requested, compiled)) return blocked(manualFallbackIssue);
   // Only the operator's explicit navigation taps may become additional recovery actions.
   const navigationLabels = [...new Set(candidate.steps
-    .filter(({ action, target, surface }) => action === 'tap' && !surface && target.using !== 'id' &&
+    .filter(({ action, target, surface }, i) => !forks.some(f => i >= f.at && i < f.join) && action === 'tap' && !surface && target.using !== 'id' &&
       tapIsSpecified(target, requested) && isRecoveryNavigationLabel(target.value))
     .map(({ target }) => target.value))].slice(0, 8);
+  for (const f of [...forks].reverse()) {
+    compiled.splice(f.at, 0, { action:'branch', id:'decision', target:locator({ using:'text', value:f.first },input.platform),
+      alternative:locator({ using:'text', value:f.second },input.platform), firstSteps:f.split-f.at, secondSteps:f.join-f.split, timeoutMs:10_000 });
+  }
+  if (forks.length) compiled.forEach((step,i) => { step.id = 'step-' + (i+1); });
   const result = batchCaseSchema.safeParse({
     ...metadata, steps: compiled,
     ...(navigationLabels.length ? { recovery: { navigationLabels } } : {}),
@@ -512,10 +538,12 @@ export function planChat(input: ChatInput): Promise<ChatPlan> {
 
 async function planSingleRequest(input: ChatInput): Promise<ChatPlan> {
   const text = input.text.trim();
+  if (hasBranchSyntax(text) || input.files.some(f => f.status === 'read' && hasBranchSyntax(f.text || ''))) return planMaterials(input, false, 'focused');
   const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const listed = lines.length > 1 && lines.length <= 60 && lines.every((line) => listItemPrefix.test(line)) && !continuesAfterHandoff(text);
   const previous = input.history?.at(-1);
   const hasFiles = input.files.some((file) => file.status === 'read' && (file.text || file.image));
+  if (!hasFiles && describesBranch(text) && !requestsPhoneLogin(text)) return planMaterials(input, false, 'focused');
   const systemCase = !hasFiles && !listed ? systemSurfaceMaterial(input, text, 0) : undefined;
   if (systemCase) return formatPlan([systemCase], systemCase.title);
   const stateOnly = !hasFiles ? stateOnlyMaterial(input, caseMaterialText(text), 0, text) : undefined;
@@ -572,6 +600,7 @@ async function planSingleRequest(input: ChatInput): Promise<ChatPlan> {
       'Return null for fields that do not apply, and [] for cases outside a run.',
       plannerRole,
       liveStateInstruction,
+      branchPlannerInstruction,
       contextInstruction,
     ].join('\n'),
   });
@@ -638,7 +667,7 @@ function caseMaterialText(text: string) {
       return checks.length && checks.every(step => step?.action === 'assertVisible' || step?.action === 'assertText')
         ? [condition] : [line.trim()];
     }
-    if (setupLine.test(line) || /^\s*#{1,6}\s|^\s*(?:[-*]\s*)?(?:用例(?:编号|名称|标题|目标)?|测试目标|通过条件|产品规则|业务规则|前置条件|起点处理|备注|描述|测试数据|模块|优先级)\s*[:：]/.test(line)) return [];
+    if (setupLine.test(line) || /^\s*#{1,6}\s|^\s*(?:[-*]\s*)?(?:\*\*)?(?:用例(?:编号|名称|标题|目标)?|测试目标|通过条件|产品规则|业务规则|前置条件|起点处理|备注|来源|描述|测试数据|模块|优先级)(?:\*\*)?\s*[:：]/.test(line)) return [];
     return [line.replace(/^\s*(?:测试步骤|操作步骤|步骤|预期结果|预期|检查点)\s*[:：]\s*/, '').trim()].filter(Boolean);
   }).join('\n').trim();
 }
@@ -717,7 +746,52 @@ export function stateOnlyMaterial(input: ChatInput, text: string, index: number,
   return batchCaseSchema.safeParse({ ...metadata, steps, businessContext }).data ?? blocked(issue);
 }
 
+export function branchMaterial(input: ChatInput, source: string, index: number, title?: string, sourceName?: string): BatchCase | undefined {
+  if (!hasBranchSyntax(source)) return;
+  const metadata = { caseId: 'case-' + (index + 1), title: title || source.match(/^#{1,6}\s+(.+)/m)?.[1]?.slice(0, 160) || '按页面状态执行',
+    sourceText: safeMaterialText(source).slice(0, maxCaseSourceChars) };
+  const blocked = (issue: string) => batchCaseSchema.parse({ ...metadata, beforeRunIssue: issue });
+  const format = '请分别写两行“如果可见「页面标志」：”，每条路径下写步骤，再用“汇合后：”写公共检查。';
+  const setup = pendingSetup(source);
+  if (setup) return blocked('请把前置条件写成可执行的检查或人工步骤：' + setup);
+  const operations: DraftStep[] = [];
+  const forks: z.infer<typeof draftBranchSchema>[] = [];
+  let fork: typeof forks[number] | undefined;
+  const body = source.split(/\r?\n/).map(line => branchHeading(line) ?? line).join('\n');
+  for (const raw of caseMaterialText(body).split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const marker = /^(?:如果|若)可见「([^「」\n]{1,180})」\s*[：:]$/.exec(line)?.[1];
+    if (marker) {
+      if (operations.at(-1)?.action === 'tap' && !operations.at(-1)?.after) return blocked('请在点击所在路径内写出点击后要看到的结果。');
+      if (!fork) {
+        fork = { at: operations.length, first: marker, second: '', split: 0, join: 0 };
+        forks.push(fork);
+      } else if (!fork.second && fork.first !== marker && operations.length > fork.at) {
+        fork.second = marker;
+        fork.split = operations.length;
+      } else return blocked(format);
+      continue;
+    }
+    if (/^汇合(?:后)?[：:]$/.test(line)) {
+      if (!fork?.second || operations.length <= fork.split) return blocked(format);
+      if (operations.at(-1)?.action === 'tap') return blocked('请在点击所在路径内写出点击后要看到的结果。');
+      fork.join = operations.length;
+      fork = undefined;
+      continue;
+    }
+    const op = readExactStep(line.replace(/[。.]$/u, ''));
+    if (!op) return blocked('这行还不能执行：' + line.slice(0, 120) + '。' + format);
+    operations.push(op);
+  }
+  if (fork || !forks.length || !operations.slice(forks.at(-1)!.join).some(s => s.action === 'assertVisible' || s.action === 'assertText')) return blocked(format);
+  return compileCase({ ...metadata, steps: operations, branches:forks, issue:null }, index, input, source, source, source, sourceName);
+}
+
 function localMaterialCase(input: ChatInput, text: string, index: number, source = text, title?: string, sourceName?: string) {
+  const branch = branchMaterial(input, source, index, title, sourceName);
+  if (branch) return branch;
+  if (describesBranch(source)) return undefined;
   const systemCase = systemSurfaceMaterial(input, text, index, source, title, sourceName);
   if (systemCase) return systemCase;
   const stateOnly = stateOnlyMaterial(input, text, index, source, title, sourceName);
@@ -785,9 +859,11 @@ async function planMaterials(input: ChatInput, authoring: boolean, scope: ChatCa
   const stripped = input.text.replace(/[，,。；;\s]+(?:(?:先不|暂不|不要)(?:执行|运行|跑)|只(?:生成|预览))[。！!\s]*$/, '')
     .replace(/^(?:(?:请|帮我|麻烦)\s*)*(?:先\s*)?(?:生成|整理|编写|写|输出|草拟|起草|设计|给我)\s*/, '')
     .replace(/(?:(?:的)?测试用例(?:文档)?|(?:的)?用例(?:文档|清单)?)[。！!\s]*$/, '').trim();
+  const branched = hasBranchSyntax(input.text) || input.files.some(f => f.status === 'read' && hasBranchSyntax(f.text || ''));
+  if (branched && !sources) sources = splitChatMaterials(input.text, input.files, false);
   const target = authoring ? stripped : input.text;
   const example = /^(?:(?:无限)?花火\s*)?(?:登录|登陆)页(?:面)?$/.test(target) ? '检查花火登录页' : target;
-  const simpleDraft = (mentionsSystemSurface(example) || scope === 'focused' || /(?:只验结果|只核对结果)\s*[：:]/u.test(example)) && !sources && !input.files.some(({ status }) => status === 'read') && example
+  const simpleDraft = (branched || mentionsSystemSurface(example) || scope === 'focused' || /(?:只验结果|只核对结果)\s*[：:]/u.test(example)) && !sources && !input.files.some(({ status }) => status === 'read') && example
     ? localMaterialCase(input, caseMaterialText(example), 0, example) : undefined;
   if (simpleDraft) {
     const notes: ChatCaseDocumentNotes = {};
@@ -864,6 +940,7 @@ async function planMaterials(input: ChatInput, authoring: boolean, scope: ChatCa
       '按用例目标安排可自动执行的步骤，普通页面和结果检查直接验证。用例明确指定人工，或已知动作必须由本人完成时，写清人工动作及应用内可核对的业务结果。短信验证码登录由本人在手机上完成，prompt 写「请在手机上完成验证码登录」。锁屏或意外弹窗等只在现场才知道的情况，由 Runner 执行时判断是否请人。不得替测试员授权或改变账号权益来绕过异常。',
       plannerRole,
       liveStateInstruction,
+      branchPlannerInstruction,
       contextInstruction,
     ].join('\n'),
   });
@@ -930,7 +1007,8 @@ async function planMaterials(input: ChatInput, authoring: boolean, scope: ChatCa
     }) : draft.cases.map((entry, index) => {
       const excerpt = entry.sourceText.trim();
       const excerptMatches = excerpt && safeMaterialText(evidence).includes(excerpt);
-      const original = excerptMatches ? excerpt : evidence;
+      const singleBranch = draft.cases.length === 1 && describesBranch(evidence);
+      const original = excerptMatches && !singleBranch ? excerpt : evidence;
       return compile(entry, index, original, undefined, undefined, excerptMatches || draft.cases.length === 1 ? original : '');
     });
     if (!cases.length) return { kind: 'needs-input' as const, reply: sensitiveRequest.test(draft.reply) ? clarify : draft.reply };

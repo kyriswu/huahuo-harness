@@ -33,8 +33,11 @@ func readOnlyCheckpoint(j *Journal) bool {
 	if j.PendingStep != "" || j.PendingTapProof {
 		return pendingTapReceipt(j)
 	}
+	if unused, err := branchDisposition(j); unused && err == nil {
+		return true
+	}
 	switch j.Assignment.Job.Steps[j.Checkpoint].Action {
-	case "wait", "assertVisible", "assertText":
+	case "branch", "wait", "assertVisible", "assertText":
 		return true
 	}
 	return false

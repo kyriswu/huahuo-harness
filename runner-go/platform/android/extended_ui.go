@@ -41,7 +41,8 @@ var errHelperReadUnavailable = fmt.Errorf("%w: Android UI helper unavailable", E
 var errUnresponsiveHelper = fmt.Errorf("%w: consecutive interrupted helper reads", ErrExtendedSessionLost)
 var errEmptyHelper = fmt.Errorf("%w: 辅助服务仍在运行，尚无活动会话", ErrExtendedSessionLost)
 var errHelperStartup = errors.New("Android UiAutomator2 启动失败")
-var errForeignHelper error = diagnosticError{"helper-occupied", "目标 Android 的 UiAutomator2 已被其他或无法核实归属的会话占用"}
+var errForeignHelper error = diagnosticError{"helper-occupied", "无法确认这台手机的测试助手已空闲。请先结束使用它的其他自动化任务，再点「重新检查设备」。"}
+var errDetachedHelper = fmt.Errorf("%w: 助手端口已关闭", errForeignHelper)
 
 const ownerCapability = "huahuo:runnerOwner"
 
@@ -413,6 +414,16 @@ func (s *Session) StartExtendedUI(ctx context.Context, app, run string) error {
 	if err != nil {
 		s.helperChecked = false // Recheck the packages on the next recovery attempt.
 	}
+	if errors.Is(err, errDetachedHelper) {
+		released, releaseErr := s.releaseIdleHelper(ctx)
+		if releaseErr != nil {
+			return releaseErr
+		}
+		if released {
+			return s.startExtendedUI(ctx, app, run)
+		}
+		return errForeignHelper
+	}
 	if errors.Is(err, errHelperStartup) && ctx.Err() == nil {
 		if repair := s.ensureHelper(ctx, true, nil); repair != nil {
 			return repair
@@ -429,7 +440,7 @@ func (s *Session) StartExtendedUI(ctx context.Context, app, run string) error {
 		return readErr
 	}
 	if owner != s.caseOwner || owner != s.helperOwner(app, run) {
-		return err
+		return errForeignHelper
 	}
 	released, releaseErr := s.retireHelper(ctx, owner, nil)
 	if releaseErr != nil {
@@ -485,6 +496,15 @@ func (s *Session) startExtendedUI(ctx context.Context, app, run string) error {
 		if err != nil {
 			if probeErr == nil || !interruptedHelperRead(err) || check.Err() != nil {
 				return err
+			}
+			if s.caseOwner != "" && s.caseOwner == u.owner && closedHelperPort(probeErr) && closedHelperPort(err) {
+				watcher, readErr := s.watcherPID(check, u.owner)
+				if readErr != nil {
+					return errForeignHelper
+				}
+				if watcher == "" {
+					return errDetachedHelper
+				}
 			}
 			wake, stopWake := context.WithTimeout(ctx, 18*time.Second)
 			defer stopWake()

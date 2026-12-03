@@ -13,6 +13,10 @@ func (s *Session) watcherPID(ctx context.Context, owner string) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	header, _, _ := strings.Cut(strings.TrimSpace(string(table)), "\n")
+	if strings.Join(strings.Fields(header), " ") != "PID PPID ARGS" {
+		return "", errForeignHelper
+	}
 	return helperWatcherPID(table, owner)
 }
 

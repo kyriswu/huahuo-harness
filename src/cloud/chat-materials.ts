@@ -1,3 +1,4 @@
+import { hasBranchSyntax } from './branch-authoring.js';
 import { maxCaseSourceChars } from '../shared/protocol.js';
 import { extname } from 'node:path';
 import { idSchema } from '../shared/protocol.js';
@@ -196,6 +197,7 @@ export function continuesAfterHandoff(text: string) {
 
 function textCases(text: string, sourceName?: string, includeUnstructured = true): Material[] | undefined {
   const lines = sourceLines(text);
+  const branched = hasBranchSyntax(text);
   const headings = lines.flatMap(({ line, code }, index) => {
     const heading = code ? null : /^ {0,3}(#{1,6})\s+(.+)$/.exec(line);
     if (!heading) return [];
@@ -204,17 +206,18 @@ function textCases(text: string, sourceName?: string, includeUnstructured = true
     if (kind === 'steps' || kind === 'expected' || kind === 'detail') return [];
     return [{ index, depth: heading[1].length, title }];
   });
-  const caseSections = headings.filter(({ title }) => standardizedCaseHeading.test(title));
+  const caseSections = headings.filter(({ depth, title }) => standardizedCaseHeading.test(title)
+    || (branched && depth === 2 && !ancillaryHeading.test(title)));
   if (caseSections.length) {
     const depth = Math.min(...caseSections.map((heading) => heading.depth));
     const sections = caseSections.filter((heading) => heading.depth === depth);
     return sections.map(({ index, title }) => {
-      const match = standardizedCaseHeading.exec(title)!;
+      const match = standardizedCaseHeading.exec(title);
       const next = headings.find((heading) => heading.index > index && heading.depth <= depth);
       const section = lines.slice(index, next?.index).map(({ line }) => line).join('\n').trim();
       return {
-        title: match[2].trim(), originalId: match[1], text: section,
-        sourceName: sourceName ? `${sourceName}:${index + 1}` : `用例 ${match[1]}`,
+        title: match ? match[2].trim() : title, originalId: match?.[1], text: section,
+        sourceName: sourceName ? `${sourceName}:${index + 1}` : `用例 ${match?.[1] || title}`,
       };
     });
   }
@@ -241,7 +244,7 @@ function textCases(text: string, sourceName?: string, includeUnstructured = true
   const minIndent = Math.min(...items.map(({ indent }) => indent));
   const top = items.filter(({ indent }) => indent === minIndent);
   const explicit = /^(?:\*\*)?(?:测试用例|用例|场景|test case|case)\s*(?:[:：#]|\d|[A-Z]+-)/i;
-  if (continuesAfterHandoff(text)) return [{text, sourceName}];
+  if (branched || continuesAfterHandoff(text)) return [{text, sourceName}];
   const verification = /^(?:检查|确认|验证|核对|断言|等待)/;
   const completeAssertion = /^(?!先).*(?:是否|应当|应该).*(?:显示|可见|存在|出现)/;
   if (top.length > 1 && (top.every(({ title }) => explicit.test(title)) || (

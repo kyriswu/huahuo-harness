@@ -19,12 +19,13 @@ type FlowNode = {
   label: string;
   events: JobEvent[];
   requests: HandoffState[];
+  fork?: { first: string; second: string; firstSteps: number; secondSteps: number; choice?: 'first' | 'second' };
 };
 
 // The admin embeds this function in its browser script. Keep its runtime dependencies explicit.
 export function flowSteps(run: FlowRun, displayText?: (target: Locator) => string | undefined):
   { nodes: FlowNode[]; currentId?: string; summary: string } {
-  const verbs = { wait: '等待出现', tap: '点按', assertVisible: '检查可见', assertText: '核对文字', typeText: '输入文字', handoff: '人工操作' };
+  const verbs = { branch:'选择路径', wait: '等待出现', tap: '点按', assertVisible: '检查可见', assertText: '核对文字', typeText: '输入文字', handoff: '人工操作' };
   const nodes = run.job.steps.map((step): FlowNode => {
     const { using, value } = step.target;
     let name = displayText?.(step.target);
@@ -37,6 +38,9 @@ export function flowSteps(run: FlowRun, displayText?: (target: Locator) => strin
       else name = /^new UiSelector\(\)\.(?:text|description)\("([^"\\]+)"\)$/.exec(value)?.[1];
     }
     name ||= using === 'accessibility id' || using === 'id' ? value : step.id;
+    if (step.action === 'branch') return { id:step.id, title:'按页面选择路径', state:'pending', label:'待执行', events:[], requests:[],
+      fork:{ first:displayText?.(step.target) || step.target.value, second:displayText?.(step.alternative) || step.alternative.value,
+        firstSteps:step.firstSteps, secondSteps:step.secondSteps } };
     const title = step.action === 'handoff' ? step.prompt : verbs[step.action] + ' · ' + name;
     return { id: step.id, title, state: 'pending', label: '待执行', events: [], requests: [] };
   });
@@ -48,13 +52,22 @@ export function flowSteps(run: FlowRun, displayText?: (target: Locator) => strin
     if (!node) continue;
     node.events.push(event);
     if (event.kind === 'step') {
-      node.state = event.completionSource === 'operator-skipped' ? 'skipped' : 'done';
-      node.label = node.state === 'skipped' ? '人工跳过' : '已完成';
+      node.state = event.completionSource === 'operator-skipped' || event.completionSource === 'branch-not-taken' ? 'skipped' : 'done';
+      node.label = event.completionSource === 'branch-not-taken' ? '本次未走' : node.state === 'skipped' ? '人工跳过' : '已完成';
+      if (node.fork && event.branchPath) node.fork.choice = event.branchPath;
     }
   }
   for (const request of run.handoffs || []) byId.get(request.stepId)?.requests.push(request);
+  for (const [i, node] of nodes.entries()) {
+    const fork = node.fork;
+    if (!fork?.choice) continue;
+    const from = i + 1 + (fork.choice === 'first' ? fork.firstSteps : 0);
+    const count = fork.choice === 'first' ? fork.secondSteps : fork.firstSteps;
+    for (const unused of nodes.slice(from, from + count)) { unused.state = 'skipped'; unused.label = '本次未走'; }
+  }
   const pending = nodes.find(node => node.state === 'pending');
-  if (run.status === 'queued') return { nodes, summary: '已排队，等待 Runner 领取。' };
+  if (run.status === 'queued') return { nodes, summary: nodes.some(node => node.fork)
+    ? '已排队，等待支持分支的 Runner 领取。' : '已排队，等待 Runner 领取。' };
   if (run.status === 'completed' || run.status === 'interrupted') {
     for (const node of nodes) if (node.state === 'pending') node.label = '无完成回执';
     const result = run.result;

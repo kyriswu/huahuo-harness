@@ -64,6 +64,7 @@ function caseStatus(entry: BatchRecord['cases'][number]): string {
 }
 
 function stepExpectation(step: JobStep, next?: JobStep, readable = false): string | undefined {
+  if (step.action === 'branch') return '按当前页面选择一条路径';
   const target = step.action === 'tap' || step.action === 'typeText' ? step.after : step.target;
   if (!target) return;
   let expected = 'expectedText' in step ? step.expectedText : undefined;
@@ -122,11 +123,13 @@ export function caseReportEvidence(entry: BatchRecord['cases'][number]) {
       const description = (step.action === 'handoff' && step.completionDescription) || stepExpectation(step, steps[index + 1], true);
       if (description) fields.push({ label: '本步预期', value: description });
       const subsequent = steps.slice(index + 1);
-      if (subsequent.length && recoveryEvents && !recoveryEvents.some(event =>
+      if (step.action === 'branch' && recoveryEvents && !recoveryEvents.some(event => event.stepId === step.id && event.branchPath)) {
+        fields.push({ label: '后续步骤', value: '路径尚未确定，两条路径及汇合后的步骤均未执行。' });
+      } else if (subsequent.length && recoveryEvents && !recoveryEvents.some(event =>
         subsequent.some(later => later.id === event.stepId))) {
         const first = subsequent[0];
         const name = first.action === 'assertText' ? first.expectedText : locatorDisplayText(first.target);
-        const action = { tap: '点按', typeText: '输入文字', wait: '等待', handoff: '人工操作', assertVisible: '检查', assertText: '核对文字' }[first.action];
+        const action = { branch:'选择路径', tap: '点按', typeText: '输入文字', wait: '等待', handoff: '人工操作', assertVisible: '检查', assertText: '核对文字' }[first.action];
         const next = name ? action + '「' + name + '」' : first.id;
         fields.push({ label: '后续步骤', value: '未记录执行 · ' + next + (subsequent.length > 1 ? ' 等 ' + subsequent.length + ' 步' : '') });
       }
@@ -147,12 +150,16 @@ export function caseReportEvidence(entry: BatchRecord['cases'][number]) {
     if (event.kind !== 'step') continue;
     const index = entry.case.steps.findIndex(s => s.id === event.stepId);
     const step = entry.case.steps[index];
-    if (!step) continue;
+    if (!step || event.completionSource === 'branch-not-taken') continue;
     const laterAssertion = unverifiedAction && (step.action === 'assertText' || step.action === 'assertVisible');
-    if (step.action !== 'handoff' && !(step.action === 'tap' && step.externalCompletion) &&
+    if (step.action !== 'branch' && step.action !== 'handoff' && !(step.action === 'tap' && step.externalCompletion) &&
         !laterAssertion && !interrupted.has(step.id) && !event.recoveryReceipt) continue;
     const expectation = stepExpectation(step, entry.case.steps[index + 1]);
     const details = [];
+    if (step.action === 'branch' && event.branchPath) {
+      const loc = event.branchPath === 'first' ? step.target : step.alternative;
+      details.push({ label:'选路依据', value:'页面显示「' + (locatorDisplayText(loc) || loc.value) + '」' });
+    }
     if (step.action === 'handoff') {
       details.push({ label: '原定人工操作', value: step.prompt });
       if (event.completionSource === 'operator-skipped' || event.completionSource === 'operator-confirmed') {
@@ -232,7 +239,7 @@ export function renderBatchReport(batch: BatchRecord): string {
       lines.push(`- 手机状态 · ${dateFormat.format(at)} · ${status}`);
     }
     for (const { sequence, kind, stepId, message, diagnostic, completionSource } of recoveryEvents ?? []) {
-      const label = completionSource === 'operator-skipped' ? '步骤跳过' : kind === 'recovery' ? '恢复' : kind === 'preparation' ? '版本准备' : kind === 'step' ? '步骤完成' : '提示';
+      const label = completionSource === 'branch-not-taken' ? '本次未走' : completionSource === 'operator-skipped' ? '步骤跳过' : kind === 'recovery' ? '恢复' : kind === 'preparation' ? '版本准备' : kind === 'step' ? '步骤完成' : '提示';
       const step = stepId ? `${inline(stepId)} · ` : '';
       lines.push(`- ${label} · ${step}${inline(message)}`);
       for (const field of evidence.receipts[sequence] ?? []) lines.push(`  - ${field.label} · ${inline(field.value)}`);

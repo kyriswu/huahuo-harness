@@ -79,7 +79,7 @@ func (e Executor) append(j *Journal, kind, stepID, message string, advance bool)
 
 func (e Executor) appendEvent(j *Journal, event protocol.Event, advance bool) error {
 	event.Sequence = len(j.Events) + 1
-	if advance && event.CompletionSource == "" && j.VisualRecovery.AppliedRound > 0 && !j.VisualRecovery.Pending &&
+	if advance && event.CompletionSource == "" && event.BranchPath == "" && j.VisualRecovery.AppliedRound > 0 && !j.VisualRecovery.Pending &&
 		!j.Assignment.Job.Steps[j.Checkpoint].VerifyAction {
 		event.RecoveryReceipt = &protocol.RecoveryReceipt{Round: j.VisualRecovery.AppliedRound, Outcome: "verified"}
 	}
@@ -1026,9 +1026,30 @@ func (e Executor) Execute(ctx context.Context, session Session, j *Journal) (*pr
 		PrepareStep(context.Context, protocol.Step) error
 	})
 	startCheckpoint := j.Checkpoint
+	branched := hasBusinessBranch(j.Assignment.Job.Steps)
 	for _, step := range j.Assignment.Job.Steps[j.Checkpoint:] {
 		if ctx.Err() != nil {
 			return nil, nil
+		}
+		if branched {
+			if skip, err := branchDisposition(j); err != nil {
+				return &protocol.Result{Verdict: "inconclusive", StepID: step.ID, Message: err.Error()}, nil
+			} else if skip {
+				if err := e.appendEvent(j, protocol.Event{Kind: "step", StepID: step.ID, CompletionSource: "branch-not-taken", Message: "本次选择了另一条路径。"}, true); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if step.Action == "branch" {
+				result, err := e.chooseBranch(ctx, session, j, step)
+				if ctx.Err() != nil {
+					return nil, nil
+				}
+				if result != nil || err != nil {
+					return result, err
+				}
+				continue
+			}
 		}
 		wasPending := j.PendingStep != ""
 		phase := "execute"
@@ -1199,6 +1220,9 @@ func completedCaseResult(j *Journal) *protocol.Result {
 	// Include completed checkpoints after a restart. An unrelated later
 	// assertion cannot supply missing evidence for a particular tap.
 	for _, step := range j.Assignment.Job.Steps {
+		if (step.VerifyAction || (step.Action == "tap" && step.After == nil)) && slices.ContainsFunc(j.Events, func(e protocol.Event) bool { return e.StepID == step.ID && e.CompletionSource == "branch-not-taken" }) {
+			continue
+		}
 		if step.Action == "handoff" && step.VerifyAction {
 			verified := slices.ContainsFunc(j.Events, func(event protocol.Event) bool {
 				return event.Kind == "step" && event.StepID == step.ID && event.CompletionSource == "observed-transition"

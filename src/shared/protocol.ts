@@ -95,6 +95,8 @@ function inheritHumanWait(input: unknown) {
 }
 
 export const jobStepSchema = z.discriminatedUnion('action', [
+  z.strictObject({ ...step, action: z.literal('branch'), alternative: locatorSchema,
+    firstSteps: z.number().int().positive().max(maxCaseSteps), secondSteps: z.number().int().positive().max(maxCaseSteps) }),
   z.strictObject({ ...step, action: z.literal('wait') }),
   z.strictObject({ ...step, action: z.literal('assertVisible') }),
   z.strictObject({ ...step, action: z.literal('assertText'), expectedText: messageSchema }),
@@ -117,10 +119,43 @@ export const jobStepSchema = z.discriminatedUnion('action', [
   }),
 ]);
 
+export type BranchPath = 'first' | 'second';
+
+export function branchArm(steps: JobStep[], index: number) {
+  for (let i = index - 1; i >= 0; i--) {
+    const fork = steps[i];
+    if (fork.action !== 'branch') continue;
+    const offset = index - i;
+    if (offset <= fork.firstSteps + fork.secondSteps) {
+      return { fork, path: offset <= fork.firstSteps ? 'first' as const : 'second' as const };
+    }
+    break;
+  }
+}
+
+function branchIssue(steps: JobStep[]) {
+  let join = 0;
+  for (const [i, s] of steps.entries()) {
+    if (s.action !== 'branch') continue;
+    if (i < join) return '当前支持依次分支。请将嵌套分支拆成独立用例。';
+    if (s.target.using === s.alternative.using && s.target.value === s.alternative.value) return '两条路径需要不同的页面标志。';
+    join = i + 1 + s.firstSteps + s.secondSteps;
+    if (join >= steps.length) return '分支需要两条完整路径，以及汇合后的公共步骤。';
+    for (const boundary of [i + 1, i + 1 + s.firstSteps, join]) {
+      const next = steps[boundary];
+      if (next.action === 'tap' && next.externalCompletion || next.action === 'handoff' && next.verifyAction && next.expectedText) {
+        return '请将人工操作和它依赖的前后核验写在同一条路径内。';
+      }
+    }
+  }
+}
+
 // A later page can establish state, but never who took an action or whether
 // an irreversible business transaction occurred. Resolve Android ID aliases
 // before comparing independent markers.
 export function stateOnlyIssue(steps: JobStep[], platform?: Platform, appId?: string, purpose = ''): string | undefined {
+  const invalidBranch = branchIssue(steps);
+  if (invalidBranch) return invalidBranch;
   const nativeId = (loc?: Locator) => {
     if (loc?.using !== 'id') return;
     const match = /^(?:([A-Za-z0-9_.-]+):id\/)?([A-Za-z][A-Za-z0-9_.-]{0,127})$/.exec(loc.value);
@@ -372,7 +407,8 @@ export const jobEventSchema = z.strictObject({
   diagnostic: runnerDiagnosticSchema.optional(),
   transport: z.enum(['wired', 'wifi']).optional(),
   appProcess: z.enum(['same', 'restarted', 'crashed', 'unknown']).optional(),
-  completionSource: z.enum(['observed-state', 'observed-transition', 'operator-confirmed', 'operator-skipped']).optional(),
+  completionSource: z.enum(['observed-state', 'observed-transition', 'operator-confirmed', 'operator-skipped', 'branch-not-taken']).optional(),
+  branchPath: z.enum(['first', 'second']).optional(),
   handoffRead: z.strictObject({ requestId: z.uuid(), phase: z.enum(['recovering', 'waiting']),
     at: z.number().int().nonnegative().max(8_640_000_000_000_000) }).optional(),
   recoveryReceipt: z.strictObject({ round: visualRound, outcome: z.literal('verified') }).optional(),
@@ -382,6 +418,8 @@ export const jobEventSchema = z.strictObject({
     { path: ['installPrompt'], message: 'Install confirmation belongs to build preparation.' })
   .refine(event => !event.handoffRead || (event.kind === 'recovery' && !!event.stepId),
     { path: ['handoffRead'], message: 'Read recovery must belong to a handoff step.' })
+  .refine(event => !event.branchPath || (event.kind === 'step' && !!event.stepId && !event.completionSource && !event.recoveryReceipt),
+    { path: ['branchPath'], message: '分支选择须记录在判断步骤的回执中。' })
   .refine(event => !event.completionSource || (event.kind === 'step' && !!event.stepId && !event.recoveryReceipt),
     { path: ['completionSource'], message: 'State-only evidence belongs to its own completed step.' })
   .refine(event => !event.diagnostic || event.kind === 'warning', { path: ['diagnostic'], message: 'Diagnostics belong to warning events' })

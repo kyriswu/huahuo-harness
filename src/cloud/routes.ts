@@ -944,11 +944,11 @@ export const harnessRoutes = [
   post('/runner/claim', 'runner', claimRequestSchema, ({ nodeId, hardwareHashes, buildHardwareHashes, supportsBuildPhase, supportsHandoff, buildScope, supportsTestFlight, supportsClearData, supportsExternalCompletion, claimRequests, supportsPermissionChoice, supportsManualVerification }, _id, request) =>
     json({ assignment: getStore().claim(nodeId, hardwareHashes, buildHardwareHashes, supportsBuildPhase, supportsHandoff, buildScope, supportsTestFlight, supportsClearData, supportsExternalCompletion, claimRequests,
       supportsPermissionChoice && request.headers.get('X-Harness-Scoped-Permission') === '1' ? 'scoped' : supportsPermissionChoice, supportsManualVerification,
-      request.headers.get('X-Harness-Long-Handoff') === '1', request.headers.get('X-Harness-Long-Cases') === '1'), serverTime: Date.now() })),
+      request.headers.get('X-Harness-Long-Handoff') === '1', request.headers.get('X-Harness-Long-Cases') === '1', request.headers.get('X-Harness-Branches') === '1'), serverTime: Date.now() })),
   post('/runner/accept-claim', 'runner', leaseSchema.extend({hardwareHash: hardwareHashSchema, connectionId: connectionIdSchema}),
     ({nodeId, runId, leaseToken, hardwareHash, connectionId}, _id, request) => {
       const grant = getStore().acceptClaim(nodeId, runId, hardwareHash, connectionId, leaseToken, request.headers.get('X-Harness-Scoped-Permission') === '1',
-        request.headers.get('X-Harness-Long-Handoff') === '1');
+        request.headers.get('X-Harness-Long-Handoff') === '1', request.headers.get('X-Harness-Branches') === '1');
       if (grant === 'device-unavailable') return json({error: 'Device route changed'}, 425);
       return grant ? json({...grant, serverTime: Date.now()}) : json({error: 'Offer no longer current'}, 409);
     }),
@@ -1027,6 +1027,7 @@ export const harnessRoutes = [
     if (event.kind === 'step' && event.stepId) {
       const saved = store.stepReceiptForMemory(runId, event.sequence);
       const step = saved?.job.steps.find(s => s.id === event.stepId);
+      if (saved?.source === 'branch-not-taken' || step?.action === 'branch') return json({ok:true});
       if (step?.action === 'handoff' && (saved?.source === 'operator-skipped' || saved?.source === 'operator-confirmed')) return json({ok:true});
       if (saved && step && (step.action !== 'tap' || step.after)) {
         if (step.action === 'handoff' && step.verifyAction) {

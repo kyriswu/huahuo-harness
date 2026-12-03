@@ -80,6 +80,9 @@ type CasePicker struct {
 }
 
 type Step struct {
+	Alternative           *Locator        `json:"alternative,omitempty"`
+	FirstSteps            int             `json:"firstSteps,omitempty"`
+	SecondSteps           int             `json:"secondSteps,omitempty"`
 	Permission            *CasePermission `json:"permission,omitempty"`
 	Picker                *CasePicker     `json:"picker,omitempty"`
 	ID                    string          `json:"id"`
@@ -220,6 +223,7 @@ const (
 )
 
 type Event struct {
+	BranchPath       string           `json:"branchPath,omitempty"`
 	InstallPrompt    string           `json:"installPrompt,omitempty"`
 	HandoffRead      *HandoffRead     `json:"handoffRead,omitempty"`
 	CompletionSource string           `json:"completionSource,omitempty"`
