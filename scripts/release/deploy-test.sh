@@ -11,6 +11,7 @@ assert.equal(new URL(process.env.HARNESS_ADMIN_ORIGIN).origin, 'https://harness.
 const label = error => [error?.cause?.code, error?.code, error?.name === 'TimeoutError' && 'TIMEOUT']
   .find(value => typeof value === 'string' && /^[A-Z][A-Z_0-9]{1,38}$/.test(value)) || 'UNKNOWN';
 const check = async (name, hostname) => {
+  let reachable = false;
   for (const [mode, probe] of [
     ['dns', async () => (await lookup(hostname, {all:true})).length],
     ['connect', async () => (await fetch('https://'+hostname+'/', {
@@ -23,12 +24,18 @@ const check = async (name, hostname) => {
       req.on('error',reject); req.end();
     })],
   ]) {
-    try { console.log('HARNESS_RELEASE_NETWORK',name,mode,await probe()); }
+    try {
+      const result = await probe();
+      console.log('HARNESS_RELEASE_NETWORK',name,mode,result);
+      if (mode === 'connect') reachable = true;
+    }
     catch (error) { console.log('HARNESS_RELEASE_NETWORK',name,mode,label(error)); }
   }
+  return reachable;
 };
 console.log('HARNESS_RELEASE_NETWORK feishu proxy', process.env.HTTPS_PROXY || process.env.https_proxy ? 1 : 0);
-await Promise.all([check('feishu','open.feishu.cn'),check('accounts','accounts.feishu.cn')]);
+const [reachable] = await Promise.all([check('feishu','open.feishu.cn'),check('accounts','accounts.feishu.cn')]);
+if (!reachable) throw new Error('Harness cannot reach Feishu with its HTTP client');
 JS
 printf 'HARNESS_RELEASE_CHECK auth_mount\n'
 secret_name="$(k get deploy huahuo-auth -o json | jq -er '
