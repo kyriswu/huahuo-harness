@@ -1,16 +1,19 @@
 import { createHash } from 'node:crypto';
 import { feishuHandoffAppCard, feishuHandoffCallbackConfigFromEnv, type FeishuHandoffNotice } from './feishu-handoff.js';
 
-function adminDestination(env: NodeJS.ProcessEnv) {
-  const admin = URL.parse(env.HARNESS_FEISHU_ADMIN_URL?.trim() || '');
+function adminDestination(value: string | undefined) {
+  const admin = URL.parse(value?.trim() || '');
   if (admin?.protocol === 'https:' && !admin.username && !admin.password && !admin.search && !admin.hash && admin.pathname === '/admin') return admin.href;
 }
 
 export function feishuHandoffDirectConfigFromEnv(env: NodeJS.ProcessEnv = process.env) {
-  const appId = env.HARNESS_FEISHU_APP_ID?.trim();
-  const appSecret = env.HARNESS_FEISHU_APP_SECRET?.trim();
-  const adminUrl = adminDestination(env);
-  if (appId && /^cli_[A-Za-z0-9]{1,120}$/.test(appId) && appId === env.HARNESS_FEISHU_LOGIN_APP_ID?.trim() && appSecret && adminUrl) {
+  const loginAppId = env.HARNESS_FEISHU_LOGIN_APP_ID?.trim();
+  const directSecret = env.HARNESS_FEISHU_DIRECT_APP_SECRET?.trim();
+  const appId = directSecret ? loginAppId : env.HARNESS_FEISHU_APP_ID?.trim();
+  const appSecret = directSecret || env.HARNESS_FEISHU_APP_SECRET?.trim();
+  const directAdmin = env.HARNESS_ADMIN_ORIGIN?.replace(/\/$/, '') + '/admin';
+  const adminUrl = adminDestination(directSecret ? directAdmin : env.HARNESS_FEISHU_ADMIN_URL);
+  if (appId && /^cli_[A-Za-z0-9]{1,120}$/.test(appId) && appId === loginAppId && appSecret && adminUrl) {
     return { appId, appSecret, adminUrl };
   }
 }
@@ -20,7 +23,7 @@ export function feishuHandoffAppConfigFromEnv(env: NodeJS.ProcessEnv = process.e
   const chatId = env.HARNESS_FEISHU_CHAT_ID?.trim();
   if (!chatId && (!appSecret || feishuHandoffDirectConfigFromEnv(env))) return;
   const callback = feishuHandoffCallbackConfigFromEnv(env);
-  const adminUrl = adminDestination(env);
+  const adminUrl = adminDestination(env.HARNESS_FEISHU_ADMIN_URL);
   if (!appSecret || !chatId || !/^oc_[A-Za-z0-9]{1,120}$/.test(chatId) || !callback || !adminUrl) {
     throw new Error('Invalid Feishu app-bot handoff configuration.');
   }

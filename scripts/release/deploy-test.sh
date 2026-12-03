@@ -8,8 +8,38 @@ assert.equal(process.env.HUAHUO_AUTH_ENVIRONMENT, 'test');
 assert.equal(new URL(process.env.HARNESS_ADMIN_ORIGIN).origin, 'https://harness.hzkeyouxiang.cn');
 
 JS
-previous="$(k get deploy huahuo-harness -o jsonpath='{.spec.template.spec.containers[?(@.name=="harness")].image}')"
-patch="$(jq -cn --arg from "$previous" --arg to "$HARNESS_RELEASE_IMAGE" '[{op:"test",path:"/spec/template/spec/containers/0/name",value:"harness"},{op:"test",path:"/spec/template/spec/containers/0/image",value:$from},{op:"replace",path:"/spec/template/spec/containers/0/image",value:$to}]')"
+secret_name="$(k get deploy huahuo-auth -o json | jq -er '
+  .spec.template.spec as $pod
+  | [$pod.containers[] | select(.name=="auth") | .volumeMounts[]
+      | select(.mountPath=="/run/secrets" and .readOnly==true)] as $mounts
+  | [$pod.volumes[] | select(.name==$mounts[0].name and .secret.secretName!=null) | .secret] as $volumes
+  | if ($mounts|length)!=1 or ($volumes|length)!=1
+      or ($volumes[0].items!=null and (any($volumes[0].items[]; .key=="feishu-app-secret" and .path=="feishu-app-secret")|not))
+    then error("Auth app secret reference unavailable")
+    else $volumes[0].secretName end
+')"
+settings="$(jq -cn --arg name "$secret_name" '[
+  {"name":"HARNESS_FEISHU_LOGIN_APP_ID","value":"cli_aa733af7c4f89bf1"},
+  {"name":"HARNESS_FEISHU_DIRECT_APP_SECRET","valueFrom":{"secretKeyRef":{"name":$name,"key":"feishu-app-secret"}}}
+]')"
+deployment="$(k get deploy huahuo-harness -o json | jq -ce --argjson settings "$settings" '
+  .spec.template.spec.containers[0] as $container
+  | if $container.name != "harness" or ($container.env | type) != "array" then error("Unexpected Harness deployment")
+    else {version:.metadata.resourceVersion,image:$container.image,envCount:($container.env|length),
+      add:[$settings[] as $setting
+        | [$container.env[] | select(.name==$setting.name)] as $matches
+        | if ($matches|length)==0 then $setting
+          elif $matches==[$setting] then empty
+          else error("Conflicting Harness private notification settings") end]}
+    end
+')"
+container='/spec/template/spec/containers/0'
+patch="$(jq -cn --argjson deployment "$deployment" --arg to "$HARNESS_RELEASE_IMAGE" --arg container "$container" '
+  [{op:"test",path:"/metadata/resourceVersion",value:$deployment.version},
+   {op:"test",path:($container+"/name"),value:"harness"},
+   {op:"replace",path:($container+"/image"),value:$to}]
+  + [$deployment.add[] | {op:"add",path:($container+"/env/-"),value:.}]
+')"
 k patch deploy huahuo-harness --type=json -p "$patch"
 if ./kubectl -n ns-applications rollout status deploy/huahuo-harness --timeout=180s &&
   k exec -i deploy/huahuo-harness -c harness -- node --input-type=module <<'JS'
@@ -24,11 +54,27 @@ const overview = await fetch(root + '/api/harness/v1/overview', {
 assert.equal(overview.status, 200);
 const data = await overview.json();
 assert.ok(Array.isArray(data.nodes) && Array.isArray(data.devices));
+assert.equal(process.env.HARNESS_FEISHU_LOGIN_APP_ID, 'cli_aa733af7c4f89bf1');
+const secret = process.env.HARNESS_FEISHU_DIRECT_APP_SECRET;
+if (!secret) throw new Error('Feishu direct app secret was not mounted');
+const token = await fetch('https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal', {
+  method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
+  headers: {'Content-Type':'application/json'},
+  body: JSON.stringify({app_id:process.env.HARNESS_FEISHU_LOGIN_APP_ID, app_secret:secret}),
+});
+if (!token.ok || (await token.json()).code !== 0) throw new Error('Feishu rejected the direct notification app credentials');
 JS
 then
   printf 'Deployed test commit %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 else
-  rollback="$(jq -cn --arg from "$HARNESS_RELEASE_IMAGE" --arg to "$previous" '[{op:"test",path:"/spec/template/spec/containers/0/image",value:$from},{op:"replace",path:"/spec/template/spec/containers/0/image",value:$to}]')"
+  rollback="$(jq -cn --argjson deployment "$deployment" --arg from "$HARNESS_RELEASE_IMAGE" --arg container "$container" '
+    [{op:"test",path:($container+"/name"),value:"harness"},
+     {op:"test",path:($container+"/image"),value:$from},
+     {op:"replace",path:($container+"/image"),value:$deployment.image}]
+    + [$deployment.add | to_entries | reverse | .[]
+      | ($container+"/env/"+(($deployment.envCount+.key)|tostring)) as $path
+      | {op:"test",path:$path,value:.value},{op:"remove",path:$path}]
+  ')"
   k patch deploy huahuo-harness --type=json -p "$rollback"
   ./kubectl -n ns-applications rollout status deploy/huahuo-harness --timeout=180s
   exit 1

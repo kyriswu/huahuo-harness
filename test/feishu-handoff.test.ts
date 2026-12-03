@@ -191,6 +191,10 @@ test('private cards require the same Feishu application as the login OpenID', as
   const sameApp = { ...env, HARNESS_FEISHU_LOGIN_APP_ID: appId };
   assert.equal(feishuHandoffDirectConfigFromEnv(sameApp)?.appId, appId);
   assert.equal(feishuHandoffAppConfigFromEnv(sameApp), undefined);
+  assert.deepEqual(feishuHandoffDirectConfigFromEnv({
+    ...env, HARNESS_FEISHU_LOGIN_APP_ID: 'cli_login', HARNESS_FEISHU_DIRECT_APP_SECRET: 'login-credential',
+    HARNESS_ADMIN_ORIGIN: 'https://harness.example.test/',
+  }), { appId: 'cli_login', appSecret: 'login-credential', adminUrl: 'https://harness.example.test/admin' });
 });
 
 test('mock reminder deliveries preserve original request actions and use a distinct stable app message UUID', async () => {

@@ -126,7 +126,7 @@ Admin 支持 Markdown 标题、编号列表、普通段落和结构化 JSON。�
 
 已有可发送卡片的飞书应用机器人时，可用 `.env.example` 的应用 ID、密钥、群 ID、回调加密配置和处理人 Open ID 开启原生卡片按钮。飞书回调订阅使用 `POST /api/harness/v1/integrations/feishu/handoff` 中对应项目的 API 路径。后台核对签名、应用和处理人，回复与 Admin 共用同一个请求。先在测试群核对配置。群自定义机器人继续通过链接进入 Admin。
 
-需要把人工待办私聊发给批次发起人时，设置 `HARNESS_FEISHU_LOGIN_APP_ID` 为 `huahuo-auth` 实际使用的飞书应用 ID。它须和发送通知的 `HARNESS_FEISHU_APP_ID` 相同，同时配置应用密钥和后台地址，并让发起人处于机器人的可用范围内。私聊卡片打开已登录的后台待办。升级前的批次和用服务令牌创建的批次沿用群通知渠道。
+需要把人工待办私聊发给批次发起人时，设置 `HARNESS_FEISHU_LOGIN_APP_ID` 为 `huahuo-auth` 实际使用的飞书应用 ID。可用 `HARNESS_FEISHU_DIRECT_APP_SECRET` 单独配置该应用的密钥，私聊卡片链接使用 `HARNESS_ADMIN_ORIGIN`。当通知与登录共用一个应用时，也可沿用 `HARNESS_FEISHU_APP_ID`、`HARNESS_FEISHU_APP_SECRET` 和 `HARNESS_FEISHU_ADMIN_URL`。发起人须处于机器人的可用范围内。升级前的批次和用服务令牌创建的批次沿用群通知渠道。
 
 升级先部署后台，再更新 Runner。旧 Runner 不领取包含人工等待的用例。
 
