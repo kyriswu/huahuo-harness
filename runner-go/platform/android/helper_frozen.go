@@ -193,13 +193,9 @@ func (s *Session) recoverStalledHelper(ctx context.Context, u *extendedUI, pid s
 	if err != nil || !ownedWatcher(proc, u.owner) {
 		return "", errors.New("无法核实测试助手属于当前用例")
 	}
-	power, err := s.ScreenPower(ctx)
-	if err != nil || power.Display != "on" || power.Lock != "unlocked" {
-		return "", errors.New("手机未确认亮屏解锁，已保留现场")
-	}
-	original, err := s.foregroundTask(ctx)
-	if err != nil || !strings.HasPrefix(original.component, u.app+"/") {
-		return "", errors.New("被测 App 当前不在前台，已保留现场")
+	original, err := s.helperWakeTarget(ctx, u.app)
+	if err != nil {
+		return "", err
 	}
 	// Kernel evidence is optional diagnostic context. Some devices report
 	// a different freezer, or expose no state to an ordinary shell.
@@ -220,53 +216,8 @@ func (s *Session) recoverStalledHelper(ctx context.Context, u *extendedUI, pid s
 	if frozen {
 		s.helperRecoveryNote = "系统记录了测试助手冻结，已尝试恢复当前用例的连接。"
 	}
-	output, launchErr := s.command(ctx, smallLimit, 5*time.Second, "shell", "am", "start", "-W", "--activity-no-history", "-n", "'"+helperActivity+"'")
-	// Even if the adb reply was lost, restore only when our own floating
-	// component is still showing. Never navigate away from a new user screen.
-	// The recovery context remains lease-bound, including cleanup.
-	front, err := s.foregroundTask(ctx)
-	if err != nil {
-		return "", errors.New("辅助浮层唤醒后无法核实当前前台")
-	}
-	if front != original {
-		if front.component != helperActivity {
-			return "", errors.New("前台已变化，已保留当前页面；请返回原应用")
-		}
-		power, err = s.ScreenPower(ctx)
-		if err != nil || power.Lock != "unlocked" || power.Display != "on" {
-			return "", errors.New("手机已锁屏，未恢复原任务")
-		}
-		front, err = s.foregroundTask(ctx)
-		if err != nil || front.component != helperActivity {
-			return "", errors.New("辅助浮层已离开前台，未切换任务")
-		}
-		if err = s.Verify(ctx); err != nil {
-			return "", err
-		}
-		if _, err = s.command(ctx, smallLimit, commandTimeout, "shell", "am", "task", "focus", original.task); err != nil {
-			return "", errors.New("未能将原应用任务恢复到前台")
-		}
-		deadline := time.NewTimer(1800 * time.Millisecond)
-		defer deadline.Stop()
-		for {
-			current, readErr := s.foregroundTask(ctx)
-			if readErr == nil && current == original {
-				break
-			}
-			if readErr == nil && current.component != helperActivity {
-				return "", errors.New("恢复后前台与原应用任务不符，已保留现场")
-			}
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-deadline.C:
-				return "", errors.New("原应用任务恢复超时")
-			case <-time.After(100 * time.Millisecond):
-			}
-		}
-	}
-	if launchErr != nil || !strings.Contains(string(output), "Status: ok") {
-		return "", errors.New("系统未确认启动辅助浮层，已核对前台")
+	if err := s.wakeHelperTask(ctx, original); err != nil {
+		return "", err
 	}
 	id, err := u.ownedSession(ctx, u.app, u.owner)
 	if err != nil {
@@ -283,6 +234,70 @@ func (s *Session) recoverStalledHelper(ctx context.Context, u *extendedUI, pid s
 	}
 	s.helperRecoveryNote += " 已核对原设备、原应用和同一会话。"
 	return id, nil
+}
+
+func (s *Session) helperWakeTarget(ctx context.Context, app string) (foregroundTask, error) {
+	power, err := s.ScreenPower(ctx)
+	if err != nil || power.Display != "on" || power.Lock != "unlocked" {
+		return foregroundTask{}, errors.New("手机未确认亮屏解锁，已保留现场")
+	}
+	original, err := s.foregroundTask(ctx)
+	if err != nil || !strings.HasPrefix(original.component, app+"/") {
+		return foregroundTask{}, errors.New("被测 App 当前不在前台，已保留现场")
+	}
+	return original, nil
+}
+
+func (s *Session) wakeHelperTask(ctx context.Context, original foregroundTask) error {
+	output, launchErr := s.command(ctx, smallLimit, 5*time.Second, "shell", "am", "start", "-W", "--activity-no-history", "-n", "'"+helperActivity+"'")
+	// Even if the adb reply was lost, restore only when our own floating
+	// component is still showing. Never navigate away from a new user screen.
+	// The recovery context remains lease-bound, including cleanup.
+	front, err := s.foregroundTask(ctx)
+	if err != nil {
+		return errors.New("辅助浮层唤醒后无法核实当前前台")
+	}
+	if front != original {
+		if front.component != helperActivity {
+			return errors.New("前台已变化，已保留当前页面；请返回原应用")
+		}
+		power, err := s.ScreenPower(ctx)
+		if err != nil || power.Lock != "unlocked" || power.Display != "on" {
+			return errors.New("手机已锁屏，未恢复原任务")
+		}
+		front, err = s.foregroundTask(ctx)
+		if err != nil || front.component != helperActivity {
+			return errors.New("辅助浮层已离开前台，未切换任务")
+		}
+		if err = s.Verify(ctx); err != nil {
+			return err
+		}
+		if _, err = s.command(ctx, smallLimit, commandTimeout, "shell", "am", "task", "focus", original.task); err != nil {
+			return errors.New("未能将原应用任务恢复到前台")
+		}
+		deadline := time.NewTimer(1800 * time.Millisecond)
+		defer deadline.Stop()
+		for {
+			current, readErr := s.foregroundTask(ctx)
+			if readErr == nil && current == original {
+				break
+			}
+			if readErr == nil && current.component != helperActivity {
+				return errors.New("恢复后前台与原应用任务不符，已保留现场")
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-deadline.C:
+				return errors.New("原应用任务恢复超时")
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+	if launchErr != nil || !strings.Contains(string(output), "Status: ok") {
+		return errors.New("系统未确认启动辅助浮层，已核对前台")
+	}
+	return nil
 }
 
 func (s *Session) TakeHelperRecoveryNote() string {

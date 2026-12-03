@@ -16,7 +16,7 @@ func closedHelperPort(err error) bool {
 
 // The host list includes other devices and can name the same phone by USB or
 // Wi-Fi. Only resolve another route when it actually forwards the helper port.
-func (s *Session) checkHelperForwards(ctx context.Context) error {
+func (s *Session) checkHelperForwards(ctx context.Context, ownPort string) error {
 	list, err := s.driver.run(ctx, listLimit, commandTimeout, s.driver.options.ADBPath, "forward", "--list")
 	if err != nil {
 		return errForeignHelper
@@ -29,7 +29,7 @@ func (s *Session) checkHelperForwards(ctx context.Context) error {
 		if len(fields) < 3 {
 			return errForeignHelper
 		}
-		if fields[len(fields)-1] != "tcp:6790" {
+		if fields[len(fields)-1] != "tcp:6790" || fields[len(fields)-2] == "tcp:"+ownPort {
 			continue
 		}
 		route := strings.Join(fields[:len(fields)-2], " ")
@@ -89,7 +89,7 @@ func (s *Session) releaseIdleHelper(ctx context.Context) (bool, error) {
 	if err := s.removeForward(ctx, forward); err != nil || !closedHelperPort(statusErr) {
 		return false, errForeignHelper
 	}
-	if err := s.checkHelperForwards(ctx); err != nil {
+	if err := s.checkHelperForwards(ctx, ""); err != nil {
 		return false, err
 	}
 	watcher, err := s.watcherPID(ctx, s.caseOwner)
@@ -103,6 +103,19 @@ func (s *Session) releaseIdleHelper(ctx context.Context) (bool, error) {
 	if err != nil || strings.TrimSpace(string(raw)) != "requested" {
 		return false, errForeignHelper
 	}
+	if err := s.waitHelperExit(ctx); err != nil {
+		return false, err
+	}
+	if owner != "" {
+		if err := s.clearHelperOwner(owner); err != nil {
+			return false, err
+		}
+	}
+	s.helperRecoveryNote = "已确认没有任务在使用安卓测试助手，释放了残留进程，继续核验原步骤。"
+	return true, nil
+}
+
+func (s *Session) waitHelperExit(ctx context.Context) error {
 	// Confirming departure also needs a process table and a device identity
 	// read. On wireless ADB those reads can outlast the old two-second window.
 	check, cancel := context.WithTimeout(ctx, 6*time.Second)
@@ -110,20 +123,14 @@ func (s *Session) releaseIdleHelper(ctx context.Context) (bool, error) {
 	for {
 		present, err := s.helperServicePresent(check)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if !present {
-			if owner != "" {
-				if err := s.clearHelperOwner(owner); err != nil {
-					return false, err
-				}
-			}
-			s.helperRecoveryNote = "已确认没有任务在使用安卓测试助手，释放了残留进程，继续核验原步骤。"
-			return true, nil
+			return nil
 		}
 		select {
 		case <-check.Done():
-			return false, errForeignHelper
+			return errForeignHelper
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

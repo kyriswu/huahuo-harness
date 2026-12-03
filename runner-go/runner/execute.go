@@ -1152,6 +1152,8 @@ func (e Executor) Execute(ctx context.Context, session Session, j *Journal) (*pr
 				result.Verdict, result.Message = "needs-review", err.Error()
 			} else if j.VisualRecovery.Pending {
 				result.Verdict, result.Message = "needs-review", "中断前已记录导航操作，未能核实原步骤的目标，请人工确认。"
+			} else if diagnostic, advice := classifyFailure(j.Assignment.Job.Platform, phase, err); diagnostic != nil && diagnostic.Code == "helper-occupied" {
+				result.Message = advice
 			} else if phase == "execute" && j.HandoffChallenge == "" && errors.Is(err, ErrPageContentUnavailable) &&
 				(step.Action == "wait" || step.Action == "assertText" || step.Action == "assertVisible") {
 				result.Verdict, result.Message = "inconclusive", "只读到页面容器，无法核实预期控件。"

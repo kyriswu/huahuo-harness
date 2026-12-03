@@ -27,7 +27,10 @@ func classifyFailure(platform, stage string, err error) (*protocol.Diagnostic, s
 	}
 	d := &protocol.Diagnostic{Component: "runner", Stage: stage}
 	var wda interface{ WDADiagnostic() (string, []string) }
-	var android interface{ AndroidDiagnosticCode() string }
+	var android interface {
+		error
+		AndroidDiagnosticCode() string
+	}
 	var message string
 	switch {
 	case platform == protocol.IOS && errors.As(err, &wda):
@@ -73,7 +76,7 @@ func classifyFailure(platform, stage string, err error) (*protocol.Diagnostic, s
 		case "session-lost":
 			d.Component, message = "uiautomator2", "UiAutomator2 辅助会话中断。"
 		case "helper-occupied":
-			d.Component, message = "uiautomator2", "无法确认安卓测试助手已空闲。请结束使用这台手机的其他自动化任务，再点「重新检查设备」。"
+			d.Component, message = "uiautomator2", android.Error()
 		default:
 			return nil, ""
 		}

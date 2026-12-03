@@ -1,11 +1,13 @@
 package android
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -65,7 +67,7 @@ func TestIdleHelperProtectsOtherMacOrADBRoute(t *testing.T) {
 			return []byte(tc.serial), nil
 		}})
 		session := Session{driver: driver, connectionID: route, hardwareHash: AndroidHardwareHash(serial)}
-		if err := session.checkHelperForwards(context.Background()); (err == nil) != tc.allow {
+		if err := session.checkHelperForwards(context.Background(), ""); (err == nil) != tc.allow {
 			t.Fatalf("%s (serial %q): err %v", tc.forward, tc.serial, err)
 		}
 	}
@@ -81,7 +83,9 @@ func TestIdleHelperCanConfirmExitOverSlowWirelessADB(t *testing.T) {
 		conn, err := listener.Accept()
 		if err == nil {
 			// The forwarded connection exists, but no WebDriver server is listening.
-			_ = conn.Close()
+			defer conn.Close()
+			_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+			_, _ = http.ReadRequest(bufio.NewReader(conn))
 		}
 	}()
 	const serial = "TESTHONOR325"

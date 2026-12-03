@@ -41,7 +41,7 @@ var errHelperReadUnavailable = fmt.Errorf("%w: Android UI helper unavailable", E
 var errUnresponsiveHelper = fmt.Errorf("%w: consecutive interrupted helper reads", ErrExtendedSessionLost)
 var errEmptyHelper = fmt.Errorf("%w: 辅助服务仍在运行，尚无活动会话", ErrExtendedSessionLost)
 var errHelperStartup = errors.New("Android UiAutomator2 启动失败")
-var errForeignHelper error = diagnosticError{"helper-occupied", "无法确认这台手机的测试助手已空闲。请先结束使用它的其他自动化任务，再点「重新检查设备」。"}
+var errForeignHelper error = diagnosticError{"helper-occupied", "无法确认这台手机的安卓测试助手是否空闲。请先结束占用这台手机的其他自动化任务，再在批次页点「回归测试」。若确认没有其他任务且仍受阻，请重启手机、解锁并重新连接后再试。"}
 var errDetachedHelper = fmt.Errorf("%w: 助手端口已关闭", errForeignHelper)
 
 const ownerCapability = "huahuo:runnerOwner"
@@ -399,14 +399,33 @@ func (s *Session) PrepareHelperCase(ctx context.Context, app, run string) error 
 		return nil
 	}
 	owner, err := s.pendingHelperOwner()
-	if err != nil || owner == "" || owner == s.caseOwner {
+	if err != nil {
+		return errors.Join(errForeignHelper, err)
+	}
+	if owner == "" || owner == s.caseOwner {
+		return nil
+	}
+	if err := s.checkHelperForwards(ctx, ""); err != nil {
 		return err
 	}
 	cleaned, err := s.retireHelper(ctx, owner, nil)
+	if err != nil {
+		return err
+	}
+	pending, err := s.pendingHelperOwner()
+	if err != nil {
+		return errors.Join(errForeignHelper, err)
+	}
+	if pending == owner {
+		if err := s.recoverPreviousHelper(ctx, app, owner); err != nil {
+			return err
+		}
+		cleaned = true
+	}
 	if cleaned {
 		s.helperRecoveryNote = "已释放上一条用例残留的安卓测试助手，继续当前用例。"
 	}
-	return err
+	return nil
 }
 
 func (s *Session) StartExtendedUI(ctx context.Context, app, run string) error {
@@ -511,6 +530,9 @@ func (s *Session) startExtendedUI(ctx context.Context, app, run string) error {
 			check = wake
 			id, err = s.recoverStalledHelper(check, u, s.helperPID(check))
 			if err != nil {
+				if errors.Is(err, errForeignHelper) {
+					return errForeignHelper
+				}
 				return errors.Join(ErrExtendedSessionLost, err)
 			}
 		}

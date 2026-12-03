@@ -505,6 +505,9 @@ func (s Service) executeAssignment(leaseCtx context.Context, j Journal, device p
 			err = errors.Join(ErrSessionLost, err)
 		} else if !retrySetup && leaseCtx.Err() == nil && !errors.Is(err, ErrDeviceDisconnected) {
 			setupMessage = "自动化会话准备未完成：" + shortText(err.Error(), 360)
+			if diagnostic, advice := classifyFailure(job.Platform, "prepare", err); diagnostic != nil && diagnostic.Code == "helper-occupied" {
+				setupMessage = advice
+			}
 			result = &protocol.Result{Verdict: "blocked", StepID: stepID, Message: setupMessage}
 			err = nil
 		}

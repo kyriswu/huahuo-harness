@@ -83,6 +83,8 @@ func newStrandedHelper(t *testing.T) *strandedHelper {
 	h.options.Run = func(ctx context.Context, limit int, exe string, args ...string) ([]byte, error) {
 		cmd := strings.Join(args, " ")
 		switch cmd {
+		case "forward --list":
+			return nil, nil
 		case "-t 41 shell ps -A -o PID,PPID,ARGS":
 			table := "PID PPID ARGS\n"
 			if h.watcher {
