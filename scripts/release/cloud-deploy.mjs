@@ -9,6 +9,7 @@ const operation = readFileSync(new URL('./import-image.sh', import.meta.url), 'u
   + readFileSync(new URL('./deploy-test.sh', import.meta.url), 'utf8').trimEnd() + '\n';
 const operationHash = createHash('sha256').update(operation).digest('hex');
 const revision = process.env.GITHUB_SHA;
+const enableFeishuDirect = process.env.HARNESS_ENABLE_FEISHU_DIRECT === '1' ? '1' : '0';
 if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('INVALID_TEST_RELEASE');
 const transfer = JSON.parse(readFileSync(process.env.HARNESS_TRANSFER_FILE, 'utf8'));
 if (!/^[a-f0-9]{64}$/.test(transfer.sha || '')) throw new Error('INVALID_TRANSFER');
@@ -105,6 +106,7 @@ rm -f "$dir/transfer.key" "$dir/transfer.crt" "$dir/bundle.json"
 k() { /usr/bin/kubectl --kubeconfig="$dir/kubeconfig" "$@"; }
 printf '%s  %s\\n' '${operationHash}' "$dir/operation.sh" | sha256sum --check --status
 export KUBECONFIG="$dir/kubeconfig" GITHUB_SHA='${revision}' GITHUB_STEP_SUMMARY="$dir/summary"
+export HARNESS_ENABLE_FEISHU_DIRECT='${enableFeishuDirect}'
 ln -s /usr/bin/kubectl "$dir/kubectl"
 cd "$dir"
 source "$dir/operation.sh"

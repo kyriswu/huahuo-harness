@@ -128,6 +128,8 @@ Admin 支持 Markdown 标题、编号列表、普通段落和结构化 JSON。�
 
 需要把人工待办私聊发给批次发起人时，设置 `HARNESS_FEISHU_LOGIN_APP_ID` 为 `huahuo-auth` 实际使用的飞书应用 ID。可用 `HARNESS_FEISHU_DIRECT_APP_SECRET` 单独配置该应用的密钥，私聊卡片链接使用 `HARNESS_ADMIN_ORIGIN`。当通知与登录共用一个应用时，也可沿用 `HARNESS_FEISHU_APP_ID`、`HARNESS_FEISHU_APP_SECRET` 和 `HARNESS_FEISHU_ADMIN_URL`。发起人须处于机器人的可用范围内。升级前的批次和用服务令牌创建的批次沿用群通知渠道。
 
+团队测试环境可在 `Test Harness release` 工作流中选择 `enable_feishu_direct`。工作流先检查测试集群到飞书的 HTTPS 连接，再引用统一登录的应用密钥并核验飞书应用令牌。
+
 升级先部署后台，再更新 Runner。旧 Runner 不领取包含人工等待的用例。
 
 报告可在 Admin 打开或下载。同一批次始终写入同一份 Markdown。直接在 Mac 上运行时默认写入 `.harness/reports/<batchId>.md`，容器内写入 `/data/reports/<batchId>.md`。SQLite 里的运行记录和报告可分别保存。截图上传默认关闭，需要时在云端和执行器分别设置 `HARNESS_ALLOW_SCREENSHOTS=1`。

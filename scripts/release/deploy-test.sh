@@ -2,12 +2,14 @@ set -euo pipefail
 test -s "${KUBECONFIG:?}"
 [[ "$HARNESS_RELEASE_IMAGE" =~ /huahuo/huahuo-harness@sha256:[a-f0-9]{64}$ ]]
 k() { ./kubectl -n ns-applications --request-timeout=20s "$@"; }
-k exec -i deploy/huahuo-harness -c harness -- node --input-type=module <<'JS'
+enable_feishu_direct="${HARNESS_ENABLE_FEISHU_DIRECT:-0}"
+k exec -i deploy/huahuo-harness -c harness -- node --input-type=module - "$enable_feishu_direct" <<'JS'
 import assert from 'node:assert/strict';
 import {lookup} from 'node:dns/promises';
 import {request} from 'node:https';
 assert.equal(process.env.HUAHUO_AUTH_ENVIRONMENT, 'test');
 assert.equal(new URL(process.env.HARNESS_ADMIN_ORIGIN).origin, 'https://harness.hzkeyouxiang.cn');
+if (process.argv[2] !== '1') process.exit(0);
 const label = error => [error?.cause?.code, error?.code, error?.name === 'TimeoutError' && 'TIMEOUT']
   .find(value => typeof value === 'string' && /^[A-Z][A-Z_0-9]{1,38}$/.test(value)) || 'UNKNOWN';
 const check = async (name, hostname) => {
@@ -37,6 +39,8 @@ console.log('HARNESS_RELEASE_NETWORK feishu proxy', process.env.HTTPS_PROXY || p
 const [reachable] = await Promise.all([check('feishu','open.feishu.cn'),check('accounts','accounts.feishu.cn')]);
 if (!reachable) throw new Error('Harness cannot reach Feishu with its HTTP client');
 JS
+settings='[]'
+if [[ "$enable_feishu_direct" == 1 ]]; then
 printf 'HARNESS_RELEASE_CHECK auth_mount\n'
 secret_name="$(k get deploy huahuo-auth -o json | jq -er '
   .spec.template.spec as $pod
@@ -52,6 +56,7 @@ settings="$(jq -cn --arg name "$secret_name" '[
   {"name":"HARNESS_FEISHU_LOGIN_APP_ID","value":"cli_aa733af7c4f89bf1"},
   {"name":"HARNESS_FEISHU_DIRECT_APP_SECRET","valueFrom":{"secretKeyRef":{"name":$name,"key":"feishu-app-secret"}}}
 ]')"
+fi
 deployment="$(k get deploy huahuo-harness -o json | jq -ce --argjson settings "$settings" '
   .spec.template.spec.containers[0] as $container
   | if $container.name != "harness" or ($container.env | type) != "array" then error("Unexpected Harness deployment")
@@ -74,7 +79,7 @@ patch="$(jq -cn --argjson deployment "$deployment" --arg to "$HARNESS_RELEASE_IM
 k patch deploy huahuo-harness --type=json -p "$patch"
 printf 'HARNESS_RELEASE_CHECK deployment_patch\n'
 if ./kubectl -n ns-applications rollout status deploy/huahuo-harness --timeout=180s &&
-  k exec -i deploy/huahuo-harness -c harness -- node --input-type=module <<'JS'
+  k exec -i deploy/huahuo-harness -c harness -- node --input-type=module - "$enable_feishu_direct" <<'JS'
 import assert from 'node:assert/strict';
 console.log('HARNESS_RELEASE_CHECK rollout');
 const root = 'http://127.0.0.1:4111';
@@ -89,6 +94,7 @@ console.log('HARNESS_RELEASE_CHECK overview', overview.status);
 assert.equal(overview.status, 200);
 const data = await overview.json();
 assert.ok(Array.isArray(data.nodes) && Array.isArray(data.devices));
+if (process.argv[2] !== '1') process.exit(0);
 assert.equal(process.env.HARNESS_FEISHU_LOGIN_APP_ID, 'cli_aa733af7c4f89bf1');
 const secret = process.env.HARNESS_FEISHU_DIRECT_APP_SECRET;
 if (!secret) throw new Error('Feishu direct app secret was not mounted');

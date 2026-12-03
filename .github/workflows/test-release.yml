@@ -2,6 +2,11 @@ name: Test Harness release
 
 on:
   workflow_dispatch:
+    inputs:
+      enable_feishu_direct:
+        description: Enable and verify Feishu private handoff cards
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -47,6 +52,8 @@ jobs:
           docker save "$image" | gzip -1 > "$RUNNER_TEMP/harness-image.tar.gz"
           node scripts/release/transfer-image.mjs
       - name: Deploy through existing test release server
+        env:
+          HARNESS_ENABLE_FEISHU_DIRECT: ${{ inputs.enable_feishu_direct && '1' || '0' }}
         run: node scripts/release/cloud-deploy.mjs
       - name: Remove private image transfer
         if: always()
