@@ -27,15 +27,18 @@ func legacyMuxDeviceFromList(raw []byte, udid, requested string) (legacyMuxDevic
 		return legacyMuxDevice{}, err
 	}
 	found := map[string]legacyMuxDevice{}
-	owners := map[string]string{}
+	owners := map[uint32]string{}
 	for _, row := range rows {
 		fields := row.fields()
-		id := fields["DeviceID"].scalar("integer")
-		owner := strings.ToLower(muxUDID(fields["Properties"].fields()["SerialNumber"].scalar("string")))
-		if previous, ok := owners[id]; ok && previous != owner {
+		id, err := strconv.ParseUint(fields["DeviceID"].scalar("integer"), 10, 32)
+		if err != nil || id == 0 {
 			return legacyMuxDevice{}, errWindowRoute
 		}
-		owners[id] = owner
+		owner := strings.ToLower(muxUDID(fields["Properties"].fields()["SerialNumber"].scalar("string")))
+		if previous, ok := owners[uint32(id)]; ok && previous != owner {
+			return legacyMuxDevice{}, errWindowRoute
+		}
+		owners[uint32(id)] = owner
 	}
 	for _, row := range rows {
 		fields := row.fields()

@@ -174,3 +174,21 @@ func TestDiscoverLegacyRejectsIdentityMismatchAndInvalidReplies(t *testing.T) {
 		}
 	}
 }
+
+func TestModernInventoryDoesNotNeedLegacyHelper(t *testing.T) {
+	modern := Device{UDID: legacyFixtureUDID, OSVersion: "18.5", Connection: Connected}
+	routes := muxTransports{muxTransport{udid: strings.ToLower(legacyFixtureUDID), kind: "USB", session: "19"}: true}
+	if needsLegacyInventory([]Device{modern}, routes) {
+		t.Fatal("modern-only Mac unexpectedly depends on legacy helper")
+	}
+	if !needsLegacyInventory(nil, routes) {
+		t.Fatal("unrecognized physical phone must trigger legacy discovery")
+	}
+	modern.OSVersion = "16.0"
+	if !needsLegacyInventory([]Device{modern}, routes) {
+		t.Fatal("iOS16 must use legacy discovery")
+	}
+	if needsLegacyInventory(nil, muxTransports{}) {
+		t.Fatal("empty Mac must not launch legacy helper")
+	}
+}

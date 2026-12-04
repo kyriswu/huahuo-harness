@@ -52,6 +52,7 @@ func TestLegacyMuxRejectsAmbiguousDeviceIDs(t *testing.T) {
 		{legacyMuxFixtureRow(legacyFixtureUDID, "USB", "19"), legacyMuxFixtureRow(legacyFixtureUDID, "USB", "20")},
 		{legacyMuxFixtureRow(legacyFixtureUDID, "Network", "19"), legacyMuxFixtureRow(legacyFixtureUDID, "Network", "20")},
 		{legacyMuxFixtureRow(legacyFixtureUDID, "USB", "19"), legacyMuxFixtureRow(other, "USB", "19")},
+		{legacyMuxFixtureRow(legacyFixtureUDID, "USB", "19"), legacyMuxFixtureRow(other, "USB", "019")},
 	} {
 		route, err := legacyMuxDeviceFromList([]byte(muxTestPlist(rows...)), legacyFixtureUDID, "current")
 		if err == nil || route.id != 0 {

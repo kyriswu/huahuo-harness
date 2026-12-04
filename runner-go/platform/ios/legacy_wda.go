@@ -10,7 +10,8 @@ import (
 )
 
 func legacyWDAArgs(device Device, opts WDALaunchOptions) []string {
-	return []string{"runwda", "--udid=" + device.UDID, "--bundleid=" + opts.BundleID,
+	target := first(opts.UITargetBundleID, opts.BundleID)
+	return []string{"runwda", "--udid=" + device.UDID, "--bundleid=" + target,
 		"--testrunnerbundleid=" + opts.BundleID, "--xctestconfig=WebDriverAgentRunner.xctest", "--env=USE_IP=127.0.0.1",
 		"--env=WDA_PRODUCT_BUNDLE_IDENTIFIER=" + strings.TrimSuffix(opts.BundleID, ".xctrunner")}
 }

@@ -43,7 +43,7 @@ for candidate in "${DEVELOPER_DIR:-}" "$selected_xcode" '/Applications/Xcode.app
   fi
 done
 
-[[ -n "$xcode" ]] || fail '请复用或准备完整 Xcode 的构建与签名工具，保留测试机系统。，打开它并完成许可、首次启动和 iOS SDK 安装后重试。如果 Xcode 装在自定义位置，请用 DEVELOPER_DIR 指定。'
+[[ -n "$xcode" ]] || fail '请复用或准备完整 Xcode 的构建与签名工具，保留测试机系统。打开它并完成许可、首次启动和 iOS SDK 安装后重试。如果 Xcode 装在自定义位置，请用 DEVELOPER_DIR 指定。'
 export DEVELOPER_DIR="$xcode"
 
 umask 077
@@ -68,17 +68,13 @@ if [[ -n "$device_id" ]]; then
   device_info=$(mktemp .harness/ios-device.XXXXXX)
   trap 'rm -f "$device_info"' EXIT
   if ! xcrun devicectl device info details --device "$device_id" --timeout 8 --quiet --json-output "$device_info" 2>/dev/null ||
-      ! /usr/libexec/PlistBuddy -c 'Print :result:hardwareProperties:udid' "$device_info" >/dev/null 2>&1; then
+      ! os_major=$(node scripts/ios-setup-device.mjs "$device_info" "$device_id" 2>/dev/null) || [[ "$os_major" -lt 17 ]]; then
     legacy_ios=${HARNESS_IOS_LEGACY_TOOL:-"$PWD/.harness/tools/go-ios-v1.3.2/ios"}
     if [[ ! -x "$legacy_ios" ]]; then bash scripts/setup-ios-legacy-tool.sh; fi
     [[ -x "$legacy_ios" ]] || fail '找不到 iOS 15/16 工具；请核对 HARNESS_IOS_LEGACY_TOOL，保留手机系统。'
     "$legacy_ios" lockdown get --udid="$device_id" > "$device_info" || fail '请解锁所选手机并确认信任这台 Mac。'
-    python3 - "$device_info" "$device_id" <<'CHECK_IOS'
-import json,sys
-p=json.load(open(sys.argv[1]))
-if str(p.get('UniqueDeviceID','')).lower()!=sys.argv[2].lower() or str(p.get('ProductVersion','')).split('.')[0] not in ('15','16'):
-    raise SystemExit('未核实到这台 iOS 15/16 手机；请保留系统并检查连接。')
-CHECK_IOS
+    os_major=$(node scripts/ios-setup-device.mjs "$device_info" "$device_id")
+    [[ "$os_major" == 15 || "$os_major" == 16 ]] || fail '未核实这台手机的 CoreDevice 连接；请保留系统并检查配对状态。'
   fi
   /usr/bin/codesign --verify --deep --strict "$wda_app" || fail '团队 WDA 签名校验失败。'
   if [[ -n "$legacy_ios" ]]; then

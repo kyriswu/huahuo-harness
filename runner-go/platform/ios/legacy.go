@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -77,6 +78,7 @@ func runLegacy(ctx context.Context, args ...string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = legacyEnvironment()
+	cmd.WaitDelay = time.Second
 	out := &legacyOutput{limit: 4 << 20}
 	cmd.Stdout = out
 	cmd.Stderr = &legacyOutput{limit: 32 << 10}
@@ -135,6 +137,8 @@ func legacyDevice(expected string, raw []byte) (Device, error) {
 }
 
 func discoverLegacy(ctx context.Context, run func(context.Context, ...string) ([]byte, error)) ([]Device, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
 	raw, err := run(ctx, "list")
 	if err != nil {
 		return nil, err
@@ -145,8 +149,14 @@ func discoverLegacy(ctx context.Context, run func(context.Context, ...string) ([
 	}
 	var devices []Device
 	for _, id := range ids {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		raw, err := run(ctx, "lockdown", "get", "--udid="+id)
 		trusted := err == nil
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			raw, err = run(ctx, "info", "--udid="+id)
 		}
@@ -172,12 +182,54 @@ func withLegacyDevices(ctx context.Context, core []Device, coreErr error) ([]Dev
 	if legacyTool() == "" {
 		return core, coreErr
 	}
-	legacy, err := discoverLegacy(ctx, runLegacy)
+	return withLegacyInventory(ctx, core, coreErr, readMuxTransports, runLegacy, legacyMuxRoute)
+}
+
+func withLegacyInventory(ctx context.Context, core []Device, coreErr error,
+	hints func(context.Context) (muxTransports, error), run func(context.Context, ...string) ([]byte, error),
+	routeFor func(context.Context, string, string) (legacyMuxDevice, error)) ([]Device, error) {
+	if coreErr == nil {
+		transports, err := hints(ctx)
+		if err == nil && !needsLegacyInventory(core, transports) {
+			return core, nil
+		}
+	}
+	knownModern := map[string]bool{}
+	for _, d := range core {
+		major, _ := strconv.Atoi(strings.Split(d.OSVersion, ".")[0])
+		if major >= 17 {
+			knownModern[strings.ToLower(d.UDID)] = true
+		}
+	}
+	legacy, err := discoverLegacy(ctx, func(ctx context.Context, args ...string) ([]byte, error) {
+		raw, err := run(ctx, args...)
+		if err != nil || len(args) != 1 || args[0] != "list" {
+			return raw, err
+		}
+		ids, err := legacyUDIDs(raw)
+		if err != nil {
+			return nil, err
+		}
+		filtered := make([]string, 0, len(ids))
+		for _, id := range ids {
+			if !knownModern[strings.ToLower(id)] {
+				filtered = append(filtered, id)
+			}
+		}
+		return json.Marshal(map[string][]string{"deviceList": filtered})
+	})
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if coreErr == nil && len(core) > 0 {
+			log.Printf("iOS 15/16 inventory unavailable; keeping verified CoreDevice inventory: %v", err)
+			return core, nil
+		}
 		return nil, err
 	}
 	for _, d := range legacy {
-		route, err := legacyMuxRoute(ctx, d.UDID, "current")
+		route, err := routeFor(ctx, d.UDID, "current")
 		if err != nil {
 			continue
 		}
@@ -198,6 +250,23 @@ func withLegacyDevices(ctx context.Context, core []Device, coreErr error) ([]Dev
 		return core, nil
 	}
 	return core, coreErr
+}
+
+// A Mac with only modern phones must not depend on the optional legacy helper.
+func needsLegacyInventory(core []Device, transports muxTransports) bool {
+	known := map[string]bool{}
+	for _, d := range core {
+		major, err := strconv.Atoi(strings.Split(d.OSVersion, ".")[0])
+		if err == nil && major >= 17 {
+			known[strings.ToLower(d.UDID)] = true
+		}
+	}
+	for route := range transports {
+		if !known[route.udid] {
+			return true
+		}
+	}
+	return false
 }
 
 func readLegacyDevice(ctx context.Context, udid string) (Device, error) {
