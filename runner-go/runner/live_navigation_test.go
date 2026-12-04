@@ -144,7 +144,7 @@ func TestLiveNavigationTwoUnscriptedTabsShareOneBusinessCheckpoint(t *testing.T)
 			tabs := func(label string) map[string]protocol.Locator {
 				return map[string]protocol.Locator{label: {Using: "native tab", Value: label}}
 			}
-			native := &liveTabPhone{navigationPhone: phone, tabs: tabs("发现")}
+			native := &liveTabPhone{navigationPhone: phone, tabs: tabs("社区精选")}
 			frames := [][]byte{recoveryTestFrame(t, color.Black, color.White), recoveryTestFrame(t, color.White, color.White), recoveryTestFrame(t, color.Gray{128}, color.White)}
 			stage := 0
 			phone.screenshot = func() ([]byte, error) { return frames[stage], nil }
@@ -152,7 +152,7 @@ func TestLiveNavigationTwoUnscriptedTabsShareOneBusinessCheckpoint(t *testing.T)
 				stage++
 				switch stage {
 				case 1:
-					if ref != "tab:发现" {
+					if ref != "tab:社区精选" {
 						t.Fatal(ref)
 					}
 					native.tabs = tabs("我的")
@@ -182,8 +182,12 @@ func TestLiveNavigationTwoUnscriptedTabsShareOneBusinessCheckpoint(t *testing.T)
 				if stage == 2 {
 					return protocol.VisionAssessment{Decision: "report"}, nil
 				}
-				label := []string{"发现", "我的"}[stage]
-				if !slices.Contains(r.NavigationLabels, label) || slices.Contains(r.NavigationLabels, []string{"我的", "发现"}[stage]) {
+				caption := []string{"社区精选", "我的"}[stage]
+				label := protocol.LiveTabChoice(j.Assignment.Job.RunID, r.StepID, caption)
+				if caption != label && slices.Contains(r.NavigationLabels, caption) {
+					t.Fatal("private caption in request")
+				}
+				if !slices.Contains(r.NavigationLabels, label) || slices.Contains(r.NavigationLabels, protocol.LiveTabChoice(j.Assignment.Job.RunID, r.StepID, []string{"我的", "社区精选"}[stage])) {
 					t.Fatalf("stale page candidates in round %d: %v", r.Round, r.NavigationLabels)
 				}
 				return protocol.VisionAssessment{Decision: "navigate", TargetText: label}, nil
@@ -196,7 +200,7 @@ func TestLiveNavigationTwoUnscriptedTabsShareOneBusinessCheckpoint(t *testing.T)
 				wantCheckpoint = 1
 			}
 			if err != nil || result == nil || (result.Verdict == "passed") != found || j.Checkpoint != wantCheckpoint ||
-				!slices.Equal(rounds, wantRounds) || !slices.Equal(phone.taps, []string{"tab:发现", "tab:我的"}) {
+				!slices.Equal(rounds, wantRounds) || !slices.Equal(phone.taps, []string{"tab:社区精选", "tab:我的"}) {
 				t.Fatalf("result=%v err=%v checkpoint=%d rounds=%v taps=%v", result, err, j.Checkpoint, rounds, phone.taps)
 			}
 		})

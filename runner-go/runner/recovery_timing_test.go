@@ -61,7 +61,7 @@ func TestDocumentReceiptCoveredByNewPrompt(t *testing.T) {
 	j.Assignment.Job.Steps = []protocol.Step{open}
 	j.PendingStep, j.PendingTapProof = open.ID, true
 	phone.alert = &Alert{Text: "请验证身份"}
-	if err := verifyTapReceipt(t.Context(), phone, &j, open, true, nil); err == nil || len(phone.taps) != 0 {
+	if err := (Executor{}).verifyTapReceipt(t.Context(), phone, &j, open, true, nil); err == nil || len(phone.taps) != 0 {
 		t.Fatalf("covered receipt was accepted or replayed: err=%v taps=%v", err, phone.taps)
 	}
 }

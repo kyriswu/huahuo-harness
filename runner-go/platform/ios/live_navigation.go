@@ -49,6 +49,9 @@ func (s *Session) observeNavigationTabs(ctx context.Context, includeLabels bool)
 		}
 		if includeLabels {
 			refs[ref] = true
+			if loc.Using != "-ios class chain" {
+				continue // Flutter's StaticText is itself the tab, with no child label.
+			}
 			children, err := s.FindAll(ctx, loc.Using, loc.Value+fmt.Sprintf("/**/XCUIElementTypeStaticText[`visible == 1 AND label == '%s'`]", label))
 			if err != nil {
 				return nil, nil, err
@@ -62,13 +65,52 @@ func (s *Session) observeNavigationTabs(ctx context.Context, includeLabels bool)
 }
 
 func iosNavigationTabs(raw, app, name string) map[string]protocol.Locator {
+	tabs, _ := readNavigationTabs(raw, app, name, "")
+	return tabs
+}
+
+// A signed text locator may refer to the public title of the selected Flutter
+// tab. Exact WDA text matches take precedence, including ambiguous matches.
+func (s *Session) SelectedFlutterTab(ctx context.Context, target protocol.Locator) (ref, label string, err error) {
+	label, guard := compiledTabProof(target)
+	ref, err = s.selectedFlutterTabRef(ctx, label, guard)
+	return ref, label, err
+}
+
+// SelectedFlutterTabRef verifies one tab's complete group before treating
+// its heading as arrival, including when a broad signed selector matched it.
+func (s *Session) SelectedFlutterTabRef(ctx context.Context, label string) (string, error) {
+	return s.selectedFlutterTabRef(ctx, label, "")
+}
+
+func (s *Session) selectedFlutterTabRef(ctx context.Context, label, guard string) (string, error) {
+	if !protocol.LiveNavigationTabLabel(label) {
+		return "", nil
+	}
+	raw, err := s.HandoffSource(ctx)
+	if err != nil {
+		return "", err
+	}
+	var name string
+	if target := s.targetName.Load(); target != nil {
+		name = *target
+	}
+	_, selected := readNavigationTabs(raw, s.appID, name, label)
+	if selected.Value == "" {
+		return "", nil
+	}
+	return s.FindUnique(ctx, selected.Using, selected.Value+guard)
+}
+
+func readNavigationTabs(raw, app, name, proofLabel string) (map[string]protocol.Locator, protocol.Locator) {
+	var selected protocol.Locator
 	if len(raw) == 0 || len(raw) > 2<<20 || app == "" {
-		return nil
+		return nil, selected
 	}
 	var root docElement
 	decoder := xml.NewDecoder(strings.NewReader(raw))
 	if decoder.Decode(&root) != nil || decoder.Decode(&docElement{}) != io.EOF {
-		return nil
+		return nil, selected
 	}
 	if root.XMLName.Local == "AppiumAUT" && len(root.Children) == 1 {
 		root = root.Children[0]
@@ -77,23 +119,34 @@ func iosNavigationTabs(raw, app, name string) map[string]protocol.Locator {
 	// the target bundle name independently observed by Foreground.
 	if root.Type != "XCUIElementTypeApplication" || root.Bundle != "" && root.Bundle != app ||
 		root.Bundle == "" && (name == "" || root.Name != name) {
-		return nil
+		return nil, selected
 	}
 
 	tabs := map[string]protocol.Locator{}
 	seen := map[string]bool{}
 	windows, bars, nodes := 0, 0, 0
-	var visit func(*docElement, int, string) bool
-	visit = func(n *docElement, depth int, parent string) bool {
+	var numbered []flutterTab
+	exactProofMatch := false
+	var visit func(*docElement, int, *docElement) bool
+	visit = func(n *docElement, depth int, parent *docElement) bool {
 		nodes++
 		if nodes > 12000 || depth > 64 || n.Type != n.XMLName.Local || n.XMLName.Space != "" {
 			return false
 		}
-		if n.Visible == "false" {
+		if proofLabel != "" && (n.Label == proofLabel || n.Name == proofLabel || n.Value == proofLabel) {
+			exactProofMatch = true
+		}
+		// Flutter can give the group container no accessibility visibility
+		// while its individually accessible children are visible and tappable.
+		structural := n.Type == "XCUIElementTypeOther" && n.Accessible == "false" && n.Enabled == "true"
+		if n.Visible == "false" && !structural {
 			return true
 		}
-		if n.Visible != "true" || depth == 1 && n.Type != "XCUIElementTypeWindow" || strings.HasSuffix(n.Type, "TextField") || strings.HasSuffix(n.Type, "TextView") {
+		if n.Visible != "true" && !(structural && n.Visible == "false") || depth == 1 && n.Type != "XCUIElementTypeWindow" || strings.HasSuffix(n.Type, "TextField") || strings.HasSuffix(n.Type, "TextView") {
 			return false
+		}
+		if tab, ok := parseFlutterTab(n, parent); ok {
+			numbered = append(numbered, tab)
 		}
 		switch n.Type {
 		case "XCUIElementTypeKeyboard", "XCUIElementTypeAlert", "XCUIElementTypeSheet", "XCUIElementTypeWebView",
@@ -114,7 +167,7 @@ func iosNavigationTabs(raw, app, name string) map[string]protocol.Locator {
 			}
 			bars++
 		case "XCUIElementTypeButton":
-			if parent == "XCUIElementTypeTabBar" && protocol.LiveNavigationTabLabel(n.Label) {
+			if parent != nil && parent.Type == "XCUIElementTypeTabBar" && protocol.LiveNavigationTabLabel(n.Label) {
 				if seen[n.Label] {
 					delete(tabs, n.Label)
 				} else if n.Enabled == "true" && (n.Selected == "" || n.Selected == "false") && (n.Value == "" || n.Value == "0") {
@@ -127,14 +180,26 @@ func iosNavigationTabs(raw, app, name string) map[string]protocol.Locator {
 			}
 		}
 		for i := range n.Children {
-			if !visit(&n.Children[i], depth+1, n.Type) {
+			if !visit(&n.Children[i], depth+1, n) {
 				return false
 			}
 		}
 		return true
 	}
-	if !visit(&root, 0, "") || windows != 1 || bars != 1 {
-		return nil
+	if !visit(&root, 0, nil) || windows != 1 || bars > 1 {
+		return nil, selected
 	}
-	return tabs
+	if bars == 0 && validFlutterGroup(numbered) {
+		for _, tab := range numbered {
+			if !protocol.LiveNavigationTabLabel(tab.label) {
+				continue
+			}
+			if !tab.selected {
+				tabs[tab.label] = tab.locator()
+			} else if tab.label == proofLabel && !exactProofMatch {
+				selected = tab.locator()
+			}
+		}
+	}
+	return tabs, selected
 }

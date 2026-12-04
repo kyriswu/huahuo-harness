@@ -59,6 +59,17 @@ test('home shows a blocking overlay on the original handoff and restores the sig
   assert.deepEqual(store.listHandoffs()[0], { ...original, monitoring: true, prompt: verifying, guidance: step.prompt });
   assert.equal(event(5, '已回到人工操作开始时的页面。'), true);
   assert.deepEqual(store.listHandoffs()[0], original);
+  const clipboard = '手机正在请求读取剪贴板。请在手机上选择「允许粘贴」或「不允许粘贴」，Runner 会继续核对原步骤。';
+  assert.equal(event(6, clipboard), true);
+  assert.equal(event(7, verifying), true);
+  assert.deepEqual(store.listHandoffs()[0], { ...original, prompt: clipboard, guidance: step.prompt });
+  assert.equal(event(8, '手机正在请求位置权限，可选「不允许」、「私人数据」。请按用例在手机上选择。'), true);
+  assert.equal(store.listHandoffs()[0]?.prompt, clipboard);
+  const microphone = '手机正在请求麦克风权限，可选「不允许」、「仅此一次」、「使用期间允许」。请按用例在手机上选择。';
+  assert.equal(event(9, microphone), true);
+  assert.equal(store.listHandoffs()[0]?.prompt, microphone);
+  assert.equal(event(10, '刚才的授权或验证提示已消失，继续核对原操作。'), true);
+  assert.deepEqual(store.listHandoffs()[0], original);
 });
 
 test('step evidence keeps actual receipts scoped to this run and future steps as plans', t => {

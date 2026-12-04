@@ -262,6 +262,11 @@ func (session androidSession) readAssertionFrame(ctx context.Context, locator an
 	if err != nil {
 		return nil, nil, mapAndroidReadError(err)
 	}
+	if len(matches) == 0 {
+		if label := android.SelectedFlutterTabCaption(nodes, session.appID, locator); label != "" {
+			return []runner.Element{{Text: label, Visible: true}}, nodes, nil
+		}
+	}
 	if destination && len(matches) > 0 {
 		matches = android.ExcludeUnselectedTabs(nodes, session.appID, matches)
 	}
@@ -365,7 +370,7 @@ func (session *androidSession) Reactivate(ctx context.Context) (*runner.AppReact
 }
 
 func (s *androidSession) PrepareCase(ctx context.Context, job protocol.Job, vision bool) error {
-	s.inspectDialogs = vision || job.BusinessContext != nil || len(job.Recovery.Alerts) > 0
+	s.inspectDialogs = vision || job.BusinessContext != nil || job.Recovery.MaxAttempts > 0 || len(job.Recovery.Alerts) > 0
 	s.runID = job.RunID
 	if err := s.PrepareHelperCase(ctx, s.appID, job.RunID); err != nil {
 		return mapAndroidError(err)
@@ -758,7 +763,7 @@ func (s *androidSession) OwnsSystemPrompt(ctx context.Context) (bool, error) {
 }
 
 func (s *androidSession) PressAlertButton(ctx context.Context, label, expected string) error {
-	dialog, err := s.CurrentDialog(ctx, s.appID, s.inspectDialogs)
+	dialog, err := s.CurrentDialog(ctx, s.appID, true)
 	if err != nil {
 		return mapAndroidError(err)
 	}

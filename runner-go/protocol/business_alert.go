@@ -3,6 +3,7 @@ package protocol
 import (
 	"regexp"
 	"slices"
+	"strings"
 )
 
 type BusinessContext struct {
@@ -20,18 +21,41 @@ var membershipOffer = regexp.MustCompile(`(?i)(?:开通|购买|续费|升级(?:�
 func IsMembershipOffer(text string) bool { return membershipOffer.MatchString(text) }
 
 var biometricPrompt = regexp.MustCompile(`(?i)(?:use|confirm with|verify with|authenticate (?:with|using)) (?:face id|touch id)|(?:Face ID|Touch ID).{0,10}(?:验证|认证)|(?:请|使用).{0,5}(?:面容 ID|触控 ID|Face ID|Touch ID)|biometric authentication|verify (?:your )?fingerprint|指纹验证|验证指纹|面容识别|面容验证|人脸验证`)
-var permissionPrompt = regexp.MustCompile(`(?i)是否允许|是否同意|请求.{0,12}权限|授予.{0,12}权限|用户协议|隐私政策|would like to (?:access|use)|allow .{1,130}(?: access| to (?:access|use|record|take|send))|permission (?:request|required)|privacy policy|terms of service`)
+var permissionPrompt = regexp.MustCompile(`(?i)是否允许|是否同意|(?:想要?|请求)(?:访问|使用)(?:您的|你的)?(?:相机|摄像头|麦克风|照片|位置)|请求.{0,12}权限|授予.{0,12}权限|用户协议|隐私政策|would like to (?:access|use)|allow .{1,130}(?: access| to (?:access|use|record|take|send))|permission (?:request|required)|privacy policy|terms of service`)
 
 var paymentPrompt = regexp.MustCompile(`(?i)确认支付|立即付款|购买确认|完成付款|confirm (?:payment|purchase)|pay now`)
 
 var consentChoice = regexp.MustCompile(`(?im)^(?:allow(?: once| while using the app| all the time)?|grant permission|同意并继续|允许(?:一次|使用|访问)?|仅此一次|使用时允许|始终允许)$`)
+
+// The title sometimes contains a personal device or source app name.
+var pastePrompt = regexp.MustCompile(`(?i)(?:想(?:要)?从.{1,160}粘贴|想(?:要)?從.{1,160}貼上|would like to paste from|wants to paste from)`)
+
+func PasteDenial(text string, buttons []string) string {
+	if !pastePrompt.MatchString(text) || len(buttons) != 2 {
+		return ""
+	}
+	var deny string
+	var allow bool
+	for _, b := range buttons {
+		switch strings.ToLower(strings.ReplaceAll(b, "’", "'")) {
+		case "允许粘贴", "允許貼上", "allow paste":
+			allow = true
+		case "不允许粘贴", "不允許貼上", "don't allow paste", "do not allow paste":
+			deny = b
+		}
+	}
+	if !allow {
+		return ""
+	}
+	return deny
+}
 
 // HumanPromptKind recognizes explicit requests without acting on them.
 func HumanPromptKind(kind, text string, buttons []string) string {
 	switch {
 	case biometricPrompt.MatchString(text):
 		return "biometric"
-	case kind == "permission" || permissionPrompt.MatchString(text) || consentChoice.MatchString(text) || slices.ContainsFunc(buttons, consentChoice.MatchString):
+	case kind == "permission" || pastePrompt.MatchString(text) || permissionPrompt.MatchString(text) || consentChoice.MatchString(text) || slices.ContainsFunc(buttons, consentChoice.MatchString):
 		return "permission"
 	case IsMembershipOffer(text) || slices.ContainsFunc(buttons, IsMembershipOffer):
 		return "membership"

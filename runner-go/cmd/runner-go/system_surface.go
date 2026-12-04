@@ -40,6 +40,10 @@ func (s *androidSession) ChoosePickerItem(ctx context.Context, appID, kind, labe
 	}
 	return mapAndroidError(s.Session.ChoosePickerItem(ctx, appID, kind, label))
 }
+func (s iosSession) DeclinePaste(ctx context.Context, appID, expected, label string) (bool, error) {
+	acted, err := s.Session.DeclinePaste(ctx, appID, expected, label)
+	return acted, mapIOSError(err)
+}
 func (s iosSession) PermissionDialog(ctx context.Context, appID, accuracy string) (string, []string, error) {
 	text, labels, err := s.Session.PermissionDialog(ctx, appID)
 	// This driver has no native location-accuracy evidence.

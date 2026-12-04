@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,9 @@ test('live observations preserve the route count and reject private or actionabl
     stepId: 'read', kind: 'missing-target', round: 1, screenshot: 'iVBORw0KGgo=' };
   const parse = (navigationLabels: string[]) => visualRequestSchema.safeParse({ ...request, navigationLabels }).success;
   assert.ok(parse(['返回', '设备列表', '我的', 'Profile']));
+  const keys = Array.from({length: 9}, (_, i) => 'tab:' + String(i).padStart(24, '0'));
+  assert.ok(parse(['首页', '我的', '发现', '设置', '概览', '分类', ...keys.slice(0, 8)]));
+  assert.equal(parse(keys), false);
   for (const labels of [['我的', '我的'], ['允许'], ['发送验证码'], ['张三'], ['123456'],
     ['首页', '我的', '发现', '设置', '概览', '分类', '帮助', 'Home', 'Profile', 'Explore', 'Discover', 'Settings', 'Overview']]) {
     assert.equal(parse(labels), false);
@@ -25,6 +28,26 @@ test('live observations preserve the route count and reject private or actionabl
     const input = visualRequestSchema.parse({ ...request, ...extra });
     const targetText = extra.navigationLabels[0];
     assert.equal(constrainVisualDecision(input, { decision: 'navigate', targetText, reason: '恢复' }, [], false, true).decision, 'report');
+  }
+});
+
+test('visible captions bind to this read-only frame without sending arbitrary labels in the request', () => {
+  const offer = (caption: string) => 'tab:' + createHash('sha256').update(['run', 'read', caption].join('\0')).digest('hex').slice(0, 24);
+  assert.equal(offer('Q&A'), 'tab:e02d999ed8231a33708cf000');
+  for (const label of ['Q&A', 'For You 2', '最近(7)', '公告栏', '社区精选']) {
+    const choice = offer(label);
+    const input = visualRequestSchema.parse({ protocolVersion: 1, nodeId: 'mac', runId: 'run', leaseToken: randomUUID(), stepId: 'read',
+      kind: 'missing-target', round: 1, screenshot: 'iVBORw0KGgo=', navigationLabels: [choice] });
+    const decision = (targetText: string, allow = true) => constrainVisualDecision(input, {decision: 'navigate', targetText, reason: '转场'}, [], false, allow);
+    assert.equal(decision(label).targetText, choice);
+    assert.equal(decision(label, false).decision, 'report');
+    assert.equal(decision('同名但未出现').decision, 'report');
+    assert.equal(constrainVisualDecision({...input, stepId: 'elsewhere'}, {decision: 'navigate', targetText: label, reason: '转场'}, [], false, true).decision, 'report');
+  }
+  for (const label of ['确认支付', '验证码 6789', '123456', "x' or 'x"]) {
+    const input = visualRequestSchema.parse({ protocolVersion: 1, nodeId: 'mac', runId: 'run', leaseToken: randomUUID(), stepId: 'read',
+      kind: 'missing-target', round: 1, screenshot: 'iVBORw0KGgo=', navigationLabels: [offer(label)] });
+    assert.equal(constrainVisualDecision(input, {decision: 'navigate', targetText: label, reason: '测试'}, [], false, true).decision, 'report');
   }
 });
 
@@ -104,16 +127,17 @@ test('opt-in tab navigation needs a capable Runner, an eligible step and the sam
   };
   assert.equal((await post('/runner/vision', { ...frame, stepId: 'result' })).status, 409);
   assert.equal((await assess('historyPage')).targetText, '我的');
-  const nextFrame = { round: 2, previousOutcome: 'screen-changed', navigationLabels: ['设置'] };
-  label = '设置';
-  assert.equal((await assess('historyPage', nextFrame)).targetText, '设置');
+  label = '社区精选';
+  const choice = 'tab:' + createHash('sha256').update([lease.runId, 'historyPage', label].join('\0')).digest('hex').slice(0, 24);
+  const nextFrame = { round: 2, previousOutcome: 'screen-changed', navigationLabels: [choice] };
+  assert.equal((await assess('historyPage', nextFrame)).targetText, choice);
   const calls = model.mock.callCount();
-  assert.equal((await assess('historyPage', { ...nextFrame, resume: true })).targetText, '设置');
+  assert.equal((await assess('historyPage', { ...nextFrame, resume: true })).targetText, choice);
   assert.equal(model.mock.callCount(), calls);
   assert.equal((await post('/runner/vision', { ...frame, ...nextFrame, stepId: 'historyPage', resume: true, navigationLabels: [] })).status, 409);
   async function reportUnverifiedNavigation(token: typeof lease) {
     const stepId = 'historyPage';
-    await event(token, 1, stepId, { kind: 'recovery', message: '已记录导航意图，定位到唯一的“设置”入口。' });
+    await event(token, 1, stepId, { kind: 'recovery', message: '已记录导航意图，已定位到第 2 轮现场核实的唯一页签。' });
     assert.equal((await post('/runner/result', { ...token, result: { verdict: 'needs-review', stepId,
       message: '中断前已记录导航操作，未能核实原步骤的目标，请人工确认。' } })).status, 200);
     const summary = await app.request('http://localhost' + apiPrefix + '/runs/' + token.runId,

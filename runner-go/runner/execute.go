@@ -498,7 +498,12 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 			return h.State == "waiting" && (h.Reply == nil || h.Reply.Decision != "blocked") && !deadlineReached(), err
 		})
 	}
-	reportOverlay := e.explicitHandoffReporter(j, step.ID)
+	publishOverlay := e.explicitHandoffReporter(j, step.ID)
+	overlayVisible := explicitHandoffOverlay(j.Events, step.ID) != ""
+	reportOverlay := func(hint string) error {
+		overlayVisible = hint != ""
+		return publishOverlay(hint)
+	}
 	var sampledLayout *HandoffLayout
 	observed := func(recheck bool) (bool, error) {
 		sampledLayout = nil
@@ -526,9 +531,9 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 			}
 			done, err = challengeCleared(probe, session, j, inspectPicker, func(c context.Context, visible bool) error {
 				return pickerPending(c, visible, recheck)
-			})
+			}, reportOverlay)
 		} else {
-			done, sampledLayout, err = observeHandoffFrame(probe, session, j, step, reportOverlay)
+			done, sampledLayout, err = e.observeHandoffFrame(probe, session, j, step, reportOverlay)
 			if mayReturn && !done && errors.Is(err, ErrUIUnavailable) {
 				if fg := verifyForeground(probe, session, j.Assignment.Job.AppID); errors.Is(fg, ErrAppNotForeground) {
 					err = fg
@@ -656,7 +661,7 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 		if samplePhone && (!assertionReview || opened.RecheckRevision <= j.HandoffViewRevision) {
 			visible, observationErr = observed(false)
 			delay := 15 * time.Second
-			if nextIdleRead.IsZero() {
+			if nextIdleRead.IsZero() || overlayVisible {
 				delay = time.Second
 			} else if sampledLayout != nil {
 				// The same phone read covers both completion and monitoring.
@@ -767,7 +772,7 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 				return err
 			}
 		}
-		if e.HandoffVision != nil && step.Action == "handoff" && j.HandoffChallenge == "" && status.State == "waiting" && !away &&
+		if !overlayVisible && e.HandoffVision != nil && step.Action == "handoff" && j.HandoffChallenge == "" && status.State == "waiting" && !away &&
 			guidance.due(time.Now(), wasAway || freshRecheck || newReply) {
 			verifyRequest := func(c context.Context) (bool, error) {
 				if c.Err() != nil || deadlineReached() {
@@ -782,7 +787,7 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 				return err
 			}
 		}
-		if (samplePhone || freshRecheck || newReply) && !away && status.State == "waiting" && step.Action == "handoff" && j.HandoffChallenge == "" {
+		if !overlayVisible && (samplePhone || freshRecheck || newReply) && !away && status.State == "waiting" && step.Action == "handoff" && j.HandoffChallenge == "" {
 			if err := progress.check(ctx, e, session, j, step, sampledLayout, time.Now(), freshRecheck || newReply, func(recovering bool, at time.Time) error {
 				if recovering || unreadableSince.IsZero() {
 					return markRead(recovering, at)
@@ -872,7 +877,7 @@ func (e Executor) executeStep(ctx context.Context, session Session, j *Journal, 
 		}
 		actionCtx, stop := context.WithTimeout(ctx, timeout)
 		defer stop()
-		if err := tapOverlay(actionCtx, session, j, protocol.Step{ID: step.ID}); err != nil {
+		if err := e.tapOverlay(actionCtx, session, j, protocol.Step{ID: step.ID}); err != nil {
 			return err
 		}
 		if err := verifyForeground(actionCtx, session, app); err != nil {
@@ -912,7 +917,7 @@ func (e Executor) executeStep(ctx context.Context, session Session, j *Journal, 
 			}
 			return err
 		}
-		if err := tapOverlay(actionCtx, session, j, step); err != nil {
+		if err := e.tapOverlay(actionCtx, session, j, step); err != nil {
 			return err
 		}
 		if err := verifyForeground(actionCtx, session, app); err != nil {
@@ -938,12 +943,12 @@ func pendingReview(j *Journal) *protocol.Result {
 
 // A scoped frame can check for overlays and match the result in the same read.
 // Some rendered pages expose their content only on that first complete frame.
-func verifyTapReceipt(ctx context.Context, session Session, j *Journal, step protocol.Step, unique bool, times *verificationTimes) error {
+func (e Executor) verifyTapReceipt(ctx context.Context, session Session, j *Journal, step protocol.Step, unique bool, times *verificationTimes) error {
 	window := time.Duration(step.TimeoutMs) * time.Millisecond
 	expected := tapExpectedText(j, step)
 	overlay := func(label string) error {
 		return times.read(ctx, window, label, func(probe context.Context) error {
-			return tapOverlay(probe, session, j, step)
+			return e.tapOverlay(probe, session, j, step)
 		})
 	}
 	read := func(observe func(context.Context) (*Element, error)) error {
@@ -1006,7 +1011,7 @@ func (e Executor) recheckPendingTap(ctx context.Context, session Session, j *Jou
 		step.Permission == nil && step.Picker == nil && j.HandoffChallenge == "" && !j.PendingAlert && !j.VisualRecovery.Pending && missingProof(err) && ctx.Err() == nil {
 		check, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		if scopeErr := tapOverlay(check, session, j, protocol.Step{ID: step.ID}); scopeErr != nil {
+		if scopeErr := e.tapOverlay(check, session, j, protocol.Step{ID: step.ID}); scopeErr != nil {
 			return false, scopeErr
 		}
 		if scopeErr := verifyForeground(check, session, j.Assignment.Job.AppID); scopeErr != nil {

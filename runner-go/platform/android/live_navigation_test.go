@@ -67,3 +67,54 @@ func TestLiveNavigationAndroidDestinationExcludesOnlySameNativeControl(t *testin
 		t.Fatal(remaining)
 	}
 }
+
+func TestNumberedFlutterTabsRequireWholeGroupAndSelectedDestination(t *testing.T) {
+	const app = "com.example.library"
+	const start = `<hierarchy><node class="android.view.ViewGroup" package="com.example.library" enabled="true" bounds="[0,0][100,100]">`
+	const selected = `<node class="android.view.View" package="com.example.library" content-desc="图书馆&#10;第 1 个标签，共 2 个" enabled="true" selected="true" bounds="[0,10][45,20]"/>`
+	const other = `<node class="android.view.View" package="com.example.library" content-desc="Q&amp;A&#10;第 2 个标签，共 2 个" enabled="true" clickable="true" selected="false" bounds="[45,10][90,20]"/>`
+	const end = `</node></hierarchy>`
+	tree := start + selected + other + end
+	for _, tc := range []struct {
+		name, raw string
+		want      bool
+	}{
+		{"complete", tree, true},
+		{"english", strings.ReplaceAll(strings.ReplaceAll(tree, "第 1 个标签，共 2 个", "Tab 1 of 2"), "第 2 个标签，共 2 个", "Tab 2 of 2"), true},
+		{"missing role", strings.Replace(tree, `selected="true"`, "", 1), false},
+		{"partial", strings.Replace(tree, selected, "", 1), false},
+		{"ambiguous index", strings.Replace(tree, "第 2 个标签", "第 1 个标签", 1), false},
+		{"different parents", strings.Replace(tree, other, `<node class="android.view.ViewGroup" package="com.example.library" enabled="true" bounds="[45,0][100,100]">`+other+`</node>`, 1), false},
+		{"covered", strings.Replace(tree, end, `<node class="android.widget.Button" package="com.example.library" enabled="true" bounds="[45,10][90,20]"/>`+end, 1), false},
+		{"unsafe action", strings.Replace(tree, "Q&amp;A", "确认支付", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes, err := parseHierarchy([]byte(tc.raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tabs := NativeNavigationTabs(nodes, app)
+			if _, found := tabs["Q&A"]; found != tc.want {
+				t.Fatal(tabs)
+			}
+			if !tc.want {
+				return
+			}
+			matches, err := Match(nodes, app, Locator{NativeTabLocator, "Q&A"})
+			if err != nil || len(matches) != 1 || matches[0] != tabs["Q&A"] || len(ExcludeUnselectedTabs(nodes, app, matches)) != 0 {
+				t.Fatal(matches, err)
+			}
+			for _, label := range []string{"图书馆", "Q&A"} {
+				loc := Locator{"-android uiautomator", `new UiSelector().text("` + label + `");new UiSelector().description("` + label + `")`}
+				if got := SelectedFlutterTabCaption(nodes, app, loc); (got == label) != (label == "图书馆") {
+					t.Fatal(label, got)
+				}
+			}
+			// A heading or other exact copy belongs to the original locator.
+			withHeading := append(append([]Node{}, nodes...), Node{Visible: true, PackageName: app, Text: "图书馆"})
+			if SelectedFlutterTabCaption(withHeading, app, Locator{"-android uiautomator", `new UiSelector().text("图书馆");new UiSelector().description("图书馆")`}) != "" {
+				t.Fatal("replaced an exact target")
+			}
+		})
+	}
+}

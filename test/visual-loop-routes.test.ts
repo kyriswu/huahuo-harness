@@ -83,7 +83,7 @@ test('authenticated visual rounds use fresh images, bounded case memory and only
   assert.equal((await assess({ stepId: 'legacy' })).decision, 'report'); // old clients never receive navigate.
   label = '作品列表';
   assert.equal((await assess({ stepId: 'unsafe', round:1, navigationLabels:['作品列表'] })).decision, 'report');
-  assert.deepEqual(JSON.parse(calls.at(-1)!.prompt).navigation, []);
+  assert.deepEqual(JSON.parse(calls.at(-1)!.prompt).navigationSources, { namedEntrances: [], observedTabCount: 0 });
   assert.ok(!calls.at(-1)!.prompt.includes('13400001234'));
   modelUnavailable = true;
   const crashedBeforeSending = { ...base, stepId: 'provider', round: 1, resume: true };

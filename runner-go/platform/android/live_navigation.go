@@ -11,8 +11,13 @@ import (
 const NativeTabLocator = "harness-native-tab"
 
 func NativeNavigationTabs(nodes []Node, app string) map[string]Node {
+	tabs, _ := navigationTabs(nodes, app)
+	return tabs
+}
+
+func navigationTabs(nodes []Node, app string) (map[string]Node, string) {
 	if HasAppDialog(nodes, app) {
-		return nil
+		return nil, ""
 	}
 	bar := -1
 	for i, n := range nodes {
@@ -21,17 +26,17 @@ func NativeNavigationTabs(nodes []Node, app string) map[string]Node {
 		}
 		if n.PackageName != app || n.Password || n.Editable || strings.HasSuffix(n.ClassName, "EditText") ||
 			n.ClassName == "android.webkit.WebView" || strings.HasSuffix(n.ResourceID, "/parentPanel") {
-			return nil
+			return nil, ""
 		}
 		if n.ClassName == "android.widget.TabWidget" {
 			if bar != -1 || !n.Enabled {
-				return nil
+				return nil, ""
 			}
 			bar = i
 		}
 	}
 	if bar < 0 {
-		return nil
+		return numberedTabs(nodes)
 	}
 	tabs := map[string]Node{}
 	seen := map[string]bool{}
@@ -58,7 +63,71 @@ func NativeNavigationTabs(nodes []Node, app string) map[string]Node {
 			}
 		}
 	}
-	return tabs
+	return tabs, ""
+}
+
+// Some Flutter trees have no TabWidget. Require one complete sibling group
+// with the same total, distinct labels and indices, and one selected control.
+func numberedTabs(nodes []Node) (map[string]Node, string) {
+	tabs := map[string]Node{}
+	seen := map[string]bool{}
+	indices := map[int]bool{}
+	parent, total, selected := -1, 0, ""
+	for i, n := range nodes {
+		if !n.Visible {
+			continue
+		}
+		label, index, count, ok := protocol.FlutterTabOrdinal(n.Description)
+		if !ok {
+			continue
+		}
+		if n.Parent < 0 || n.Parent >= i || !nodes[n.Parent].Enabled ||
+			count < 2 || count > 12 || index > count || total != 0 && (parent != n.Parent || total != count) ||
+			indices[index] || seen[label] || n.Checkable || n.Scrollable ||
+			n.ClassName != "android.view.View" && n.ClassName != "android.widget.Button" ||
+			n.Text != "" && n.Text != label && n.Text != n.Description || !nativeTabUncovered(nodes, i) {
+			return nil, ""
+		}
+		indices[index], seen[label] = true, true
+		parent, total = n.Parent, count
+		if n.selectedTab {
+			if selected != "" {
+				return nil, ""
+			}
+			selected = label
+		} else if !n.AvailableTab || !n.Clickable {
+			return nil, ""
+		} else if protocol.LiveNavigationTabLabel(label) {
+			tabs[label] = n
+		}
+	}
+	if selected == "" || len(indices) != total {
+		return nil, ""
+	}
+	return tabs, selected
+}
+
+// Called only by assertion reads after an exact locator returned no matches.
+// An unselected entrance, ambiguous plain text, or a custom locator cannot
+// establish this fallback.
+func SelectedFlutterTabCaption(nodes []Node, app string, locator Locator) string {
+	label := exactUniqueLabelXPath(locator)
+	if locator.Using == "-android uiautomator" {
+		label = exactDualLabel(locator.Value)
+	}
+	if !protocol.LiveNavigationTabLabel(label) {
+		return ""
+	}
+	for _, n := range nodes {
+		if hasLabel(n, label) {
+			return ""
+		}
+	}
+	_, selected := navigationTabs(nodes, app)
+	if selected == label {
+		return label
+	}
+	return ""
 }
 
 // The native Android input path taps the node center. A second surface at
@@ -100,6 +169,9 @@ func ExcludeUnselectedTabs(nodes []Node, app string, matches []Node) []Node {
 	for _, matched := range matches {
 		isTab := false
 		for _, label := range []string{matched.Text, matched.Description} {
+			if caption, _, _, ok := protocol.FlutterTabOrdinal(label); ok {
+				label = caption
+			}
 			tab, ok := tabs[label]
 			if !ok {
 				continue

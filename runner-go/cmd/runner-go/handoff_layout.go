@@ -87,7 +87,7 @@ func androidHandoffLayout(nodes []android.Node, app string, approved []string, s
 		}
 		layout.Mark(salt, n.ClassName, n.ResourceID)
 		layout.Mark(salt, n.ClassName, label)
-		if len(tab) > 0 && (runner.PublicHandoffLabel(label, approved) || app == "com.hangzhouchuda.huahuoai" && (label == "我的资产" || label == "今日推送")) {
+		if len(tab) > 0 && runner.PublicHandoffLabel(label, approved) {
 			layout.Labels = append(layout.Labels, label)
 		}
 	}

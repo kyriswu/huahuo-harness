@@ -25,12 +25,12 @@ func knownChallenge(kind string) bool {
 
 // If a postcondition is itself the expected dialog, corroborate it with the
 // approved selector and the text inside the dialog. Controls behind it cannot pass.
-func tapOverlay(ctx context.Context, session Session, j *Journal, step protocol.Step) error {
+func (e Executor) tapOverlay(ctx context.Context, session Session, j *Journal, step protocol.Step) error {
 	ui, ok := session.(alertSession)
 	if !ok {
 		return nil
 	}
-	scope := stepRecovery{journal: j, step: step, session: session}
+	scope := stepRecovery{executor: e, journal: j, step: step, session: session}
 	settleUntil := time.Now().Add(1500 * time.Millisecond)
 	for {
 		alert, err := ui.CurrentAlert(ctx)
@@ -47,6 +47,11 @@ func tapOverlay(ctx context.Context, session Session, j *Journal, step protocol.
 			if err != nil || proof != nil {
 				return err
 			}
+		}
+		if acted, actErr := scope.dismissLowRiskOverlay(ctx, alert); actErr != nil {
+			return actErr
+		} else if acted {
+			continue
 		}
 		if challenge := alert.humanChallenge(); challenge != nil {
 			return challenge
@@ -89,10 +94,10 @@ func pickerPermission(ctx context.Context, session Session, j *Journal, ui alert
 	return &HumanChallenge{Kind: "permission"}
 }
 
-func challengeCleared(ctx context.Context, session Session, j *Journal, inspectPicker bool, pickerPending func(context.Context, bool) error) (bool, error) {
+func challengeCleared(ctx context.Context, session Session, j *Journal, inspectPicker bool, pickerPending func(context.Context, bool) error, report func(string) error) (bool, error) {
 	if j.HandoffChallenge == "pairing-button" || j.HandoffChallenge == assertionReviewKind {
 		// Read the original condition without changing the phone.
-		return explicitHandoffObserved(ctx, session, j, j.Assignment.Job.Steps[j.Checkpoint], nil)
+		return (Executor{}).explicitHandoffObserved(ctx, session, j, j.Assignment.Job.Steps[j.Checkpoint], nil)
 	}
 	ui, ok := session.(alertSession)
 	if !ok {
@@ -149,10 +154,20 @@ func challengeCleared(ctx context.Context, session Session, j *Journal, inspectP
 		if err := scope.alertScope(ctx); err != nil {
 			return false, err
 		}
+		if report != nil && j.HandoffChallenge == "permission" {
+			if err := report(alert.overlayHint()); err != nil {
+				return false, err
+			}
+		}
 		if next := alert.humanChallenge(); next != nil && next.Kind != j.HandoffChallenge {
 			return false, next
 		}
 		return false, nil
+	}
+	if report != nil && j.HandoffChallenge == "permission" {
+		if err := report(""); err != nil {
+			return false, err
+		}
 	}
 	if j.HandoffChallenge == "permission" && j.PendingTapProof && j.Checkpoint < len(j.Assignment.Job.Steps) {
 		step := j.Assignment.Job.Steps[j.Checkpoint]

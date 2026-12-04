@@ -94,7 +94,7 @@ type handoffPageSession interface {
 var privateHandoffPage = regexp.MustCompile(`(?i)返回|登录|验证|密码|账号|账户|授权|权限|隐私|会员|权益|订阅|充值|收款|付款|支付|钱包|订单|购买|交易|结算|账单|绑定|刷脸|指纹|银行卡|pay|wallet|purchase|login|account|auth|member|premium|checkout|billing|order|consent|permission|fingerprint`)
 
 func HandoffNavigationLabel(label string) bool {
-	return len([]rune(label)) <= 32 && navigationPageName.MatchString(label) && !protectedNavigationAction.MatchString(label) && !privateHandoffPage.MatchString(label)
+	return len([]rune(label)) <= 32 && navigationPageName.MatchString(label) && !protocol.ProtectedNavigationAction(label) && !privateHandoffPage.MatchString(label)
 }
 
 // Restrict visible text to fixed UI page names known by the product or explicitly
@@ -347,7 +347,7 @@ func (e Executor) reviewHandoff(ctx context.Context, session Session, j *Journal
 	if err != nil || !bytes.Equal(img, pixels) {
 		return nil
 	}
-	if done, err := explicitHandoffObserved(fresh, session, j, step, nil); err != nil || done {
+	if done, err := e.explicitHandoffObserved(fresh, session, j, step, nil); err != nil || done {
 		return nil
 	}
 	if guide {
@@ -363,7 +363,7 @@ func (e Executor) reviewHandoff(ctx context.Context, session Session, j *Journal
 	if ok, err := stillOpen(fresh); err != nil || !ok {
 		return nil
 	}
-	if done, err := explicitHandoffObserved(fresh, session, j, step, nil); err != nil || done {
+	if done, err := e.explicitHandoffObserved(fresh, session, j, step, nil); err != nil || done {
 		return nil
 	}
 	check, err := handoffPageRead(fresh, session, app, approved)

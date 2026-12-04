@@ -180,7 +180,7 @@ func TestHumanChallengeTransientOverlaySettlesWithoutAnyHandoff(t *testing.T) {
 func TestPersistentPassiveOverlayIsNotAnOperatorDecision(t *testing.T) {
 	j := journal(step("record", "assertVisible"))
 	phone := &recoverySession{foreground: fixtureApp, alert: &Alert{Kind: "passive", Text: "保存中"}}
-	if err := tapOverlay(t.Context(), phone, &j, protocol.Step{}); err != ErrUIUnavailable {
+	if err := (Executor{}).tapOverlay(t.Context(), phone, &j, protocol.Step{}); err != ErrUIUnavailable {
 		t.Fatalf("passive progress has no operator choice: %v", err)
 	}
 }

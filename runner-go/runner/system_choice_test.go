@@ -182,11 +182,11 @@ func TestEmbeddedPickerWaitsForImportAfterLastPollTimesOut(t *testing.T) {
 		t.Fatalf("expected picker handoff, reads=%d err=%v", p.reads, err)
 	}
 	j.HandoffChallenge = "picker"
-	if done, err := challengeCleared(t.Context(), p, &j, true, nil); done || err != nil {
+	if done, err := challengeCleared(t.Context(), p, &j, true, nil, nil); done || err != nil {
 		t.Fatalf("host alone cleared handoff: %t, %v", done, err)
 	}
 	p.state["imported"] = "verified"
-	if done, err := challengeCleared(t.Context(), p, &j, true, nil); !done || err != nil {
+	if done, err := challengeCleared(t.Context(), p, &j, true, nil, nil); !done || err != nil {
 		t.Fatalf("import not recognized: %t, %v", done, err)
 	}
 }

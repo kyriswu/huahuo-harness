@@ -5,7 +5,7 @@ import { locatorDisplayText } from './chat-case-document.js';
 import type { AndroidBuild, AndroidManifest } from './android-builds.js';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { branchArm, allowedVisualNavigation, allowsLiveNavigation, defaultHeartbeatMs, handoffWaitMs, iosConnectionCheckMode, isLiveNavigationTab, isReadOnlyStep, maxCaseSteps, type IosCheckMode } from '../shared/protocol.js';
+import { branchArm, allowedVisualNavigation, allowsLiveNavigation, defaultHeartbeatMs, handoffWaitMs, iosConnectionCheckMode, isLiveNavigationTab, isLiveTabKey, isReadOnlyStep, maxCaseSteps, type IosCheckMode } from '../shared/protocol.js';
 import { handoffReminderMs, initializeVisualMemory, invalidatePendingVisualActions, readHandoffVisionGuidance, verifyVisualReceipt } from './case-memory.js';
 import type { FieldContext, FieldObservation } from './handoff-guidance.js';
 import type { FeishuNotificationRecipient } from './feishu-login.js';
@@ -327,7 +327,16 @@ const pickerReturnHints = new Map([
 ]);
 
 // Fixed messages emitted by explicit_handoff.go; raw alert text stays on the phone.
+const permissionButtons = ['不允许', '仅此一次', '使用期间允许', '允许'];
+const permissionChoices = Array.from({ length: (1 << permissionButtons.length) - 1 }, (_, i) =>
+  permissionButtons.filter((_, bit) => ((i + 1) & (1 << bit))).join('」、「'));
 const explicitOverlayHints = [
+  ...['相机', '麦克风', '位置', '照片'].flatMap(name => [
+    '手机正在请求' + name + '权限。请在手机上核对选项并按用例选择。',
+    ...permissionChoices.map(choices => '手机正在请求' + name + '权限，可选「' + choices + '」。请按用例在手机上选择。'),
+  ]),
+  '手机正在请求读取剪贴板。请在手机上选择「允许粘贴」或「不允许粘贴」，Runner 会继续核对原步骤。',
+  '手机出现未识别的弹窗，挡住了本步目标。请查看手机上的提示和选项，按用例决定后继续。',
   '手机出现授权或同意请求。请按用例核对。如果没有指定选项，请保留弹窗并反馈。',
   '手机正在等待本人验证。请按用例处理指纹或人脸提示，再继续原操作。',
 ];
@@ -338,6 +347,8 @@ function monitoringHint(message: string) {
 const partialHandoffHint = '已进入另一页面，页面上仍有输入控件。请查看当前步骤还需要完成什么。';
 const originalHandoffHint = '已回到人工操作开始时的页面。';
 const explicitOverlayCleared = '刚才的授权或验证提示已消失，继续核对原操作。';
+
+const overlayEventMessages = JSON.stringify([...explicitOverlayHints, explicitOverlayCleared]);
 
 function readHandoff(row: HandoffRow): HandoffState {
   return {
@@ -2258,12 +2269,19 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       return handoff;
     }
     if (handoff.state === 'waiting' && handoff.expiresAt > this.now() && handoff.reply?.decision !== 'blocked') {
-      if (!handoff.challenge) {
-        if (row.operator_controls) handoff.operatorControls = true;
-        const latest = this.db.prepare(`SELECT json_extract(event_json,'$.message') AS hint FROM harness_events
-          WHERE run_id=? AND json_extract(event_json,'$.stepId')=? AND json_extract(event_json,'$.kind')='recovery'
-          AND (json_extract(event_json,'$.message') IN (?,?,?,?,?,?,?) OR json_extract(event_json,'$.message') LIKE ? OR json_extract(event_json,'$.message') LIKE ?) ORDER BY sequence DESC LIMIT 1`)
-          .get(row.run_id, row.step_id, ...explicitOverlayHints, explicitOverlayCleared, ...monitoringHints, partialHandoffHint, originalHandoffHint, ...monitoringHints.map(hint => hint + ' 当前%')) as { hint: string } | undefined;
+      if (!handoff.challenge || handoff.challenge === 'permission') {
+        if (row.operator_controls && !handoff.challenge) handoff.operatorControls = true;
+        const events = `SELECT json_extract(event_json,'$.message') AS hint FROM harness_events
+          WHERE run_id=? AND json_extract(event_json,'$.stepId')=? AND json_extract(event_json,'$.kind')='recovery'`;
+        const overlay = this.db.prepare(events + ' AND hint IN (SELECT value FROM json_each(?)) ORDER BY sequence DESC LIMIT 1')
+          .get(row.run_id, row.step_id, overlayEventMessages) as { hint: string } | undefined;
+        if (overlay && overlay.hint !== explicitOverlayCleared) {
+          return { ...handoff, prompt: overlay.hint, guidance: handoff.prompt };
+        }
+        const latest = !handoff.challenge && this.db.prepare(events +
+          ' AND (hint IN (SELECT value FROM json_each(?)) OR hint LIKE ? OR hint LIKE ?) ORDER BY sequence DESC LIMIT 1')
+          .get(row.run_id, row.step_id, JSON.stringify([explicitOverlayCleared, ...monitoringHints, partialHandoffHint, originalHandoffHint]),
+            ...monitoringHints.map(hint => hint + ' 当前%')) as { hint: string } | undefined;
         if (latest && latest.hint !== explicitOverlayCleared && latest.hint !== originalHandoffHint) {
           return { ...handoff, prompt: latest.hint, guidance: handoff.prompt, ...(monitoringHint(latest.hint) ? {monitoring:true} : {}) };
         }
@@ -2464,15 +2482,18 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           AND NOT EXISTS (SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=?)
         ORDER BY sequence DESC LIMIT 1
       `).get(job.runId, step.id, job.runId, step.id);
-      const label = /^已记录导航意图，定位到唯一的“([^”]+)”入口。$/u.exec(String(intent?.message))?.[1];
-      if (!label) return result;
-      if (!allowedVisualNavigation(job.recovery?.navigationLabels).includes(label)) {
-        if (!allowsLiveNavigation(job, step) || !isLiveNavigationTab(label)) return result;
-        const turn = this.db.prepare(`SELECT situation, decision, label, outcome FROM harness_visual_turns
+      const message = String(intent?.message);
+      const label = /^已记录导航意图，定位到唯一的“([^”]+)”入口。$/u.exec(message)?.[1];
+      const liveRound = /^已记录导航意图，已定位到第 ([1-3]) 轮现场核实的唯一页签。$/u.exec(message)?.[1];
+      if (!label && !liveRound) return result;
+      if (!label || !allowedVisualNavigation(job.recovery?.navigationLabels).includes(label)) {
+        if (!allowsLiveNavigation(job, step)) return result;
+        const turn = this.db.prepare(`SELECT round, situation, decision, label, outcome FROM harness_visual_turns
           WHERE run_id=? AND step_id=? ORDER BY round DESC LIMIT 1`).get(job.runId, step.id);
-        if (turn?.situation !== 'missing-target' || turn.decision !== 'navigate' || turn.label !== label || turn.outcome !== null) return result;
+        if (turn?.situation !== 'missing-target' || turn.decision !== 'navigate' || turn.outcome !== null || typeof turn.label !== 'string') return result;
+        if (liveRound ? turn.round !== Number(liveRound) || !isLiveTabKey(turn.label) : turn.label !== label || !isLiveNavigationTab(turn.label)) return result;
       }
-      return { ...result, verdict: 'inconclusive', message: `已记录导航操作「${label}」。未能核实目标页面，未重复点击。` };
+      return { ...result, verdict: 'inconclusive', message: `已记录导航操作${label ? '「' + label + '」' : '（现场页签）'}。未能核实目标页面，未重复点击。` };
     }
     if (step.action === 'tap') {
       if (step.purpose === 'navigation' && step.after && !step.repeatSafe && !step.externalCompletion &&

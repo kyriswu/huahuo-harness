@@ -56,6 +56,7 @@ type Node struct {
 	Clickable    bool
 	Password     bool
 	Editable     bool
+	selectedTab  bool // Enabled and explicitly selected in the accessibility tree.
 	AvailableTab bool // Both enabled and explicitly unselected in the native accessibility tree.
 	Scrollable   bool
 	Visible      bool
@@ -303,6 +304,7 @@ func parseHierarchy(output []byte) ([]Node, error) {
 					node.Editable = attribute.Value == "true"
 				case "selected":
 					unselected = attribute.Value == "false"
+					node.selectedTab = attribute.Value == "true"
 				case "scrollable":
 					node.Scrollable = attribute.Value == "true"
 				case "checkable":
@@ -318,6 +320,7 @@ func parseHierarchy(output []byte) ([]Node, error) {
 				}
 			}
 			node.AvailableTab = explicitlyEnabled && unselected
+			node.selectedTab = explicitlyEnabled && node.selectedTab
 			node.Visible = node.Visible && boundsValid
 			stack = append(stack, len(nodes))
 			nodes = append(nodes, node)

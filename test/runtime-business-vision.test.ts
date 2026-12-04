@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import { Agent } from '@mastra/core/agent';
 import { modelSafeText } from '../src/cloud/model-context.js';
-import { createCaseSupervisor, setCaseSupervisor } from '../src/cloud/case-supervisor.js';
+import { createCaseSupervisor, setCaseSupervisor, visualNavigationInstructions } from '../src/cloud/case-supervisor.js';
 import { assessDeviceScreen, assessHandoffScreen, constrainVisualDecision } from '../src/cloud/vision.js';
 import { visualRequestSchema, handoffVisionRequestSchema, jobStepSchema } from '../src/shared/protocol.js';
 
@@ -208,4 +209,50 @@ test('one conflicting observation gets one independent review before any recover
   assert.equal((await assessHandoffScreen(frame,manual,business,['设备列表'],runtime)).decision,'wait');
   assert.equal((await assessHandoffScreen(frame,{...manual,prompt:'请在手机输入验证码'},business,[],runtime)).decision,'wait');
   assert.deepEqual(calls.slice(count),['huahuo-handoff-vision']);
+});
+
+test('both visual readers can propose a screenshot tab absent from the named routes, bound to this frame', async t => {
+  const env = {HARNESS_VISION_RECOVERY:'1', HARNESS_VISION_MODEL:'openai/fixture', OPENAI_API_KEY:'fixture'};
+  for (const [key,value] of Object.entries(env)) {
+    const previous = process.env[key]; process.env[key] = value;
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+  const supervisor = createCaseSupervisor({model:'openai/fixture', dbPath:':memory:'});
+  setCaseSupervisor(supervisor);
+  t.after(() => { setCaseSupervisor(); supervisor.close(); });
+  const caption = '本周展览';
+  const key = 'tab:' + createHash('sha256').update(['museum','next',caption].join('\0')).digest('hex').slice(0,24);
+  const req = visualRequestSchema.parse({protocolVersion:1,nodeId:'test-node',runId:'museum',stepId:'next',
+    leaseToken:'392da001-1d1b-4bae-8667-206f0c8b9409',kind:'missing-target',round:1,
+    screenshot:'iVBORw0KGgo=',navigationLabels:['返回',key]});
+  const step = jobStepSchema.parse({id:req.stepId,action:'assertVisible',target:{using:'id',value:'exhibit-list'}});
+  const runtime = {signal:AbortSignal.timeout(4000),allowLiveTabs:true,extendedReview:true,
+    readNotes:async()=>({workingMemory:'',observations:''}),observationDigest:'a'.repeat(64)};
+  let primaryProposesTab = false, reviewCaption = caption;
+  const readers:string[] = [];
+  t.mock.method(Agent.prototype,'generate',async function(this: Agent, messages:{content:{text?:string;image?:string}[]}[],
+    options:{instructions?:string}) {
+    readers.push(this.id);
+    const text = messages[0].content[0].text!;
+    const {navigationSources} = JSON.parse(text);
+    assert.deepEqual(navigationSources, {namedEntrances:['返回'], observedTabCount:1});
+    assert.ok(!text.includes(key) && !text.includes(caption));
+    assert.ok(messages[0].content.some(part => part.image === 'data:image/png;base64,' + req.screenshot));
+    const instructions = options.instructions ?? await this.getInstructions();
+    assert.ok(typeof instructions === 'string' && instructions.includes(visualNavigationInstructions));
+    if (this.id === 'huahuo-step-reviewer') {
+      const {proposed} = JSON.parse(messages[0].content[1].text!);
+      if (primaryProposesTab) assert.equal(proposed.targetText,caption);
+      return { object:{decision:'navigate',label:reviewCaption,reason:'当前截图有目标页签，可以切换后核对列表。'} };
+    }
+    return { object:{decision:primaryProposesTab ? 'navigate' : 'report', label:primaryProposesTab ? caption : null,
+      reason:'截图仍在上一个场景。',goalMismatch:true} };
+  });
+  const assess = () => assessDeviceScreen(req,step,undefined,[],undefined,runtime);
+  assert.equal((await assess()).targetText,key);
+  primaryProposesTab = true;
+  assert.equal((await assess()).targetText,key);
+  reviewCaption = '其他展览';
+  assert.equal((await assess()).disposition,'needs-review');
+  assert.deepEqual(readers,Array.from({length:3},()=>['huahuo-visual-recovery','huahuo-step-reviewer']).flat());
 });

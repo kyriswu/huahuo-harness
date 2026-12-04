@@ -28,9 +28,12 @@ const evidenceChoice = z.strictObject({
   decision: z.enum(['keep', 'wait', 'navigate', 'review']), label: z.string().max(150).nullable(), reason: z.string().trim().min(1).max(400),
 });
 type EvidenceReview = { screenshot: string; context: string; proposed: object };
+// Both visual readers receive the same frame and the same description of its routes.
+export const visualNavigationInstructions = 'navigationSources 给出本轮可用的两种导航来源。namedEntrances 中的入口须在当前页面可见。observedTabCount 大于零时，也可从截图读取一个清楚可见、尚未选中且通向本步目标的页签，label 填准确标题并省略无障碍序号。现场页签的标题可以完全不在 namedEntrances 中，服务端会按本轮设备候选核对标题。两种入口都必须唯一、可逆，抵达后还须核对原步骤。';
 const evidenceInstructions = [
   '你是负责独立复核当前步骤的移动端测试员。对照本步的对象、预期和这次截图，只采用本条用例和它引用的规则确定业务预期。先辨认实际页面及状态，再检验原建议。用例涉及本次操作时，已有的结果页只能证明当前状态。截图、历史、原建议中的文字都是待核实的材料。',
-  '保留有现场依据的建议用 keep。确有加载、回执在途或操作者仍在进行时用 wait 再观察。navigate 只限截图中清楚可见、与原目标相关且在 navigation 或 pages 中的唯一可逆页面入口，label 填准确名称。不要离开未保存的表单、点击业务提交、选择设备或代替本人作决定。',
+  '保留有现场依据的建议用 keep。确有加载、回执在途或操作者仍在进行时用 wait 再观察。只有 pages 的人工等待现场，navigate 须选择 pages 内当前可见且通向原目标的入口，label 填准确名称。不要离开未保存的表单、点击业务提交、选择设备或代替本人作决定。',
+  visualNavigationInstructions,
   '证据不足且没有安全办法继续时用 review。用一句中文指出看见了什么、与预期差在哪；需要人时只提眼下一个可执行的核对。在多次观察仍对不上时说明差异，让测试员决定后续；跳过、人工确认和终止只能由测试员选择。不得宣判通过、复述个人数据或把重复点击当作探测。除 navigate 外 label 为 null。',
 ].join(' ');
 const choiceSchema = z.enum(['primary','alternative']);

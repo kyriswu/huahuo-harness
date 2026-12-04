@@ -21,6 +21,7 @@ func TestScopedWDAPermissionUsesSystemAlertElementAndRevalidates(t *testing.T) {
 	}
 	stripPNG := base64.StdEncoding.EncodeToString(strip.Bytes())
 	owner, heading, deny := springBoard, title, "Don’t Allow"
+	allow := "Allow"
 	foreign, locked, switchOnCapture := false, false, false
 	onlySpringBoard, appState := false, 4
 	clicks, captures := 0, 0
@@ -68,7 +69,7 @@ func TestScopedWDAPermissionUsesSystemAlertElementAndRevalidates(t *testing.T) {
 		case "/element/title-text/attribute/label":
 			result = heading
 		case "/element/yes/attribute/label":
-			result = "Allow"
+			result = allow
 		case "/element/no/attribute/label":
 			result = deny
 		case "/element/no/click":
@@ -152,6 +153,29 @@ func TestScopedWDAPermissionUsesSystemAlertElementAndRevalidates(t *testing.T) {
 			t.Fatal(mode, err, clicks)
 		}
 	}
+	// Native ownership, the receiving app and the exact negative choice must all agree.
+	owner, foreign, locked, allow, deny = springBoard, false, false, "允许粘贴", "不允许粘贴"
+	heading = "“Demo”想从“私有设备”粘贴"
+	before := clicks
+	for _, tc := range []struct {
+		title, owner, choice string
+		want                 bool
+	}{
+		{"“Other”想从“Demo”粘贴", springBoard, deny, false},
+		{heading, fixtureApp, deny, false},
+		{heading, springBoard, allow, false},
+		{heading, springBoard, deny, true},
+	} {
+		heading, owner = tc.title, tc.owner
+		done, err := s.DeclinePaste(ctx, fixtureApp, tc.title, tc.choice)
+		if err != nil || done != tc.want {
+			t.Fatal(tc, done, err)
+		}
+	}
+	if clicks != before+1 {
+		t.Fatal("unexpected native dispatch count", clicks-before)
+	}
+
 }
 
 func TestScopedWDAPickerTargetsOnlyExactVisibleItemAndOpaquePickerHandsOff(t *testing.T) {

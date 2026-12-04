@@ -148,7 +148,7 @@ func TestPickerWaitOnlyReadsNewReturnNotices(t *testing.T) {
 	}
 	check := func(wantDone bool, reads int) {
 		t.Helper()
-		done, err := challengeCleared(t.Context(), p, &j, true, pending)
+		done, err := challengeCleared(t.Context(), p, &j, true, pending, nil)
 		if err != nil || done != wantDone || p.statusReads != reads || len(p.taps) != 0 {
 			t.Fatalf("done=%v reads=%d taps=%v err=%v", done, p.statusReads, p.taps, err)
 		}

@@ -89,14 +89,13 @@ type stepRecovery struct {
 	journal     *Journal
 	step        protocol.Step
 	session     Session
-	observation []byte   // Only kept in memory until the proposed navigation has been verified.
-	liveLabels  []string // Native tabs advertised in this exact visual round.
+	observation []byte            // Only kept in memory until the proposed navigation has been verified.
+	liveLabels  map[string]string // Offered choice to on-device tab caption, for this frame only.
 }
 
 func (r stepRecovery) policy() protocol.Recovery { return r.journal.Assignment.Job.Recovery }
 
 var standardNavigation = []string{"去登录", "手机号登录", "验证码登录", "返回"}
-var protectedNavigationAction = regexp.MustCompile(`(?i)同意|允许|编辑|修改|新建|创建|重置|启用|禁用|开启|关闭|删除|绑定|切换|清除|取消|授权|验证|发送|提交|支付|购买|付款|清空|移除|退出|登出|注销|注册|登录|确认|保存|上传|下载|发布|录制|暂停|停止|拨打|密码|验证码|edit|change|create|reset|enable|disable|start|stop|clear|cancel|accept|allow|authorize|verify|send|submit|pay|buy|purchase|delete|erase|remove|logout|sign.?out|register|login|confirm|save|upload|download|publish|password`)
 var navigationPageName = regexp.MustCompile(`(?i)^(?:[\p{Han}]{0,14}(?:列表|详情|中心|页面|设置|首页|帮助|记录|历史|分类|概览)|(?:[a-z]+ ){0,3}(?:list|details|center|page|settings|home|help|history|overview))$`)
 
 func (r stepRecovery) navigationLabels() []string {
@@ -107,7 +106,7 @@ func (r stepRecovery) navigationLabels() []string {
 	}
 	for _, label := range custom {
 		if len([]rune(label)) <= 32 && navigationPageName.MatchString(label) &&
-			!protectedNavigationAction.MatchString(label) && !slices.Contains(labels, label) {
+			!protocol.ProtectedNavigationAction(label) && !slices.Contains(labels, label) {
 			labels = append(labels, label)
 		}
 	}
@@ -156,9 +155,34 @@ func (s destinationSession) Find(ctx context.Context, target protocol.Locator) (
 	return elements, err
 }
 
+// Keep semantic label matching confined to observations. A tap or text input
+// must still resolve its original control.
+type proofTargetReader interface {
+	ReadProofTarget(context.Context, protocol.Locator) ([]Element, error)
+}
+
+type proofTargetSession struct {
+	Session
+	reader proofTargetReader
+}
+
+func (s proofTargetSession) Find(ctx context.Context, l protocol.Locator) ([]Element, error) {
+	return s.reader.ReadProofTarget(ctx, l)
+}
+
+func proofSession(s Session) Session {
+	if reader, ok := s.(proofTargetReader); ok {
+		return proofTargetSession{s, reader}
+	}
+	return s
+}
+
 func (r stepRecovery) goalSession() Session {
 	if reader, ok := r.session.(destinationReader); ok && r.liveNavigationEnabled() {
 		return destinationSession{r.session, reader}
+	}
+	if r.step.ReadOnlyNavigationCheckpoint() {
+		return proofSession(r.session)
 	}
 	return r.session
 }
@@ -288,17 +312,29 @@ func (r *stepRecovery) assess(ctx context.Context, kind string, alert *Alert) (p
 			return empty, readErr
 		}
 		if readErr == nil {
+			r.liveLabels = make(map[string]string)
+			named, indexed := len(request.NavigationLabels), 0
 			for _, label := range slices.Sorted(maps.Keys(tabs)) {
 				if !protocol.LiveNavigationTabLabel(label) {
 					continue
 				}
-				if !slices.Contains(request.NavigationLabels, label) {
-					if len(request.NavigationLabels) >= 12 {
-						continue
-					}
-					request.NavigationLabels = append(request.NavigationLabels, label)
+				choice := protocol.LiveTabChoice(r.journal.Assignment.Job.RunID, r.step.ID, label)
+				if slices.Contains(request.NavigationLabels, label) {
+					choice = label // An authored route still requires its observed role.
 				}
-				r.liveLabels = append(r.liveLabels, label)
+				if !slices.Contains(request.NavigationLabels, choice) {
+					if choice == label && named < 12 {
+						named++
+					} else {
+						if indexed == 8 {
+							continue
+						}
+						choice = protocol.LiveTabKey(r.journal.Assignment.Job.RunID, r.step.ID, label)
+						indexed++
+					}
+					request.NavigationLabels = append(request.NavigationLabels, choice)
+				}
+				r.liveLabels[choice] = label
 			}
 		}
 	}
@@ -512,10 +548,133 @@ func (r stepRecovery) readAlertProof(ctx context.Context, ui alertSession, alert
 	return proof, nil
 }
 
-func (r stepRecovery) alertButton(ctx context.Context, alert *Alert) (string, error) {
+// Only an optional notice with an explicit one-time deferral is eligible.
+// General cancellation, persistent preferences and permission prompts need
+// separate evidence. Keep a notice intact if the test covers that topic.
+var optionalNotice = regexp.MustCompile(`(?i)新版本|版本更新|更新应用|新功能|评分|给.{1,8}打分|update available|new version|what.s new|new features?|rate (?:this|our|the) app`)
+var noticeTestSubject = regexp.MustCompile(`(?i)版本|升级|更新|新功能|引导|评分|打分|评价|弹窗|对话框|version|updat|upgrad|feature|onboarding|rating|rate the app|dialog|pop.?up`)
+var consequentialNotice = regexp.MustCompile(`(?i)强制|必须|必須|授权|权限|访问|存取|粘贴|貼上|数据|草稿|保存|覆盖|删除|丢弃|退出|登录|支付|购买|账户|账号|密码|通知|协议|隐私|身份|must|required|mandatory|permission|access|paste|data|draft|save|overwrite|delete|discard|log.?out|sign.?in|pay|purchas|account|password|notification|consent|privacy`)
+
+func (r stepRecovery) optionalDeferral(alert *Alert) string {
+	if !optionalNotice.MatchString(alert.Text) || consequentialNotice.MatchString(alert.Text) || alert.humanChallenge() != nil {
+		return ""
+	}
+	job := r.journal.Assignment.Job
+	if job.BusinessContext != nil && (noticeTestSubject.MatchString(job.BusinessContext.Goal) || noticeTestSubject.MatchString(job.BusinessContext.PassCondition)) {
+		return ""
+	}
+	if r.journal.Checkpoint >= len(job.Steps) {
+		return ""
+	}
+	step := job.Steps[r.journal.Checkpoint]
+	relevant := []string{step.Prompt, step.Target.Value, step.CompletionDescription, step.ManualVerification}
+	if step.ExpectedText != nil {
+		relevant = append(relevant, *step.ExpectedText)
+	}
+	if step.After != nil {
+		relevant = append(relevant, step.After.Value)
+	}
+	for _, v := range relevant {
+		if noticeTestSubject.MatchString(v) || alert.shows(v) {
+			return ""
+		}
+	}
+	var label string
+	for _, button := range alert.Buttons {
+		if consequentialNotice.MatchString(button) {
+			return ""
+		}
+		switch strings.ToLower(strings.TrimSpace(button)) {
+		case "稍后", "稍后再说", "以后再说", "下次再说", "not now", "later", "remind me later":
+			if label != "" {
+				return ""
+			}
+			label = button
+		}
+	}
+	return label
+}
+
+// Persist the chosen low-risk action before
+// dispatch so a lost acknowledgement cannot cause a second click on resume.
+func (r stepRecovery) dismissLowRiskOverlay(ctx context.Context, alert *Alert) (bool, error) {
+	const intent = "准备点按已核实的低风险弹窗选项，随后重新核对原目标。"
+	if alert.Kind == "passive" || r.journal.SystemChoiceReadOnly || r.journal.HandoffChallenge != "" ||
+		r.policy().MaxAttempts <= r.journal.RecoveryAttempts ||
+		slices.ContainsFunc(r.journal.Events, func(e protocol.Event) bool { return e.StepID == r.step.ID && e.Message == intent }) {
+		return false, nil
+	}
+	label, err := r.configuredAlertButton(alert)
+	if err != nil {
+		return false, nil
+	}
+	inferred := label == ""
+	if inferred {
+		label = r.optionalDeferral(alert)
+	}
+	if !buttonOccursOnce(alert, label) {
+		return false, nil
+	}
+	var press func() (bool, error)
+	if denial := protocol.PasteDenial(alert.Text, alert.Buttons); denial != "" && label == denial {
+		// Only decline this one transfer, with the native receiving app verified.
+		driver, ok := r.session.(interface {
+			DeclinePaste(context.Context, string, string, string) (bool, error)
+		})
+		if !ok {
+			return false, nil
+		}
+		press = func() (bool, error) {
+			return driver.DeclinePaste(ctx, r.journal.Assignment.Job.AppID, alert.Text, label)
+		}
+	} else {
+		device, ok := r.session.(alertSession)
+		if !ok || alert.humanChallenge() != nil || (!inferred && !harmlessDismiss(label)) {
+			return false, nil
+		}
+		press = func() (bool, error) { return true, device.PressAlertButton(ctx, label, alert.Text) }
+	}
+	if r.step.Action == "handoff" {
+		if r.executor.Handoff == nil || r.journal.HandoffID == "" {
+			return false, nil
+		}
+		request, now, err := r.executor.Handoff(ctx, r.step.ID, "open")
+		if err != nil {
+			return false, err
+		}
+		if request.RequestID != r.journal.HandoffID || request.State != "waiting" || request.ExpiresAt <= now || (request.Reply != nil && request.Reply.Decision != "recheck") {
+			return false, nil
+		}
+	}
+	if err := r.alertScope(ctx); err != nil {
+		return false, err
+	}
+	if err := r.useAttempt(intent); err != nil {
+		return false, err
+	}
+	if err := r.alertScope(ctx); err != nil {
+		return false, err
+	}
+	dispatched, err := press()
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if errors.Is(err, ErrDeviceDisconnected) || errors.Is(err, ErrSessionLost) {
+		return false, err
+	}
+	if err != nil || !dispatched {
+		return false, nil
+	}
+	// Only the verified low-risk button caption belongs in the receipt. The
+	// prompt can contain a personal device name or another app's content.
+	message := "已点按「" + strings.TrimSpace(label) + "」，正在重新核对原目标。"
+	return true, r.executor.append(r.journal, "recovery", r.step.ID, message, false)
+}
+
+func (r stepRecovery) configuredAlertButton(alert *Alert) (string, error) {
 	var configured string
 	for _, rule := range r.policy().Alerts {
-		if rule.StepID != r.step.ID || !strings.Contains(alert.Text, rule.TextIncludes) {
+		if rule.StepID != r.step.ID || rule.TextIncludes == "" || !strings.Contains(alert.Text, rule.TextIncludes) {
 			continue
 		}
 		if configured != "" && configured != rule.ButtonLabel {
@@ -523,8 +682,24 @@ func (r stepRecovery) alertButton(ctx context.Context, alert *Alert) (string, er
 		}
 		configured = rule.ButtonLabel
 	}
+	return configured, nil
+}
+
+func (r stepRecovery) alertButton(ctx context.Context, alert *Alert) (string, error) {
+	configured, err := r.configuredAlertButton(alert)
+	if err != nil {
+		return "", err
+	}
 	if buttonOccursOnce(alert, configured) && !r.journal.VisualRecovery.AwaitingDecision {
 		return configured, nil
+	}
+	if configured == "" && !r.journal.VisualRecovery.AwaitingDecision && optionalNotice.MatchString(alert.Text) {
+		if label := r.optionalDeferral(alert); label != "" {
+			return label, nil
+		}
+		// The case may require the prompt, or the options may have a lasting
+		// effect. A model-selected close cannot override that ambiguity.
+		return "", errInterrupted
 	}
 	assessment, err := r.assess(ctx, "unexpected-alert", alert)
 	if err != nil {
@@ -708,6 +883,13 @@ func (r stepRecovery) foreground(ctx context.Context) (*Element, error) {
 					}
 					continue
 				}
+				if readErr == nil {
+					if acted, actErr := r.dismissLowRiskOverlay(ctx, current); actErr != nil {
+						return nil, actErr
+					} else if acted {
+						continue
+					}
+				}
 				return nil, challenge
 			}
 			if err := r.clearAlert(ctx, ui, alert); err != nil {
@@ -785,7 +967,8 @@ func (r stepRecovery) navigationScope(ctx context.Context) error {
 
 func (r stepRecovery) navigate(ctx context.Context, label string) error {
 	state := &r.journal.VisualRecovery
-	live := slices.Contains(r.liveLabels, label) && protocol.LiveNavigationTabLabel(label) && r.liveNavigationEnabled()
+	caption, observed := r.liveLabels[label]
+	live := observed && protocol.LiveNavigationTabLabel(caption) && r.liveNavigationEnabled()
 	if (!live && !slices.Contains(r.navigationLabels(), label)) || slices.Contains(state.Navigation, label) {
 		return errInterrupted
 	}
@@ -809,7 +992,7 @@ func (r stepRecovery) navigate(ctx context.Context, label string) error {
 			return readErr
 		}
 		var found bool
-		locator, found = tabs[label]
+		locator, found = tabs[caption]
 		if !found {
 			state.Outcome = "action-unavailable"
 			return r.executor.append(r.journal, "recovery", r.step.ID, "原页面上的导航页签已不可用，重新核对原步骤。", false)
@@ -838,7 +1021,11 @@ func (r stepRecovery) navigate(ctx context.Context, label string) error {
 	}
 	state.Navigation = append(state.Navigation, label)
 	state.LastAction, state.Pending = "navigate:"+label, true
-	if err := r.useAttempt("已记录导航意图，定位到唯一的“" + label + "”入口。"); err != nil {
+	message := "已记录导航意图，定位到唯一的“" + label + "”入口。"
+	if live && caption != label {
+		message = fmt.Sprintf("已记录导航意图，已定位到第 %d 轮现场核实的唯一页签。", state.Round)
+	}
+	if err := r.useAttempt(message); err != nil {
 		return err
 	}
 	// A slow screenshot or journal sync must not consume the tap's allowance.
@@ -848,7 +1035,7 @@ func (r stepRecovery) navigate(ctx context.Context, label string) error {
 		// The durable intent can take time to save. Resolve the role again
 		// before dispatch; no element reference survives that boundary.
 		tabs, readErr := r.currentTabs(action)
-		if readErr == nil && tabs[label] == locator {
+		if readErr == nil && tabs[caption] == locator {
 			target, readErr = readProof(action, r.session, r.journal.Assignment.Job.AppID, locator, nil, true)
 		} else {
 			target = nil

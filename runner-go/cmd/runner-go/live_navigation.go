@@ -4,10 +4,9 @@ import (
 	"context"
 	"slices"
 
-	"huahuo.dev/harness/runner/runner"
-
 	"huahuo.dev/harness/runner/platform/android"
 	"huahuo.dev/harness/runner/protocol"
+	"huahuo.dev/harness/runner/runner"
 )
 
 func (s *androidSession) LiveNavigationTabs(ctx context.Context) (map[string]protocol.Locator, error) {
@@ -32,9 +31,40 @@ func (s *androidSession) ReadNavigationDestination(ctx context.Context, target p
 	return elements, err
 }
 
-func (s iosSession) ReadNavigationDestination(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
+func (s iosSession) ReadProofTarget(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
 	elements, err := s.Find(ctx, target)
-	if err != nil || !slices.ContainsFunc(elements, func(el runner.Element) bool { return protocol.LiveNavigationTabLabel(el.Text) || el.Text == "0" }) {
+	if err != nil || len(elements) != 0 {
+		return elements, err
+	}
+	ref, label, err := s.Session.SelectedFlutterTab(ctx, target)
+	if err != nil || ref == "" {
+		return nil, mapIOSReadError(err)
+	}
+	return []runner.Element{{Ref: ref, Text: label, Visible: true}}, nil
+}
+
+func (s iosSession) ReadNavigationDestination(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
+	elements, err := s.ReadProofTarget(ctx, target)
+	if err != nil {
+		return nil, err
+	}
+	verified := elements[:0]
+	for _, el := range elements {
+		if label, _, _, numbered := protocol.FlutterTabOrdinal(el.Text); numbered {
+			ref, err := s.Session.SelectedFlutterTabRef(ctx, label)
+			if err != nil {
+				return nil, mapIOSReadError(err)
+			}
+			if ref == "" || el.Ref != ref {
+				continue
+			}
+		}
+		verified = append(verified, el)
+	}
+	elements = verified
+	if !slices.ContainsFunc(elements, func(el runner.Element) bool {
+		return protocol.LiveNavigationTabLabel(el.Text) || el.Text == "0"
+	}) {
 		return elements, err
 	}
 	refs, err := s.Session.UnselectedTabReferences(ctx)

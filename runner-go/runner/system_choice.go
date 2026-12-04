@@ -198,7 +198,7 @@ func (e Executor) observePicker(ctx context.Context, session Session, j *Journal
 
 func (e Executor) verifyReceipt(ctx context.Context, session Session, j *Journal, step protocol.Step, unique bool, times *verificationTimes) error {
 	if step.Permission == nil && step.Picker == nil {
-		return verifyTapReceipt(ctx, session, j, step, unique, times)
+		return e.verifyTapReceipt(ctx, session, j, step, unique, times)
 	}
 	if step.After == nil || step.Action != "tap" || (step.Permission != nil && step.Picker != nil) || j.PendingStep != step.ID {
 		return errAmbiguousTap
@@ -236,7 +236,7 @@ func (e Executor) verifyReceipt(ctx context.Context, session Session, j *Journal
 				return nil, nil
 			}
 			visibleSince = time.Time{}
-			if err := tapOverlay(probe, session, j, protocol.Step{ID: step.ID}); err != nil {
+			if err := e.tapOverlay(probe, session, j, protocol.Step{ID: step.ID}); err != nil {
 				if errors.Is(err, ErrAppNotForeground) {
 					return nil, &HumanChallenge{Kind: kind}
 				}
@@ -267,7 +267,7 @@ func (e Executor) verifyReceipt(ctx context.Context, session Session, j *Journal
 						return nil, checkErr
 					}
 				}
-				if err := tapOverlay(probe, session, j, protocol.Step{ID: step.ID}); err != nil {
+				if err := e.tapOverlay(probe, session, j, protocol.Step{ID: step.ID}); err != nil {
 					return nil, err
 				}
 			}

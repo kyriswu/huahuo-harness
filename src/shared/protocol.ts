@@ -200,8 +200,11 @@ const liveNavigationTabs = new Set([
   '首页', '我的', '发现', '设置', '概览', '分类', '帮助',
   'Home', 'Profile', 'Explore', 'Discover', 'Settings', 'Overview', 'Categories', 'Help',
 ]);
+export function isLiveTabKey(label: string): boolean {
+  return /^tab:[a-f0-9]{24}$/.test(label);
+}
 export function isLiveNavigationTab(label: string): boolean {
-  return liveNavigationTabs.has(label);
+  return liveNavigationTabs.has(label) || isLiveTabKey(label);
 }
 export function isReadOnlyStep(step: JobStep): boolean {
   return step.action === 'wait' || step.action === 'assertVisible' || step.action === 'assertText';
@@ -211,7 +214,11 @@ export function allowsLiveNavigation(job: Pick<Job, 'steps' | 'recovery'>, step:
   return recovery?.discoverNavigation === true && isReadOnlyStep(step) &&
     (recovery.navigationStepIds?.includes(step.id) ?? (job.steps[0]?.id === step.id));
 }
-const protectedAction = /同意|允许|编辑|修改|新建|创建|重置|启用|禁用|开启|关闭|删除|绑定|切换|清除|取消|授权|验证|发送|提交|支付|购买|付款|清空|移除|退出|登出|注销|注册|登录|确认|保存|上传|下载|发布|录制|暂停|停止|拨打|密码|验证码|edit|change|create|reset|enable|disable|start|stop|clear|cancel|accept|allow|authorize|verify|send|submit|pay|buy|purchase|delete|erase|remove|logout|sign.?out|register|login|confirm|save|upload|download|publish|password/i;
+const protectedAction = /同意|允许|编辑|修改|新建|创建|重置|启用|禁用|开启|关闭|删除|绑定|切换|清除|取消|授权|验证|发送|提交|支付|购买|付款|清空|移除|退出|登出|注销|注册|登录|确认|保存|上传|下载|发布|录制|暂停|停止|拨打|密码|验证码|edit|change|create|reset|enable|disable|start|stop|clear|cancel|accept|allow|authorize|verify|send|submit|pay|buy|purchase|delete|erase|remove|logout|sign.?out|register|login|confirm|save|upload|download|publish|password|转账|汇款|重新登录|sign.?in|log.?in|log.?out|transfer/i;
+export function isSafeLiveTabCaption(label: string): boolean {
+  return [...label].length <= 32 && label.trim() === label && /^[\p{L}\p{M}\p{N} &()（）/·_-]+$/u.test(label)
+    && /\p{L}/u.test(label) && !/\p{N}{4,}/u.test(label) && !protectedAction.test(label);
+}
 const pageName = /^(?:[\p{Script=Han}]{0,14}(?:列表|详情|中心|页面|设置|首页|帮助|记录|历史|分类|概览)|(?:[A-Za-z]+ ){0,3}(?:list|details|center|page|settings|home|help|history|overview))$/iu;
 
 export function isRecoveryNavigationLabel(label: string): boolean {
@@ -564,7 +571,8 @@ export const visualRequestSchema = z.strictObject({
   alertText: z.string().max(1200).optional(), buttons: z.array(z.string().max(150)).max(20).optional(),
   round: visualRound.optional(), resume: z.literal(true).optional(),
   previousOutcome: z.enum(['target-still-missing', 'alert-still-present', 'screen-changed', 'action-unavailable']).optional(),
-  navigationLabels: uniqueLabels(12, observedNavigationLabel).optional(),
+  navigationLabels: uniqueLabels(20, observedNavigationLabel)
+    .refine(labels => labels.filter(isLiveTabKey).length <= 8 && labels.filter(label => !isLiveTabKey(label)).length <= 12).optional(),
 }).superRefine((r, context) => {
   if (((r.round ?? 1) > 1) !== (r.previousOutcome !== undefined)) {
     context.addIssue({ code: 'custom', path: ['previousOutcome'], message: 'The next round requires the previous observation.' });

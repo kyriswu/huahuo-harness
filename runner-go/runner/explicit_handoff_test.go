@@ -3,7 +3,9 @@ package runner
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"huahuo.dev/harness/runner/protocol"
 )
@@ -35,7 +37,7 @@ func TestExplicitHandoffShowsOwnedOverlayAndReturnsToOriginalProof(t *testing.T)
 	e := Executor{Store: recoveryStore(t)}
 	report := e.explicitHandoffReporter(&j, step.ID)
 	read := func(want bool) {
-		got, err := explicitHandoffObserved(t.Context(), p, &j, step, report)
+		got, err := e.explicitHandoffObserved(t.Context(), p, &j, step, report)
 		if err != nil || got != want {
 			t.Fatalf("observed=%v err=%v", got, err)
 		}
@@ -200,5 +202,154 @@ func TestExplicitHandoffOperatorDecision(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type pasteHandoffPhone struct {
+	explicitHandoffPhone
+	denials int
+}
+
+func (p *pasteHandoffPhone) DeclinePaste(_ context.Context, app, text, label string) (bool, error) {
+	if app != fixtureApp || p.alert == nil || p.alert.Text != text || protocol.PasteDenial(text, p.alert.Buttons) != label {
+		return false, nil
+	}
+	p.denials++
+	p.alert = nil
+	return true, nil
+}
+
+func TestHandoffPasteDecisionAndOriginalCheckpoint(t *testing.T) {
+	for _, tc := range []struct {
+		name, choice string
+		matches      bool
+		wantDenials  int
+	}{
+		{"unspecified clipboard decision", "", false, 0},
+		{"allow never inferred", "允许粘贴", false, 0},
+		{"denial declared by this step", "不允许粘贴", false, 1},
+		{"modal is the expected result", "不允许粘贴", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := step("after-login", "handoff")
+			step.WaitMs = 60000
+			j := journal(step)
+			j.Assignment.Job.Recovery.MaxAttempts = 2
+			if tc.choice != "" {
+				j.Assignment.Job.Recovery.Alerts = []protocol.Alert{{StepID: step.ID, TextIncludes: "粘贴", ButtonLabel: tc.choice}}
+			}
+			target := &pasteHandoffPhone{}
+			target.foreground = fixtureApp
+			target.state = map[string]string{}
+			alert := &Alert{Text: "“演示应用”想从“私有设备名称”粘贴", Buttons: []string{"允许粘贴", "不允许粘贴"}, ContainsTarget: func(context.Context, protocol.Locator, *string) (bool, error) { return tc.matches, nil }}
+			target.alert = alert
+			e := Executor{Store: recoveryStore(t), Handoff: func(_ context.Context, _ string, mode string) (protocol.Handoff, int64, error) {
+				receipt, now := challengeReceipt(&j, mode)
+				return receipt, now, nil
+			}}
+			h, _ := challengeReceipt(&j, "open")
+			j.HandoffID, j.HandoffUntil = h.RequestID, time.Now().Add(time.Minute).UnixMilli()
+			report := e.explicitHandoffReporter(&j, step.ID)
+			read := func(want bool) {
+				t.Helper()
+				got, err := e.explicitHandoffObserved(t.Context(), target, &j, step, report)
+				if err != nil || got != want {
+					t.Fatal(got, err)
+				}
+			}
+			read(tc.matches)
+			if target.denials != tc.wantDenials || target.clicks != 0 {
+				t.Fatal("unexpected action", target.denials, target.clicks)
+			}
+			if tc.matches {
+				return
+			}
+			// If the device repeats the prompt after a lost reply or restart, ask once.
+			target.alert = alert
+			report = e.explicitHandoffReporter(&j, step.ID)
+			read(false)
+			read(false)
+			read(false)
+			if explicitHandoffOverlay(j.Events, step.ID) != overlayPaste || target.denials != tc.wantDenials {
+				t.Fatal(j.Events, target.denials)
+			}
+			target.alert = nil
+			read(false)
+			target.state[step.ID] = "visible"
+			read(true)
+			var notes, denialReceipts int
+			for _, event := range j.Events {
+				if event.Message == "已点按「不允许粘贴」，正在重新核对原目标。" {
+					denialReceipts++
+				}
+				if event.Message == overlayPaste {
+					notes++
+				}
+				if strings.Contains(event.Message, "私有设备名称") {
+					t.Fatal("private device identifier leaked")
+				}
+			}
+			if notes != 1 || denialReceipts != tc.wantDenials || j.Checkpoint != 0 || j.HandoffID != h.RequestID {
+				t.Fatal(j.Events, j.Checkpoint)
+			}
+		})
+	}
+}
+func TestHandoffDefersIncidentalUpdateWithoutPrewrittenRuleAcrossPlatforms(t *testing.T) {
+	for _, platform := range []string{protocol.IOS, protocol.Android} {
+		t.Run(platform, func(t *testing.T) {
+			step := step("open-history", "handoff")
+			step.WaitMs = 60000
+			j := journal(step)
+			j.Assignment.Job.Platform = platform
+			j.Assignment.Job.Recovery = protocol.Recovery{MaxAttempts: 2}
+			p := &explicitHandoffPhone{recoverySession: recoverySession{foreground: fixtureApp}}
+			p.state = map[string]string{}
+			p.alert = &Alert{Text: "发现新版本", Buttons: []string{"立即更新", "稍后"}, ContainsTarget: func(context.Context, protocol.Locator, *string) (bool, error) { return false, nil }}
+			e := Executor{Store: recoveryStore(t), Handoff: func(_ context.Context, _ string, mode string) (protocol.Handoff, int64, error) {
+				receipt, now := challengeReceipt(&j, mode)
+				return receipt, now, nil
+			}}
+			receipt, _ := challengeReceipt(&j, "open")
+			j.HandoffID, j.HandoffUntil = receipt.RequestID, time.Now().Add(time.Minute).UnixMilli()
+			got, err := e.explicitHandoffObserved(t.Context(), p, &j, step, e.explicitHandoffReporter(&j, step.ID))
+			if err != nil || got || p.clicks != 1 || j.Checkpoint != 0 {
+				t.Fatal(got, err, p.clicks, j.Checkpoint)
+			}
+		})
+	}
+}
+func TestSystemPermissionHintExposesOnlyPermissionAndKnownChoices(t *testing.T) {
+	a := Alert{Kind: "permission", Text: "是否允许私人账户访问麦克风？", Buttons: []string{"使用应用时允许", "仅此一次", "不允许"}}
+	if got := a.overlayHint(); got != "手机正在请求麦克风权限，可选「不允许」、「仅此一次」、「使用期间允许」。请按用例在手机上选择。" {
+		t.Fatal(got)
+	}
+	a.Buttons = []string{"private account / private message"}
+	if got := a.overlayHint(); got != "手机正在请求麦克风权限。请在手机上核对选项并按用例选择。" {
+		t.Fatal(got)
+	}
+}
+
+func TestOptionalDeferralPreservesCaseAndAmbiguousChoices(t *testing.T) {
+	step := step("history", "assertVisible")
+	for _, tc := range []struct {
+		title, goal string
+		buttons     []string
+		want        string
+	}{
+		{"发现新版本", "检查录音历史", []string{"更新", "稍后"}, "稍后"},
+		{"发现新版本", "验证版本升级提示", []string{"更新", "稍后"}, ""},
+		{"发现新版本", "", []string{"更新", "不再提示"}, ""},
+		{"发现新版本", "", []string{"更新", "稍后", "以后再说"}, ""},
+		{"更新应用将删除所有数据", "", []string{"更新", "稍后"}, ""},
+		{"允许应用读取位置？", "", []string{"允许", "稍后"}, ""},
+	} {
+		j := journal(step)
+		j.Assignment.Job.BusinessContext = &protocol.BusinessContext{Goal: tc.goal}
+		r := stepRecovery{journal: &j, step: step}
+		alert := &Alert{Text: tc.title, Buttons: tc.buttons}
+		if got := r.optionalDeferral(alert); got != tc.want {
+			t.Fatal(tc, got)
+		}
 	}
 }

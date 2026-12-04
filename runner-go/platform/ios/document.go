@@ -32,21 +32,22 @@ type DocumentScroller struct {
 }
 
 type docElement struct {
-	XMLName  xml.Name
-	Type     string       `xml:"type,attr"`
-	Visible  string       `xml:"visible,attr"`
-	Enabled  string       `xml:"enabled,attr"`
-	Selected string       `xml:"selected,attr"`
-	Bundle   string       `xml:"bundleId,attr"`
-	PID      int          `xml:"processId,attr"`
-	Name     string       `xml:"name,attr"`
-	Label    string       `xml:"label,attr"`
-	Value    string       `xml:"value,attr"`
-	X        string       `xml:"x,attr"`
-	Y        string       `xml:"y,attr"`
-	W        string       `xml:"width,attr"`
-	H        string       `xml:"height,attr"`
-	Children []docElement `xml:",any"`
+	XMLName    xml.Name
+	Type       string       `xml:"type,attr"`
+	Visible    string       `xml:"visible,attr"`
+	Enabled    string       `xml:"enabled,attr"`
+	Selected   string       `xml:"selected,attr"`
+	Accessible string       `xml:"accessible,attr"`
+	Bundle     string       `xml:"bundleId,attr"`
+	PID        int          `xml:"processId,attr"`
+	Name       string       `xml:"name,attr"`
+	Label      string       `xml:"label,attr"`
+	Value      string       `xml:"value,attr"`
+	X          string       `xml:"x,attr"`
+	Y          string       `xml:"y,attr"`
+	W          string       `xml:"width,attr"`
+	H          string       `xml:"height,attr"`
+	Children   []docElement `xml:",any"`
 }
 
 func (e *docElement) bounds() (image.Rectangle, bool) {

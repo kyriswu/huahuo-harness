@@ -162,7 +162,7 @@ func (p *handoffProgress) scrollDocument(ctx context.Context, s Session, j *Jour
 	if !stillOpen() {
 		return false
 	}
-	if done, err := explicitHandoffObserved(probe, s, j, step, nil); done || err != nil || probe.Err() != nil {
+	if done, err := (Executor{}).explicitHandoffObserved(probe, s, j, step, nil); done || err != nil || probe.Err() != nil {
 		return false
 	}
 	p.scrolls++
@@ -283,7 +283,7 @@ func (p *handoffProgress) check(ctx context.Context, e Executor, s Session, j *J
 	}
 	probe, stop := context.WithTimeout(deadline, 16*time.Second)
 	defer stop()
-	done, err := explicitHandoffObserved(probe, s, j, step, nil)
+	done, err := (Executor{}).explicitHandoffObserved(probe, s, j, step, nil)
 	if done || err != nil && !interruptedPageRead(err) || deadline.Err() != nil || time.Now().UnixMilli() >= j.HandoffUntil {
 		return nil
 	}

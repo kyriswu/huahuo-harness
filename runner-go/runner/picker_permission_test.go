@@ -33,7 +33,7 @@ func TestPickerPermissionProbeRequiresNativeOwnedPrompt(t *testing.T) {
 		p := &surfacePhone{}
 		p.foreground, p.pickerVisible, p.prompt = tc.foreground, tc.pickerVisible, tc.nativeTitle
 		p.alert = &Alert{Kind: tc.kind, Text: "允许读取照片吗？", Buttons: []string{"不允许", "允许"}}
-		done, err := challengeCleared(t.Context(), p, &j, true, nil)
+		done, err := challengeCleared(t.Context(), p, &j, true, nil, nil)
 		var challenge *HumanChallenge
 		permission := errors.As(err, &challenge) && challenge.Kind == "permission"
 		if done || permission != tc.wantPermission || p.picked != "" || p.clicks != 0 || len(p.taps) != 0 {

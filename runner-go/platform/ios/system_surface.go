@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"huahuo.dev/harness/runner/protocol"
 )
 
 const springBoard = "com.apple.springboard"
@@ -125,6 +127,10 @@ func (s *Session) subElements(ctx context.Context, ref, kind string) ([]string, 
 }
 
 func (s *Session) inspectPermission(ctx context.Context, app string) (systemPermission, error) {
+	return s.inspectNativePermission(ctx, app, permissionHeading)
+}
+
+func (s *Session) inspectNativePermission(ctx context.Context, app string, headingMatches func(string, string) bool) (systemPermission, error) {
 	var frame systemPermission
 	if app != s.appID {
 		return frame, nil
@@ -155,7 +161,7 @@ func (s *Session) inspectPermission(ctx context.Context, app string) (systemPerm
 		return frame, err
 	}
 	name, err := s.permissionName(ctx)
-	if err != nil || !permissionHeading(title, name) {
+	if err != nil || !headingMatches(title, name) {
 		return frame, err
 	}
 	buttons, err := s.subElements(ctx, ref, "XCUIElementTypeButton")
@@ -176,6 +182,28 @@ func (s *Session) inspectPermission(ctx context.Context, app string) (systemPerm
 	}
 	return systemPermission{ref: ref, title: title, buttons: buttons, labels: labels}, nil
 }
+
+// Match the trusted receiver at the start of the native title, never only
+// the source name. A generic WDA alert may belong to the app underneath.
+func (s *Session) DeclinePaste(ctx context.Context, app, expected, label string) (bool, error) {
+	frame, err := s.inspectNativePermission(ctx, app, func(title, name string) bool {
+		if name == "" || strings.ContainsAny(name, "\r\n“”「」\"") {
+			return false
+		}
+		for _, pair := range [][2]string{{"“", "”"}, {"「", "」"}, {"\"", "\""}} {
+			if strings.HasPrefix(title, pair[0]+name+pair[1]) {
+				return true
+			}
+		}
+		return false
+	})
+	if err != nil || frame.title == "" || label == "" || strings.TrimSpace(strings.SplitN(expected, "\n", 2)[0]) != frame.title || protocol.PasteDenial(frame.title, frame.labels) != label {
+		return false, err
+	}
+	_, err = s.elementCommand(ctx, http.MethodPost, frame.buttons[slices.Index(frame.labels, label)], "/click", map[string]any{})
+	return true, err
+}
+
 func (s *Session) PermissionDialog(ctx context.Context, app string) (string, []string, error) {
 	frame, err := s.inspectPermission(ctx, app)
 	return frame.title, frame.labels, err
