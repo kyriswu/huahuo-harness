@@ -6,15 +6,12 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"image"
 	"image/png"
 	"io"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
-
-	"huahuo.dev/harness/runner/internal/visibility"
 )
 
 const (
@@ -40,10 +37,6 @@ const huaHuoAppID = "com.hangzhouchuda.huahuoai"
 
 type Bounds struct {
 	Left, Top, Right, Bottom int
-}
-
-func (b Bounds) rect() image.Rectangle {
-	return image.Rectangle{Min: image.Pt(b.Left, b.Top), Max: image.Pt(b.Right, b.Bottom)}
 }
 
 type Node struct {
@@ -328,13 +321,7 @@ func parseHierarchy(output []byte) ([]Node, error) {
 			}
 			node.AvailableTab = explicitlyEnabled && unselected
 			node.selectedTab = explicitlyEnabled && node.selectedTab
-			// The dump supplies clipped display coordinates. Some hierarchies
-			// retain children entirely outside their window.
-			window := node.Bounds.rect()
-			if len(stack) > 1 {
-				window = nodes[stack[1]].Bounds.rect()
-			}
-			node.Visible = visibility.InWindow(node.Visible && boundsValid, node.Bounds.rect(), window)
+			node.Visible = node.Visible && boundsValid
 			stack = append(stack, len(nodes))
 			nodes = append(nodes, node)
 		case xml.EndElement:

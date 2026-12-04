@@ -39,6 +39,8 @@ func TestNativeVisibilityProofScope(t *testing.T) {
 		{"assertVisible", "assertVisible", true, "navigation"},
 		{"tap", "assertVisible", false, "proof"},
 		{"tap", "tap", false, "action"},
+		{"typeText", "assertVisible", false, "proof"},
+		{"typeText", "typeText", false, "action"},
 		{"assertText", "assertText", false, "proof"},
 		{"wait", "wait", false, "proof"},
 	} {

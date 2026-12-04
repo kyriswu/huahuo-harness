@@ -27,7 +27,7 @@ func (s iosSession) LiveNavigationTabs(ctx context.Context) (map[string]protocol
 }
 
 func (s *androidSession) ReadNavigationDestination(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
-	elements, _, err := s.readAssertionFrame(ctx, android.Locator{Using: target.Using, Value: target.Value}, true)
+	elements, _, err := s.readAssertionFrame(ctx, android.Locator{Using: target.Using, Value: target.Value}, navigationDestination)
 	return elements, err
 }
 

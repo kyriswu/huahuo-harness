@@ -5,26 +5,22 @@ import (
 	"encoding/xml"
 	"image"
 	"io"
-	"net/http"
 	"slices"
 	"strings"
+
+	"huahuo.dev/harness/runner/internal/visibility"
 )
 
-// ElementVisibility corroborates a disputed displayed flag for a single existing
-// element. Bind XCTest's hit test to its WDA identity, never to a caption,
-// sibling's coordinates, or a second match of the business locator.
-func (s *Session) ElementVisibility(ctx context.Context, ref string) (bool, image.Rectangle, image.Rectangle, error) {
-	var empty image.Rectangle
+// ConfirmElementVisibility corroborates a disputed displayed flag for an
+// element already resolved by the original locator.
+func (s *Session) ConfirmElementVisibility(ctx context.Context, ref string) (bool, error) {
 	if !resourcePattern.MatchString(ref) {
-		return false, empty, empty, nil
+		return false, nil
 	}
-	kindReply, err := s.elementCommand(ctx, http.MethodGet, ref, "/name", nil)
+	base := "/element/" + ref
+	kind, err := documentGet[string](ctx, s, base+"/name")
 	if err != nil {
-		return false, empty, empty, err
-	}
-	kind, err := decodeValue[string](kindReply)
-	if err != nil {
-		return false, empty, empty, err
+		return false, err
 	}
 	switch kind {
 	case "XCUIElementTypeImage", "XCUIElementTypeStaticText", "XCUIElementTypeButton",
@@ -32,28 +28,16 @@ func (s *Session) ElementVisibility(ctx context.Context, ref string) (bool, imag
 		"XCUIElementTypeTextView", "XCUIElementTypeSearchField", "XCUIElementTypeSwitch",
 		"XCUIElementTypeSlider", "XCUIElementTypeCell", "XCUIElementTypePicker":
 	default:
-		return false, empty, empty, nil
+		return false, nil
 	}
-	query := "type == '" + kind + "' AND accessible == 1 AND hittable == 1"
-	ids, err := s.FindAll(ctx, "-ios predicate string", query)
-	if err != nil || !slices.Contains(ids, ref) {
-		return false, empty, empty, err
-	}
-	readArea := func() (image.Rectangle, error) {
-		response, err := s.elementCommand(ctx, http.MethodGet, ref, "/rect", nil)
-		if err != nil {
-			return empty, err
-		}
-		geometry, err := decodeValue[docGeometry](response)
-		return geometry.rect(), err
-	}
-	area, err := readArea()
+	geometry, err := documentGet[docGeometry](ctx, s, base+"/rect")
+	area := geometry.rect()
 	if err != nil || area.Empty() {
-		return false, empty, empty, err
+		return false, err
 	}
 	source, err := s.HandoffSource(ctx)
 	if err != nil {
-		return false, empty, empty, err
+		return false, err
 	}
 	var name string
 	if target := s.targetName.Load(); target != nil {
@@ -61,16 +45,16 @@ func (s *Session) ElementVisibility(ctx context.Context, ref string) (bool, imag
 	}
 	window := unobstructedElementWindow(source, s.appID, name, kind, area)
 	if window.Empty() {
-		return false, area, window, nil
+		return false, nil
 	}
-	// Discard the frame if the underlying element disappeared or lost its hit
-	// point while the tree was being read.
-	ids, err = s.FindAll(ctx, "-ios predicate string", query)
+	// Confirm the same reference is still hittable after the hierarchy read.
+	query := "type == '" + kind + "' AND accessible == 1 AND hittable == 1"
+	ids, err := s.FindAll(ctx, "-ios predicate string", query)
 	if err != nil || !slices.Contains(ids, ref) {
-		return false, area, window, err
+		return false, err
 	}
-	current, err := readArea()
-	return current == area, area, window, err
+	current, err := documentGet[docGeometry](ctx, s, base+"/rect")
+	return visibility.InWindow(current.rect() == area, area, window), err
 }
 
 func unobstructedElementWindow(source, app, name, kind string, area image.Rectangle) image.Rectangle {
@@ -95,21 +79,22 @@ func unobstructedElementWindow(source, app, name, kind string, area image.Rectan
 	var window image.Rectangle
 	matches, windows := 0, 0
 	obstructed := false
-	var visit func(*docElement, image.Rectangle, int)
-	visit = func(n *docElement, viewport image.Rectangle, depth int) {
+	var visit func(*docElement, image.Rectangle, int, bool)
+	visit = func(n *docElement, viewport image.Rectangle, depth int, withinTarget bool) {
+		if obstructed {
+			return
+		}
 		if depth > 64 || n.XMLName.Local != n.Type || n.XMLName.Space != "" {
 			obstructed = true
 			return
 		}
-		if obstructed {
-			return
-		}
 		rect, valid := n.bounds()
-		if len(n.Children) > 0 && n.Visible != "true" {
+		isTarget := n.Type == kind && rect == area
+		if !isTarget && len(n.Children) > 0 && n.Visible != "true" {
 			// Hidden generic semantics groups can contain exposed children.
 			// A hidden window or actual control cannot attest its descendants.
 			if n.Type != "XCUIElementTypeOther" || n.Accessible != "false" || n.Enabled != "true" {
-				// Count co-located images even in a hidden branch so a sibling
+				// Count co-located controls even in a hidden branch so a sibling
 				// cannot supply window evidence for this element.
 				viewport = image.Rectangle{}
 			}
@@ -133,19 +118,13 @@ func unobstructedElementWindow(source, app, name, kind string, area image.Rectan
 			}
 		case "XCUIElementTypeScrollView", "XCUIElementTypeCollectionView", "XCUIElementTypeTable":
 			viewport = viewport.Intersect(rect)
-		case "XCUIElementTypeImage", "XCUIElementTypeStaticText", "XCUIElementTypeButton",
-			"XCUIElementTypeLink", "XCUIElementTypeTextField", "XCUIElementTypeSecureTextField",
-			"XCUIElementTypeTextView", "XCUIElementTypeSearchField", "XCUIElementTypeSwitch",
-			"XCUIElementTypeSlider", "XCUIElementTypeCell", "XCUIElementTypePicker":
-			if n.Type == kind && rect == area {
-				matches++
-				if n.Accessible == "true" && area.In(viewport) && len(n.Children) == 0 {
-					window = viewport
-				}
-				return
-			}
 		}
-		if !viewport.Empty() && n.Visible == "true" && len(n.Children) == 0 && rect.Overlaps(area) {
+		if isTarget {
+			matches++
+			if n.Accessible == "true" && area.In(viewport) {
+				window = viewport
+			}
+		} else if !withinTarget && n.Visible == "true" && len(n.Children) == 0 && rect.Intersect(viewport).Overlaps(area) {
 			// XCTest also lists background layout and scroll surfaces as
 			// leaves. Only tolerate unnamed layout underneath the target.
 			layout := n.Type == "XCUIElementTypeScrollView" || (n.Type == "XCUIElementTypeOther" && n.Accessible == "false")
@@ -154,10 +133,10 @@ func unobstructedElementWindow(source, app, name, kind string, area image.Rectan
 			}
 		}
 		for i := range n.Children {
-			visit(&n.Children[i], viewport, depth+1)
+			visit(&n.Children[i], viewport, depth+1, withinTarget || isTarget)
 		}
 	}
-	visit(&root, image.Rectangle{}, 0)
+	visit(&root, image.Rectangle{}, 0, false)
 	if matches != 1 || windows != 1 || obstructed {
 		return image.Rectangle{}
 	}

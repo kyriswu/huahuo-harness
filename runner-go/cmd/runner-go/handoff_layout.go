@@ -41,7 +41,7 @@ func (s *androidSession) ReadHandoffFrame(ctx context.Context, target protocol.L
 	if locked {
 		return nil, nil, runner.ErrSeparateObservation
 	}
-	elements, nodes, err := s.readAssertionFrame(ctx, locator, false)
+	elements, nodes, err := s.readAssertionFrame(ctx, locator, ordinaryAssertion)
 	if errors.Is(err, runner.ErrAppNotForeground) {
 		// The handoff can explicitly wait for a target inside a system dialog.
 		return nil, nil, runner.ErrSeparateObservation

@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"huahuo.dev/harness/runner/internal/visibility"
 	"huahuo.dev/harness/runner/platform/android"
 	"huahuo.dev/harness/runner/platform/ios"
 	"huahuo.dev/harness/runner/protocol"
@@ -235,29 +234,66 @@ func (session androidSession) StateMarkerFrame(ctx context.Context, targets []pr
 
 // ReadAssertion keeps the hierarchy local to this call, including every retry.
 func (session androidSession) ReadAssertion(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
-	elements, _, err := session.readAssertionFrame(ctx, android.Locator{Using: target.Using, Value: target.Value}, false)
+	elements, _, err := session.readAssertionFrame(ctx, android.Locator{Using: target.Using, Value: target.Value}, ordinaryAssertion)
 	return elements, err
 }
 
-func (session androidSession) readAssertionFrame(ctx context.Context, locator android.Locator, destination bool) ([]runner.Element, []android.Node, error) {
-	if android.NeedsExtendedUI(locator) {
-		return nil, nil, runner.ErrSeparateObservation
+type androidAssertionMode int
+
+const (
+	ordinaryAssertion androidAssertionMode = iota
+	navigationDestination
+	visibilityAssertion
+)
+
+func (session androidSession) ReadVisibleTarget(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
+	locator := android.Locator{Using: target.Using, Value: target.Value}
+	if !android.NeedsExtendedUI(locator) {
+		elements, _, err := session.readAssertionFrame(ctx, locator, visibilityAssertion)
+		// The runner has already given the normal dialog reader a chance to
+		// handle the prompt. Do not verify behind an unresolved surface.
+		if errors.Is(err, runner.ErrSeparateObservation) {
+			return nil, runner.ErrUIUnavailable
+		}
+		return elements, err
 	}
+	if err := session.prepareLocator(ctx, locator); err != nil {
+		return nil, mapAndroidReadError(err)
+	}
+	matches, err := session.Session.FindAll(ctx, session.appID, locator)
+	if err != nil {
+		return nil, mapAndroidReadError(err)
+	}
+	return androidAssertionElements(android.WithinAssertionWindow(nil, matches, session.appID)), nil
+}
+
+func (session androidSession) assertionHierarchy(ctx context.Context) ([]android.Node, error) {
 	nodes, err := session.Hierarchy(ctx, session.appID)
 	if err != nil {
-		return nil, nil, mapAndroidReadError(err)
+		return nil, mapAndroidReadError(err)
 	}
 	for _, n := range nodes {
 		if n.Visible && (android.PermissionController(n.PackageName) || n.ResourceID == "android:id/parentPanel") {
-			return nil, nil, runner.ErrSeparateObservation
+			return nil, runner.ErrSeparateObservation
 		}
 	}
 	locked, err := session.IsLocked(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if locked {
-		return nil, nil, runner.ErrUIUnavailable
+		return nil, runner.ErrUIUnavailable
+	}
+	return nodes, nil
+}
+
+func (session androidSession) readAssertionFrame(ctx context.Context, locator android.Locator, mode androidAssertionMode) ([]runner.Element, []android.Node, error) {
+	if android.NeedsExtendedUI(locator) {
+		return nil, nil, runner.ErrSeparateObservation
+	}
+	nodes, err := session.assertionHierarchy(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
 	matches, err := android.Match(nodes, session.appID, locator)
 	if err != nil {
@@ -268,14 +304,23 @@ func (session androidSession) readAssertionFrame(ctx context.Context, locator an
 			return []runner.Element{{Text: label, Visible: true}}, nodes, nil
 		}
 	}
-	if destination && len(matches) > 0 {
-		matches = android.ExcludeUnselectedTabs(nodes, session.appID, matches)
+	switch mode {
+	case navigationDestination:
+		if len(matches) > 0 {
+			matches = android.ExcludeUnselectedTabs(nodes, session.appID, matches)
+		}
+	case visibilityAssertion:
+		matches = android.WithinAssertionWindow(nodes, matches, session.appID)
 	}
+	return androidAssertionElements(matches), nodes, nil
+}
+
+func androidAssertionElements(matches []android.Node) []runner.Element {
 	result := make([]runner.Element, 0, len(matches))
 	for _, n := range matches {
 		result = append(result, runner.Element{Text: n.Text, Visible: n.Visible})
 	}
-	return result, nodes, nil
+	return result
 }
 
 func (session androidSession) Find(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
@@ -697,11 +742,10 @@ func (session iosSession) find(ctx context.Context, target protocol.Locator, ver
 			return nil, mapIOSReadError(err)
 		}
 		if !visible && verifyVisibility && len(refs) == 1 {
-			hit, area, viewport, err := session.ElementVisibility(ctx, ref)
+			visible, err = session.ConfirmElementVisibility(ctx, ref)
 			if err != nil {
 				return nil, mapIOSReadError(err)
 			}
-			visible = visibility.InWindow(hit, area, viewport)
 			if visible {
 				current, err := session.FindUnique(ctx, target.Using, target.Value)
 				if err != nil {
