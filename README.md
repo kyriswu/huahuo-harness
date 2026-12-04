@@ -10,7 +10,7 @@
 
 1. 在团队 Admin 打开「Runner 接入与更新」，点「复制给 Codex」。粘贴到**连接手机的 Mac** 上的 Codex。它会检查现有配置、补齐所选平台的工具，并在手机需要授权时提示。已配置的 Mac 添加下一台手机时复用同一入口。
 2. macOS 13 或更新版本在「Runner 接入与更新 → 下载或更新 Mac Runner」按芯片下载 .pkg。安装后打开一次「花火Harness」。新 Mac 在浏览器里用团队账号确认绑定一次，以后沿用本机身份。菜单栏图标显示状态，也可以从这里检查客户端更新。
-3. 推荐用数据线连接手机和 Mac。Android 开启 USB 调试，并在手机提示时允许这台 Mac。要使用无线时，让两者连到同一 Wi-Fi，在 Android 开启无线调试并按需配对。**iPhone 先在 Mac 安装并初始化与目标 iOS 兼容的完整 Xcode，选择该 Xcode 并确认 `xcrun --find devicectl` 成功。**完成信任、开启开发者模式，在访达启用 Wi-Fi 显示。让 Codex 核对团队签名的 WebDriverAgent（WDA）已装在目标 iPhone 上，并在本机设置中核对此设备的 WDA Bundle ID。
+3. 推荐用数据线连接手机和 Mac。Android 开启 USB 调试，并在手机提示时允许这台 Mac。要使用无线时，让两者连到同一 Wi-Fi，在 Android 开启无线调试并按需配对。**iPhone 最低支持 iOS 15，保留测试机当前系统。**Mac 复用完整 Xcode 的签名与构建工具：iOS 15/16 通过随包 go-ios 的旧协议接入，iOS 17 及以上使用 CoreDevice（`devicectl`）。完成信任，iOS 16 及以上按需开启开发者模式，在访达启用 Wi-Fi 显示。让 Codex 核对团队签名的 WebDriverAgent（WDA）已装在目标 iPhone 上，并在本机设置中核对此设备的 WDA Bundle ID。
 4. 在团队 Admin 的首页「Runner 与设备」按 Mac 名称找到节点及手机。点「准备设备」，等状态变为「可用」即可完成接入。若还要验证花火界面，在「发起测试」选这台手机，确认一条只读可见性检查并核对批次报告。
 
 Mac 菜单栏 Runner 的安装和更新见[桌面端说明](desktop/README.md)。Linux Android 容器及 CLI 部署见[Go Runner 说明](runner-go/README.md)。
@@ -42,7 +42,7 @@ npm run local
 
 Android 有线连接在手机上允许 USB 调试即可。选择无线时，首次配对请在同一 Wi-Fi 上使用无线调试。源码版可以用 `bash scripts/setup-mac-android.sh` 准备 ADB 和 AAPT2，随后执行 `source .harness/mac-android.env`。安装包自带的工具可直接用。普通控件通过系统树定位，Android XPath 和复杂 UiSelector 使用手机上的 UiAutomator2，整个用例由 Go 持有租约。要为新手机准备这两个辅助包，按「Runner 接入与更新」的接入说明操作。花火测试不申请定位权限。
 
-iPhone 首次连接请初始化与系统版本相容的 Xcode，在手机上确认信任和开发者模式，然后启用无线连接。已有团队签名 WDA 时，在桌面客户端为该手机填写实际的 `.xctrunner` Bundle ID。源码版也可运行 `bash scripts/setup-mac-ios.sh --connect <UDID> /绝对路径/WebDriverAgentRunner-Runner.app`。日常任务推荐保留数据线，也可使用已经配对的无线连接。
+iPhone 最低支持 iOS 15。首次连接复用完整 Xcode，保留手机系统并确认信任；iOS 16 及以上才有开发者模式开关。iOS 15/16 先挂载匹配的开发者镜像，由随包 go-ios 启动现有团队签名 WDA，无需让新版 Xcode 直接调试旧手机。不要因工具或模拟器不可用要求升级测试机。已有团队签名 WDA 时，在桌面客户端为该手机填写实际的 `.xctrunner` Bundle ID。源码版也可运行 `bash scripts/setup-mac-ios.sh --connect <UDID> /绝对路径/WebDriverAgentRunner-Runner.app`。日常任务推荐保留数据线，也可使用已经配对的无线连接。
 
 ### iPhone 无线启动 WDA 出现 74
 
@@ -76,7 +76,7 @@ Android 可在「发起测试」随用例添加 APK，也可在回归时选择�
 
 - **Android 在手机上下载**。填写 APK 的 HTTPS 下载地址、预期版本名和 SHA-256。Runner 用无线 ADB 打开手机浏览器，用户按 Android 提示下载并确认安装。Runner 读回花火的包名、版本和 APK 摘要，三项匹配后继续。花火装好后，Runner 核对构建和无线 ADB 连接。
 - **Android 由 Runner 安装**。同样填写下载链接、版本和 SHA-256。Runner 优先复用校验匹配的本地缓存，必要时下载并核对后通过 ADB 安装。下载中途断线且有可续传的分片时，Runner 会在原任务内自动重试一次。覆盖安装保留应用数据。API 显式设定 `clearData: true` 时，会在该批次首条可执行用例前清空应用数据。
-- **iOS TestFlight**。填写 Apple TestFlight 邀请链接、版本号和构建号。Runner 检查目标 iPhone 上的构建。需要安装时，Runner 用已准备好的 WebDriverAgent 打开邀请。WebDriverAgent 尚未就绪或无法建立会话时，Runner 会尝试用 Xcode 自带的 `devicectl device process openURL` 让 iPhone 打开链接。系统没能打开时，可在 iPhone 上手动打开任务详情里的链接。请在 TestFlight 中确认安装。Runner 检测到版本号和构建号都匹配后开始测试。指定旧版时，在 TestFlight 的历史构建中选择对应版本。
+- **iOS TestFlight**。填写 Apple TestFlight 邀请链接、版本号和构建号。Runner 检查目标 iPhone 上的构建。需要安装时，Runner 用已准备好的 WebDriverAgent 打开邀请。WebDriverAgent 尚未就绪或无法建立会话时，iOS 17 及以上的 Runner 会尝试用 Xcode 自带的 `devicectl device process openURL` 让 iPhone 打开链接。系统没能打开时，可在 iPhone 上手动打开任务详情里的链接。请在 TestFlight 中确认安装。Runner 检测到版本号和构建号都匹配后开始测试。指定旧版时，在 TestFlight 的历史构建中选择对应版本。
 
 Android 下载需在领取任务的 Mac 私有环境中用 `HARNESS_ANDROID_OSS_ALLOWED_ORIGINS` 填写受信 HTTPS 源。多个源用逗号分隔，填写协议、主机和非默认端口（如有）。Runner 下载短链接时，每一跳的 HTTPS 源都须在清单内。签名下载链接的有效期须覆盖任务排队和安装。安装进度会显示在设备状态和批次详情。等待期间，目标手机仍归该任务使用。手机在同一租约内重新连上后，Runner 会继续核对已经发起的安装，沿用原来的等待期限。开始用例前设备租约到期，后台会记录「安装准备中断」，设备重新连接后会复检。手机确认安装超时后，用例结束并显示「待人工确认安装」。报告保留实际原因，记录构建信息和摘要，隐藏下载地址。更新时请先更新后台，再更新各台 Mac 上的 Runner。
 
@@ -90,7 +90,7 @@ Mac Runner 运行期间使用系统 `caffeinate -i` 阻止空闲系统睡眠。�
 
 执行批次时，Runner 会在已核对身份的 Android 上尝试临时延长系统息屏时间至 60 分钟，电池供电也可用。遇到待核对操作，最多再保留 30 分钟的亮屏策略。Runner 写入前落盘原值，正常结束、取消或等待亮屏到期时恢复。设备断线时，原值保留到同一台手机重新连接后再恢复。系统或厂商策略可能限制实际息屏时间。Runner 监听本地设备的屏幕、锁屏变化，重新读取状态后以一次短 HTTP 请求通知云端。常规心跳负责节点存活，20 秒一次的状态核对补偿漏报，重新连接时重新读取。
 
-iPhone 通过 CoreDevice 监听锁定通知，并分别上报是否需要密码、开机后是否已解锁过。已运行的 WDA 会话可补充当前是否锁屏。iOS 自动锁定时长由系统设置管理。自动化会话丢失时，Runner 会在现有租约内尝试重建一次会话，核对前台 App 后从已确认的步骤继续。点击回执丢失时，只读核对点击后应当新出现的界面或文字，证据不足时进入人工核对。批次报告按用例保留步骤回执、恢复说明及执行期间观测到的锁屏和连接变化。
+iOS 17 及以上通过 CoreDevice 监听锁定通知，并分别上报是否需要密码、开机后是否已解锁过。iOS 15/16 使用周期核对和已运行的 WDA 会话补充当前是否锁屏；拿不到系统字段时报告未知。iOS 自动锁定时长由系统设置管理。自动化会话丢失时，Runner 会在现有租约内尝试重建一次会话，核对前台 App 后从已确认的步骤继续。点击回执丢失时，只读核对点击后应当新出现的界面或文字，证据不足时进入人工核对。批次报告按用例保留步骤回执、恢复说明及执行期间观测到的锁屏和连接变化。
 
 执行器重启后会重新上报设备，并使用原状态目录核对检查点。
 
@@ -172,3 +172,5 @@ kubectl -n "$HARNESS_NAMESPACE" rollout status deployment/huahuo-harness
 ### 花火 Auth 登录授权
 
 在统一中心的「用户与角色」按环境设置「允许登录」或「禁止登录」，并按需为同事覆盖默认设置。允许登录的成员使用相同的 Harness 功能。业务角色目录地址为 `/api/harness/v1/roles`，登录与后续网页请求都会核对当前授权。Runner 与服务端 API 的机器凭据沿用各自的设置。
+
+旧系统接入的实现边界、依据及实机验证范围见 [iOS 15 最低版本与旧协议接入](docs/ios-legacy-support.md)。

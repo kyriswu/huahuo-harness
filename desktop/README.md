@@ -23,3 +23,7 @@ desktop/scripts/publish-preview.sh .harness VERSION /path/to/platform-tools/adb 
 命令为 Apple 芯片与 Intel 分别构建，逐包校验安装目标、启动项、可执行架构及哈希。发布器和后台应设置相同的 HARNESS_DESKTOP_RELEASE_DIR，默认使用后台数据库旁边的 desktop-previews。每个芯片只有一个当前版本，预览包仅向已登录的操作者提供。替换完成后回收旧包。安装包内含一个执行器、ADB、AAPT2 和 Android 控件查询所用辅助包。
 
 访达中的名字是「花火Harness」。应用的稳定磁盘位置是 ~/Applications/花火 Runner.app，沿用原有包标识和安装位置。
+
+## iOS 15/16 设备
+
+最低支持 iOS 15，保留测试手机当前系统。iOS 15/16 使用安装包内固定版本 go-ios 的旧协议，按 UDID 发现、读应用清单并启动已有团队签名 WDA；iOS 17 及以上沿用 CoreDevice。iOS 15 不要求开发者模式开关。打包前运行 `bash scripts/setup-ios-legacy-tool.sh`，或指定 `HARNESS_IOS_LEGACY_TOOL`，打包脚本将工具和许可证一起放入 Runner。为所选旧手机按接入说明准备匹配的开发者镜像。模拟器不可用不要求升级真机；没有 iOS 15 真机时明确保留实机验证缺口。

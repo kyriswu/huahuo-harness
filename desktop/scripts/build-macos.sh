@@ -25,6 +25,11 @@ done
 runner=$(cd "$(dirname "$runner")" && printf '%s/%s\n' "$(pwd -P)" "$(basename "$runner")")
 adb=$(cd "$(dirname "$adb")" && printf '%s/%s\n' "$(pwd -P)" "$(basename "$adb")")
 desktop=$(cd "$(dirname "$0")/.." && pwd -P)
+legacy_ios=${HARNESS_IOS_LEGACY_TOOL:-"$desktop/../.harness/tools/go-ios-v1.3.2/ios"}
+if [ ! -x "$legacy_ios" ] || [ ! -f "$(dirname "$legacy_ios")/LICENSE" ]; then
+  printf '%s\n' 'Prepare pinned go-ios v1.3.2 with bash scripts/setup-ios-legacy-tool.sh; set HARNESS_IOS_LEGACY_TOOL for a custom path.' >&2
+  exit 2
+fi
 assembly=$(mktemp -d "${TMPDIR:-/tmp}/huahuo-runner-package.XXXXXX")
 trap 'rm -rf "$assembly"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -85,6 +90,8 @@ done
 copy_arch "$runner" "$bundle/MacOS/HuahuoRunner"
 sips -z 72 72 "$desktop/assets/MenuTemplate.png" --out "$bundle/Resources/MenuTemplate.png" >/dev/null
 copy_arch "$adb" "$bundle/Resources/bin/adb"
+copy_arch "$legacy_ios" "$bundle/Resources/bin/ios"
+install -m 0644 "$(dirname "$legacy_ios")/LICENSE" "$bundle/Resources/go-ios-LICENSE.txt"
 copy_arch "$aapt2" "$bundle/Resources/bin/aapt2"
 install -m 0644 "$(dirname "$aapt2")/NOTICE.txt" "$bundle/Resources/Android-build-tools-NOTICE.txt"
 if [ -f "$(dirname "$adb")/NOTICE.txt" ]; then
@@ -109,11 +116,11 @@ elif [ -n "${HARNESS_DESKTOP_SIGN_TEAM_ID:-}" ]; then
   plutil -insert HHUpdateTeam -string "$HARNESS_DESKTOP_SIGN_TEAM_ID" "$bundle/Info.plist"
 fi
 plutil -lint "$bundle/Info.plist"
-for binary in "$bundle/MacOS/HuahuoRunner" "$bundle/Resources/bin/adb" "$bundle/Resources/bin/aapt2"; do
+for binary in "$bundle/MacOS/HuahuoRunner" "$bundle/Resources/bin/adb" "$bundle/Resources/bin/aapt2" "$bundle/Resources/bin/ios"; do
   lipo -verify_arch "$macho_arch" "$binary"
 done
 if [ -n "${HARNESS_DESKTOP_APP_SIGN_IDENTITY:-}" ]; then
-  for binary in "$bundle/Resources/bin/adb" "$bundle/Resources/bin/aapt2" "$app"; do
+  for binary in "$bundle/Resources/bin/adb" "$bundle/Resources/bin/aapt2" "$bundle/Resources/bin/ios" "$app"; do
     codesign --force --options runtime --timestamp --sign "$HARNESS_DESKTOP_APP_SIGN_IDENTITY" "$binary"
   done
 else

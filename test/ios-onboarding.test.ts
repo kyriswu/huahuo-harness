@@ -33,6 +33,12 @@ test('the iPhone setup option copies a wired first-use checklist with a real win
   assert.equal(elements['mac-setup-status'].textContent, '');
   assert.equal(elements['mac-setup-ios-note'].hidden, false);
   await listeners.get('copy-mac-setup:click')!();
+  for (const prompt of copied) {
+    assert.match(prompt, /最低支持 iOS 15/);
+    assert.match(prompt, /保留.*系统/);
+    assert.match(prompt, /不要.*升级/);
+  }
+  assert.match(macSetupGuide, /iOS 15\/16/);
   assert.match(copied[1], /描述文件/);
   assert.match(copied[1], /XCTest/);
   const recoverySection = 'XCTest 测试连接未建立（74）';

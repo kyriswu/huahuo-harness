@@ -36,13 +36,18 @@ export const macSetupGuide = `# 在 Mac 上接入花火测试手机
 
 ## 接 iPhone
 
-- 在首次接 iPhone 的 Mac 上核对完整 Xcode：运行 xcodebuild -version、xcodebuild -checkFirstLaunchStatus 和 xcrun --find devicectl。若缺少，使用团队现有渠道或 Mac App Store 安装兼容版本，打开并完成首次初始化。在 Xcode 的 Settings → Locations 选择该版本的 Command Line Tools。已有正常配置的 Mac 直接复用。
-- 首次接入建议用数据线。解锁 iPhone，若手机弹出「信任此电脑」，请确认这台 Mac。按系统提示启用「设置 → 隐私与安全性 → 开发者模式」。用 xcrun devicectl list devices 核对手机，再用 xcrun devicectl device info details --device <UDID> 核实已配对且实际走 USB。同一台 Mac 接多台 iPhone 时，后续命令均使用这台手机的 UDID。
+最低支持 iOS 15。保留测试机当前系统，不得因 Xcode、devicectl 或模拟器不支持而要求升级手机。没有 iOS 15 真机时，用协议夹具覆盖并明确尚未实机验证；模拟器不可用不影响已连接真机的验证。iOS 15/16 走随包 go-ios v1.3.2 的 lockdown / XCTest 旧协议；iOS 17 及以上沿用 CoreDevice。两条路径共用原 Mac 绑定和手机 UDID，不能把旧系统的 unsupported 当作未信任或反复要求重新配对。
+
+旧协议工具位于「花火 Runner.app/Contents/Resources/bin/ios」。源码版仅在所选手机需要时运行 bash scripts/setup-ios-legacy-tool.sh，并按输出设置 HARNESS_IOS_LEGACY_TOOL。工具来自固定版本的官方发布并校验 SHA-256。日常运行不自动下载开发者镜像或改变系统。
+
+- 在首次接 iPhone 的 Mac 上核对完整 Xcode：运行 xcodebuild -version 和 xcodebuild -checkFirstLaunchStatus；仅 iOS 17 及以上要求 xcrun --find devicectl。若缺少，使用团队现有渠道或 Mac App Store 安装兼容版本，打开并完成首次初始化。在 Xcode 的 Settings → Locations 选择该版本的 Command Line Tools。已有正常配置的 Mac 直接复用。
+- 首次接入建议用数据线。解锁 iPhone，若手机弹出「信任此电脑」，请确认这台 Mac。iOS 16 及以上按系统提示启用「设置 → 隐私与安全性 → 开发者模式」；iOS 15 没有该开关，不要求查找。iOS 17 及以上用 xcrun devicectl list devices 和 device info details 核对；iOS 15/16 用随包 ios list，再执行 ios lockdown get --udid=<UDID> 核对已信任的会话、机型和系统，用系统 usbmuxd 清单核对该 UDID 的 USB 连接。同一台 Mac 接多台 iPhone 时，后续命令均使用这台手机的 UDID。
+- iOS 15/16 首次调试需挂载与手机系统对应的 Apple 开发者镜像。先复用本机已有镜像；缺少时仅为这台手机执行随包 ios image auto --udid=<UDID> --basedir=<本机镜像目录>，或 ios image mount --udid=<UDID> --path=<已有镜像路径>。挂载调试镜像不升级手机系统。
 - 选择无线连接时，让两台设备连上同一个可互通的 Wi-Fi。已通过 Wi-Fi 配对的 iPhone 可直接接入。首次启用无线连接时，在访达该 iPhone 的「通用」勾选「连接到 Wi-Fi 时显示此 iPhone」并点「应用」，拔线后确认设备仍然在线。
-- 核对手机上已安装团队签名的 WebDriverAgent（WDA，iPhone 测试助手）和要测的 App。用 xcrun devicectl device info apps --device <UDID> --bundle-id <BUNDLE_ID> 查询各自的安装情况。待测 App 缺失时，沿用团队提供的构建或已有 TestFlight 链接。
+- 核对手机上已安装团队签名的 WebDriverAgent（WDA，iPhone 测试助手）和要测的 App。iOS 17 及以上用 xcrun devicectl device info apps --device <UDID> --bundle-id <BUNDLE_ID> 查询；iOS 15/16 用随包 ios apps --all --udid=<UDID>，仅核对目标 Bundle ID 的实际安装版本。待测 App 缺失时，沿用团队提供的构建或已有 TestFlight 链接。
 - 新机缺 WDA 时，先查现有 WDA 安装包的签名与内嵌开发描述文件（embedded.mobileprovision）。Apple 为当前开发团队生成这份文件，规定该构建能装到哪些设备。若没有覆盖这台手机，用 Xcode 已登录的团队和现有 WDA 工程为该设备重新签名。Xcode 明确提示设备尚未登记时，核对机型和 UDID，经同事确认后登记这台 iPhone，并核验新描述文件包含它。登记使用团队现有的测试设备名额。若当前团队权限不足，请给维护人看 Xcode 的具体报错。
-- 用 xcrun devicectl device install app --device <UDID> <本机的WDA.app路径> 安装签过名的构建，并查回实际安装的 .xctrunner 标识。在本机私有配置的 iosManagedWDA 对象中，以这台手机的 UDID 为键保存 bundleId。如果这份签名 .app 会留在 Mac 上，同时将绝对路径写入 signedAppPath，供缺包时自动补装。用权限 0600 的临时文件在同一目录原子替换，保留其他手机和节点字段。Runner 在任务空闲后重新读取配置。
-- 发起一次读取目标 App 窗口的检查。如果弹出 XCTest 或 UI 自动化授权，在手机上确认并按系统提示输入锁屏密码。处理完后核对原检查，必要时再发起一次读窗。连接拒绝先核对 WDA 是否安装、是否绑定到这台手机。
+- WDA 和待测 App 的 MinimumOSVersion 必须不高于手机系统；需要覆盖 iOS 15 时，WDA 构建设置 IPHONEOS_DEPLOYMENT_TARGET=15.0，并核对嵌入的 XCTest 框架也兼容目标系统，保留最低系统的 API 可用性检查。优先复用团队已有的兼容签名构建，单改部署版本不代表运行时兼容。iOS 17 及以上用 xcrun devicectl device install app --device <UDID> <本机的WDA.app路径>，iOS 15/16 用随包 ios install --udid=<UDID> --path=<本机的WDA.app路径> 安装签过名的构建，并查回实际安装的 .xctrunner 标识。在本机私有配置的 iosManagedWDA 对象中，以这台手机的 UDID 为键保存 bundleId。如果这份签名 .app 会留在 Mac 上，同时将绝对路径写入 signedAppPath，供缺包时自动补装。用权限 0600 的临时文件在同一目录原子替换，保留其他手机和节点字段。Runner 在任务空闲后重新读取配置。
+- 发起一次读取目标 App 窗口的检查。如果弹出 XCTest 或 UI 自动化授权，在手机上确认并按系统提示输入锁屏密码。处理完后核对原检查，必要时再发起一次读窗。连接拒绝先核对 WDA 是否安装、是否绑定到这台手机。iOS 15/16 由 Runner 用随包工具启动 XCTest，并按 UDID 通过 usbmuxd 读取 WDA；不依赖新版 Xcode 的真机调试，也不使用未核实归属的本机 8100 端口。
 
 ### XCTest 测试连接未建立（74）
 

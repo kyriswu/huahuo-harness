@@ -1,0 +1,28 @@
+# iOS 15 最低版本与旧协议接入
+
+2026-12-04：支持边界为 iOS 15 及以上。保留测试机原系统，不以工具、模拟器或缺少旧系统设备为由要求升级手机。
+
+## 运行路径
+
+iOS 15/16 使用固定版本 go-ios v1.3.2 的 lockdown、installation proxy 和旧 XCTest 协议。iOS 17 及以上保留 CoreDevice 路径。Xcode 继续负责现有签名与构建工具；更改 Harness 不会改变 Apple 对 Xcode 真机调试的兼容范围。
+
+Runner 从已信任的 lockdown 会话读取 UDID、机型、系统和应用构建。未信任的显示信息只可上报 unauthorized。WDA HTTP 每次连接都从系统 usbmuxd 清单重新解析目标 UDID 与 DeviceID，然后直连手机 8100；不开放主机监听端口。身份冲突、请求的传输方式不存在、WDA Bundle ID 不匹配时拒绝继续。外部工具只继承最小环境，不能继承 Harness 凭据或隐式 GO_IOS 路由配置。
+
+旧设备先按接入说明准备对应的开发者镜像和兼容的团队签名 WDA。日常任务不自动下载镜像、升级系统或重新签名。WDA 缺包才按所选设备安装；只改 IPHONEOS_DEPLOYMENT_TARGET 不保证嵌入的 XCTest 框架兼容旧系统。
+
+锁屏状态在没有会话时可以未知，活动 WDA 会话与周期核对负责补充。iOS 15 没有开发者模式开关；iOS 16 及以上按需开启。旧系统的 TestFlight 链接自动打开不作保证，保留人工确认和安装版本核对。
+
+## 依据
+
+- [Apple Xcode 兼容表](https://developer.apple.com/xcode/system-requirements/)：当前 Xcode 27.2 的真机调试从 iOS 17 起。
+- [go-ios v1.3.2 XCTest 分派](https://github.com/danielpaulus/go-ios/blob/v1.3.2/ios/testmanagerd/xcuitestrunner.go)：iOS 17 之前走旧协议。
+- [已信任的 lockdown 查询](https://github.com/danielpaulus/go-ios/blob/v1.3.2/cmd_device_diagnostics.go)：lockdown get 使用 ConnectLockdownWithSession。
+- [官方固定版本发布](https://github.com/danielpaulus/go-ios/releases/tag/v1.3.2)：Mac 通用二进制和 LICENSE 由准备脚本校验固定 SHA-256；随包分发 MIT 许可证。
+
+## 验证
+
+自动测试覆盖 iOS 15/16 版本边界、未信任状态、清单身份冲突、多手机同端口、指定 USB/无线传输、WDA Bundle ID、应用版本、输出限制、环境凭据隔离和启动超时/取消清理。
+
+2026-12-04 10:44（Asia/Shanghai），修改后的生产代码在“叉艾斯”（iPhone11,6，iOS 16.0）上经 USB 启动已有签名 WDA，确认花火 App（com.hangzhouchuda.huahuoai，0.1.0 / 202612032131）位于前台，读到一个可见 XCUIElementTypeWindow，读后再次核对仍为 wired。
+
+没有 iOS 15 真机，iOS 15 只完成协议夹具和边界测试；尚不能宣称 iOS 15 真机通过。没有为本次验证启动模拟器或改变手机系统。本机读窗成功和团队后台可用状态是两项独立验收，后台需在运行新版 Runner 后按 Mac 名称核对。

@@ -35,7 +35,7 @@ desktop/scripts/build-macos.sh "$BUILD_DIR" 0.1.0 "$BUILD_DIR/runner-go" "$ADB_B
 
 Android 用数据线时开启「USB 调试」，在手机上确认 Mac 的授权请求。选择无线连接时，在手机「无线调试」页面显示配对地址和配对码后，打开菜单栏的配对功能。Runner 会记住已通过身份核对的无线设备，并在同一设备重新广播时尝试重连。已配对且有固定地址的设备也可以在私有配置中用 `androidWirelessPairs` 指定 `hardwareHash` 和 `endpoint`。
 
-iOS 首次接入先安装并初始化与目标 iOS 兼容的完整 Xcode，选择该 Xcode 后确认 `xcrun --find devicectl` 成功。完成 iPhone 信任、配对和开发者模式，为目标 iPhone 准备签名有效的团队 WDA。使用无线连接时，在访达启用 Wi-Fi 显示。要让 Runner 自动启动手机上已安装的 WDA，在「本机设置与设备连接」为该设备填写实际的 `.xctrunner` Bundle ID。已运行的 WDA 也可配置对应端点。TestFlight 指定构建由 Runner 在任务中核对版本号和构建号。
+iOS 最低支持 15，保留手机系统。Mac 复用完整 Xcode 的签名工具；iOS 15/16 使用随包 go-ios v1.3.2 的 lockdown / XCTest 旧协议，iOS 17 及以上使用 CoreDevice（`xcrun --find devicectl`）。iOS 15 不要求开发者模式开关，iOS 16 及以上才按需开启。完成 iPhone 信任、配对，为目标 iPhone 准备签名有效的团队 WDA。使用无线连接时，在访达启用 Wi-Fi 显示。要让 Runner 自动启动手机上已安装的 WDA，在「本机设置与设备连接」为该设备填写实际的 `.xctrunner` Bundle ID。iOS 17 及以上已运行的 WDA 也可配置对应端点；iOS 15/16 只使用 Runner 按 UDID 绑定的 usbmuxd 通道，不配置通用 localhost:8100 地址。旧设备先准备匹配的开发者镜像，运行时不自动下载或改变系统。源码版用 `bash scripts/setup-ios-legacy-tool.sh` 按需准备工具，并按输出设置 `HARNESS_IOS_LEGACY_TOOL`。TestFlight 指定构建由 Runner 在任务中核对版本号和构建号。
 
 macOS 执行器领取任务、运行和等待人工时都持有系统的空闲睡眠断言，显示器可自然熄屏。执行器退出时断言释放，重启时重新申请。纯 Go 的 Mac 构建及原生接口不可用时会调用系统自带的 `caffeinate`。合盖、系统强制睡眠、关机及网络中断会使节点离线。
 
@@ -43,7 +43,7 @@ Android 在线包的可信来源可在「本机设置 → Android 测试包下�
 
 ### iPhone 在 XCTest 握手时退出 74
 
-看到 `The test runner exited with code 74 before establishing connection` 时，记下失败时间和用例运行编号。用同一份已签名 WDA 重试一次无线只读检查。仍失败时，接上数据线，确认 CoreDevice 的 `transportType` 为 `wired`，用同一份 WDA 跑通相同检查。拔线后确认变为 `localNetwork`，在后台再跑一次。可用 `xcrun devicectl device info details --device "$IPHONE_UDID" --quiet --timeout 8 --json-output -` 核对传输方式。
+看到 `The test runner exited with code 74 before establishing connection` 时，记下失败时间和用例运行编号。用同一份已签名 WDA 重试一次无线只读检查。仍失败时，接上数据线，iOS 17 及以上确认 CoreDevice 的 `transportType` 为 `wired`，用同一份 WDA 跑通相同检查。拔线后确认变为 `localNetwork`，在后台再跑一次。可用 `xcrun devicectl device info details --device "$IPHONE_UDID" --quiet --timeout 8 --json-output -` 核对传输方式。
 
 这条恢复路径已在 iPhone 11、iOS 18.3.1 上验证。若需要定位复发，保留失败和成功各一次的 Xcode 测试结果。根据同一轮的时间、会话 ID 和测试进程 PID，对照手机的 `testmanagerd`、WDA 测试进程和 Mac 的 `xcodebuild`。记录是否收到测试进程连接、何时开始交接 IDE 通道，以及 WDA 是否在 8100 端口就绪。若有线也失败，请一并提供有线那轮的原始错误。
 
@@ -67,3 +67,7 @@ docker exec huahuo-go-runner runner-go devices
 ```
 
 容器和测试机之间必须有可达的网络路由。使用 Tailscale 等子网路由时，可以指定手机的地址和调试端口连接。设备发现取决于网络是否透传 mDNS，配对仍遵循 Android 的授权流程。
+
+### iOS 15/16 验证范围
+
+iOS 15/16 的设备、应用清单和 XCTest 启动使用固定版本 go-ios；HTTP 请求每次从系统 usbmuxd 清单解析目标 UDID 和当前 DeviceID，不打开共享主机端口。传输缺失或身份冲突即失败。iOS 15 的协议和版本边界由自动测试覆盖，实机仍需单独验证。iOS 16.0 已在有线真机上读到花火 App 窗口。模拟器不可用或缺少旧系统真机时应报告验证缺口，不要求升级测试机。
