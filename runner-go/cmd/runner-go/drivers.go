@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"huahuo.dev/harness/runner/internal/visibility"
 	"huahuo.dev/harness/runner/platform/android"
 	"huahuo.dev/harness/runner/platform/ios"
 	"huahuo.dev/harness/runner/protocol"
@@ -681,6 +682,10 @@ func (session iosSession) Tap(ctx context.Context, ref string) error {
 }
 
 func (session iosSession) Find(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
+	return session.find(ctx, target, false)
+}
+
+func (session iosSession) find(ctx context.Context, target protocol.Locator, verifyVisibility bool) ([]runner.Element, error) {
 	refs, err := session.FindAll(ctx, target.Using, target.Value)
 	if err != nil {
 		return nil, mapIOSReadError(err)
@@ -690,6 +695,20 @@ func (session iosSession) Find(ctx context.Context, target protocol.Locator) ([]
 		visible, err := session.Displayed(ctx, ref)
 		if err != nil {
 			return nil, mapIOSReadError(err)
+		}
+		if !visible && verifyVisibility && len(refs) == 1 {
+			hit, area, viewport, err := session.ImageVisibility(ctx, ref)
+			if err != nil {
+				return nil, mapIOSReadError(err)
+			}
+			visible = visibility.InWindow(hit, area, viewport)
+			if visible {
+				current, err := session.FindUnique(ctx, target.Using, target.Value)
+				if err != nil {
+					return nil, mapIOSReadError(err)
+				}
+				visible = current == ref
+			}
 		}
 		if visible {
 			text, err := session.Text(ctx, ref)

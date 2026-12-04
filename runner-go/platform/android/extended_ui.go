@@ -737,7 +737,7 @@ func (s *Session) extendedMatches(ctx context.Context, app string, l Locator) ([
 		if err := s.readHelper(ctx, "GET", base+"/text", nil, &node.Text); err != nil {
 			return nil, err
 		}
-		if node.Visible {
+		if node.Visible && !node.Bounds.rect().Empty() {
 			nodes = append(nodes, node)
 		}
 	}

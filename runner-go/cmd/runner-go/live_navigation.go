@@ -32,7 +32,15 @@ func (s *androidSession) ReadNavigationDestination(ctx context.Context, target p
 }
 
 func (s iosSession) ReadProofTarget(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
-	elements, err := s.Find(ctx, target)
+	return s.readProofTarget(ctx, target, false)
+}
+
+func (s iosSession) ReadVisibleTarget(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
+	return s.readProofTarget(ctx, target, true)
+}
+
+func (s iosSession) readProofTarget(ctx context.Context, target protocol.Locator, verifyVisibility bool) ([]runner.Element, error) {
+	elements, err := s.find(ctx, target, verifyVisibility)
 	if err != nil || len(elements) != 0 {
 		return elements, err
 	}

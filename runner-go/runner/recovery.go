@@ -163,16 +163,16 @@ type proofTargetReader interface {
 
 type proofTargetSession struct {
 	Session
-	reader proofTargetReader
+	read func(context.Context, protocol.Locator) ([]Element, error)
 }
 
 func (s proofTargetSession) Find(ctx context.Context, l protocol.Locator) ([]Element, error) {
-	return s.reader.ReadProofTarget(ctx, l)
+	return s.read(ctx, l)
 }
 
 func proofSession(s Session) Session {
 	if reader, ok := s.(proofTargetReader); ok {
-		return proofTargetSession{s, reader}
+		return proofTargetSession{s, reader.ReadProofTarget}
 	}
 	return s
 }
@@ -180,6 +180,19 @@ func proofSession(s Session) Session {
 func (r stepRecovery) goalSession() Session {
 	if reader, ok := r.session.(destinationReader); ok && r.liveNavigationEnabled() {
 		return destinationSession{r.session, reader}
+	}
+	// Only a directly assigned visibility assertion may use alternate native
+	// evidence. Keep action receipts and navigation destinations on their
+	// original, stricter readers.
+	if r.step.Action == "assertVisible" && r.journal.Checkpoint >= 0 && r.journal.Checkpoint < len(r.journal.Assignment.Job.Steps) {
+		assigned := r.journal.Assignment.Job.Steps[r.journal.Checkpoint]
+		if assigned.ID == r.step.ID && assigned.Action == r.step.Action && assigned.Target == r.step.Target {
+			if reader, ok := r.session.(interface {
+				ReadVisibleTarget(context.Context, protocol.Locator) ([]Element, error)
+			}); ok {
+				return proofTargetSession{r.session, reader.ReadVisibleTarget}
+			}
+		}
 	}
 	if r.step.ReadOnlyNavigationCheckpoint() {
 		return proofSession(r.session)
