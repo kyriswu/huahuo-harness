@@ -334,7 +334,9 @@ func (s Service) executeAssignment(leaseCtx context.Context, j Journal, device p
 						return protocol.Handoff{}, 0, err
 					}
 				} else if j.PausedFor == "locked" && (mode == "observe" || screen != nil && screen.Lock == "unlocked") {
-					if err := s.checkpointRestored(&j, false); err != nil {
+					// This handoff is still observing the same live session.
+					j.PausedFor = ""
+					if err := (Executor{Store: s.Store}).append(&j, "recovery", step, unlockedCheckpointMessage, false); err != nil {
 						return protocol.Handoff{}, 0, err
 					}
 				}
@@ -428,9 +430,39 @@ func (s Service) executeAssignment(leaseCtx context.Context, j Journal, device p
 		reopener, canReopen := driver.(SessionReopener)
 		if resume && j.SessionID != "" && canReopen {
 			openStage = "reopen"
-			session, err = reopener.Reopen(leaseCtx, device, job.AppID, j.SessionID)
+		}
+		open := func(ctx context.Context) (Session, error) {
+			if openStage == "reopen" {
+				return reopener.Reopen(ctx, device, job.AppID, j.SessionID)
+			}
+			return driver.Open(ctx, device, job.AppID, !resume && windowMode == "" && j.PausedFor != "window")
+		}
+		if j.PausedFor == "window" {
+			executor.Publish(j.Events)
+			if result := expiredWindowRecovery(&j); result != nil {
+				return finish(result)
+			}
+			var stop context.CancelFunc
+			session, stop, err = openRecoveredWindow(leaseCtx, j.WindowRecoveryUntil, job.AppID, open)
+			if err == nil {
+				defer stop() // WDA's process context remains valid through cleanup.
+				j.PausedFor = ""
+				if saveErr := executor.append(&j, "recovery", stepID, windowRestoredMessage, false); saveErr != nil {
+					closeWindowSession(session)
+					return j, saveErr
+				}
+			} else if leaseCtx.Err() == nil {
+				if result := expiredWindowRecovery(&j); result != nil {
+					return finish(result)
+				}
+				if errors.Is(err, ErrSessionLost) || errors.Is(err, ErrDeviceDisconnected) || transientIOError(err) {
+					// Refresh inventory and the grant before the next route attempt.
+					_ = wait(leaseCtx, time.Second)
+					return j, nil
+				}
+			}
 		} else {
-			session, err = driver.Open(leaseCtx, device, job.AppID, !resume && windowMode == "")
+			session, err = open(leaseCtx)
 		}
 		if err != nil {
 			if leaseCtx.Err() != nil {
@@ -537,6 +569,11 @@ func (s Service) executeAssignment(leaseCtx context.Context, j Journal, device p
 		if result != nil && (result.Verdict == "blocked" || result.Verdict == "failed" || result.Verdict == "inconclusive") && readOnlyCheckpoint(&j) &&
 			leaseCtx.Err() == nil && s.currentScreenLocked(leaseCtx, driver, device) {
 			return pause("locked")
+		}
+		if errors.Is(err, ErrSessionLost) && runningIOSCase(&j) && leaseCtx.Err() == nil {
+			// WDA session loss does not prove the physical device disconnected.
+			startWindowRecovery(&j)
+			return j, s.Store.Save(&j)
 		}
 		if errors.Is(err, ErrSessionLost) && closeErr == nil && leaseCtx.Err() == nil && attempt == 0 {
 			if retrySetup {
@@ -1018,7 +1055,10 @@ func (s Service) closeExpiredUnreachable(j Journal, active map[string]Journal) (
 	if j.Result != nil {
 		return false, nil
 	}
-	j.Result = expiredUnreachableHandoff(&j)
+	j.Result = expiredWindowRecovery(&j)
+	if j.Result == nil {
+		j.Result = expiredUnreachableHandoff(&j)
+	}
 	if j.Result == nil {
 		j.Result = expiredInstallConfirmation(&j)
 	}
@@ -1124,6 +1164,9 @@ func (s *Service) schedule(ctx context.Context, active map[string]Journal, runni
 				log.Print(err)
 			}
 			active[j.Assignment.Job.RunID] = j
+			if _, err := s.closeExpiredUnreachable(j, active); err != nil {
+				log.Print(err)
+			}
 			continue
 		}
 		// An admitted device worker owns reconnect, receipt replay and the
@@ -1150,7 +1193,10 @@ func (s Service) recoverAssignment(ctx context.Context, j *Journal, device proto
 		j.Assignment.LeaseExpiresAt = timing.LeaseExpiresAt
 		return timing, true, s.Store.Save(j)
 	}
-	j.Result = expiredUnreachableHandoff(j)
+	j.Result = expiredWindowRecovery(j)
+	if j.Result == nil {
+		j.Result = expiredUnreachableHandoff(j)
+	}
 	if j.Result == nil {
 		j.Result = expiredInstallConfirmation(j)
 	}

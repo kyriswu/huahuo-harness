@@ -91,6 +91,51 @@ test('live progress counts each declared step with a completion receipt once', (
   assert.equal(progress(), undefined);
 });
 
+test('checkpoint window readiness follows the current connection, Runner receipt and unfinished step', t => {
+  const { store, record, request, advance } = checkpointRun(t);
+  const { runId, leaseToken, stepId } = request;
+  let sequence = 1;
+  assert.ok(record('first', sequence++));
+  const report = (message: string, kind: 'recovery' | 'warning' = 'recovery') => {
+    assert.ok(store.appendEvent(nodeId, runId, leaseToken, {sequence: sequence++, stepId, kind, message}));
+  };
+  const expectPhase = (expected?: 'waiting' | 'verified') => {
+    const runs = [store.listRuns(nodeId)[0], store.getRun(runId), store.getRun(runId, {includeScreenshot: false})];
+    for (const run of runs) assert.equal(run?.stepMonitoring?.windowRecovery, expected);
+  };
+  const waiting = '设备已重新连接，正在等待目标 App 窗口。';
+  const verified = '已读到目标 App 的可见窗口，从保存的步骤继续。';
+  store.heartbeat(nodeId, [android]);
+  report('同一台设备已重新连接，从保存的步骤核对现场。');
+  expectPhase();
+  report(verified, 'warning');
+  expectPhase();
+  report(waiting + '已取得设备租约。');
+  expectPhase('waiting');
+  report(verified);
+  expectPhase('verified');
+  store.heartbeat(nodeId, []);
+  expectPhase();
+  store.heartbeat(nodeId, [android]);
+  expectPhase();
+  assert.doesNotMatch(store.getRun(runId)!.stepMonitoring!.message, /已读到/);
+  report(waiting);
+  expectPhase('waiting');
+  report(verified);
+  expectPhase('verified');
+  advance(101);
+  store.heartbeat(nodeId, [android]);
+  const resumed = store.resumeCheckpoint(request);
+  assert.ok(resumed && typeof resumed === 'object');
+  expectPhase();
+  assert.ok(store.appendEvent(nodeId, runId, resumed.leaseToken, {sequence: sequence++, stepId, kind: 'recovery', message: verified}));
+  expectPhase('verified');
+  assert.ok(store.appendEvent(nodeId, runId, resumed.leaseToken, {sequence, stepId, kind: 'step', message: 'Verified.'}));
+  expectPhase();
+  assert.ok(store.complete(nodeId, runId, resumed.leaseToken, {verdict:'passed', message:'Done.'}));
+  expectPhase();
+});
+
 test('an expired read-only checkpoint reserves its phone, rotates the lease and fences the old run holder', (t) => {
   const { store, advance, request, record } = checkpointRun(t);
   assert.equal(record('first', 1), true);

@@ -39,6 +39,20 @@ export function recordPhoneObservations(db: DatabaseSync, node: string, now: num
         screenAt >= (claimedAt ?? now) && Math.abs(now - screenAt) < freshnessMs) {
       lockChanged = Boolean(change.run(runId, 'lock', lock, screenAt, lock, runId, 'lock').changes);
     }
-    if (connectionChanged || lockChanged) invalidatePendingVisualActions(db, runId);
+    if (connectionChanged || lockChanged) {
+      invalidatePendingVisualActions(db, runId);
+      // An initial online observation may arrive just after a valid window receipt.
+      const reconnected = connectionChanged && status === 'connected' && db.prepare(
+        "SELECT 1 FROM harness_run_phone_changes WHERE run_id=? AND channel='connection' AND value='disconnected' LIMIT 1"
+      ).get(runId);
+      if (status === 'disconnected' || reconnected || (lockChanged && lock === 'locked')) invalidateWindowObservations(db, runId);
+    }
   }
+}
+
+// A saved window receipt belongs to the connection on which the Runner read it.
+export function invalidateWindowObservations(db: DatabaseSync, runId: string) {
+  db.prepare(`UPDATE harness_runs SET window_invalid_through=(
+    SELECT max(sequence) FROM harness_events WHERE run_id=?
+  ) WHERE run_id=?`).run(runId, runId);
 }

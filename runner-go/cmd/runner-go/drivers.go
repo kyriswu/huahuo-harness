@@ -499,11 +499,11 @@ func (driver iosDriver) Probe(ctx context.Context, report protocol.Device) error
 func (driver iosDriver) Open(ctx context.Context, report protocol.Device, appID string, launch bool) (runner.Session, error) {
 	device, err := driver.route(ctx, report)
 	if err != nil {
-		return nil, err
+		return nil, mapIOSError(err)
 	}
 	process, err := driver.startWDA(ctx, device)
 	if err != nil {
-		return nil, err
+		return nil, mapIOSError(err)
 	}
 	raw, err := driver.raw.OpenSession(ctx, device, appID)
 	if err != nil {
@@ -525,11 +525,11 @@ func (driver iosDriver) Open(ctx context.Context, report protocol.Device, appID 
 func (driver iosDriver) Reopen(ctx context.Context, report protocol.Device, appID, previousSession string) (runner.Session, error) {
 	device, err := driver.route(ctx, report)
 	if err != nil {
-		return nil, err
+		return nil, mapIOSError(err)
 	}
 	process, err := driver.startWDA(ctx, device)
 	if err != nil {
-		return nil, err
+		return nil, mapIOSError(err)
 	}
 	session, err := driver.raw.AttachSession(ctx, device, appID, previousSession)
 	if ios.IsSessionLost(err) {
@@ -572,7 +572,12 @@ func (session iosSession) Close(ctx context.Context) error {
 }
 
 func mapIOSError(err error) error {
-	if ios.IsSessionLost(err) {
+	if errors.Is(err, ios.ErrWDABridgeMissing) {
+		// net/http wraps a missing signed helper channel in a URL error. It
+		// requires operator action, not another timed transport attempt.
+		return ios.ErrWDABridgeMissing
+	}
+	if ios.IsSessionLost(err) || errors.Is(err, ios.ErrEndpointUnavailable) {
 		return errors.Join(runner.ErrSessionLost, err)
 	}
 	// A severed WDA transport can lose the acknowledgement for a completed

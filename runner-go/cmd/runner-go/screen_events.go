@@ -61,8 +61,13 @@ func (d iosDriver) ReadScreen(ctx context.Context, device protocol.Device) (*pro
 	if d.active != nil {
 		if live, ok := d.active.Load(device.HardwareHash); ok {
 			check, stop := context.WithTimeout(ctx, 700*time.Millisecond)
-			locked, err := live.(*ios.Session).IsLocked(check)
+			locked, err := live.(*ios.Session).ObserveLock(check)
 			stop()
+			if ios.UsesLegacyProtocol(device.OSVersion) && errors.Is(err, context.DeadlineExceeded) {
+				// This optional sample yielded to the running case. Keep the last
+				// observation with its original timestamp until a fresh read succeeds.
+				return nil, err
+			}
 			if err == nil {
 				if locked {
 					lock = "locked"

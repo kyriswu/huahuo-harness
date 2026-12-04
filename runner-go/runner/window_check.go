@@ -9,6 +9,8 @@ import (
 	"huahuo.dev/harness/runner/protocol"
 )
 
+var targetWindowLocator = protocol.Locator{Using: "class name", Value: "XCUIElementTypeWindow"}
+
 var windowCheckID = regexp.MustCompile("^ios-wda-check-[a-f0-9]{32}$")
 
 func windowCheckMode(job protocol.Job) string {
@@ -16,7 +18,7 @@ func windowCheckMode(job protocol.Job) string {
 		return ""
 	}
 	step := job.Steps[0]
-	if step.ID != "read-window" || step.Action != "assertVisible" || step.Target != (protocol.Locator{Using: "class name", Value: "XCUIElementTypeWindow"}) {
+	if step.ID != "read-window" || step.Action != "assertVisible" || step.Target != targetWindowLocator {
 		return ""
 	}
 	switch job.CaseID {
@@ -70,4 +72,68 @@ func (e Executor) readWindow(ctx context.Context, session Session, j *Journal, m
 		return nil, err
 	}
 	return completedCaseResult(j), nil
+}
+
+// The signed WDA process can inherit the open context for its lifetime.
+// Stop the deadline timer after positive proof and let the owner cancel it
+// only after the recovered session has finished running the original case.
+func openRecoveredWindow(ctx context.Context, until int64, appID string, open func(context.Context) (Session, error)) (Session, context.CancelFunc, error) {
+	live, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(time.Until(time.UnixMilli(until)), cancel)
+	session, err := open(live)
+	if err == nil {
+		err = waitForRecoveredWindow(live, session, appID)
+	}
+	timerStopped := timer.Stop()
+	if err == nil && (!timerStopped || live.Err() != nil || time.Now().UnixMilli() >= until) {
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
+		cancel()
+		if session != nil {
+			closeWindowSession(session)
+		}
+		return nil, nil, err
+	}
+	return session, cancel, nil
+}
+
+func closeWindowSession(session Session) {
+	cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	_ = session.Close(cleanup)
+}
+
+// Wait on the live, device-bound session. A successful WDA status request or
+// a visible window owned by SpringBoard/another app cannot satisfy this gate.
+func waitForRecoveredWindow(ctx context.Context, session Session, appID string) error {
+	for ctx.Err() == nil {
+		read, stop := context.WithTimeout(ctx, 5*time.Second)
+		window, err := observeTarget(read, session, appID, targetWindowLocator, nil, false)
+		stop()
+		if err == nil && window != nil {
+			return nil
+		}
+		if err != nil && !errors.Is(err, ErrAppNotForeground) && !errors.Is(err, ErrUIUnavailable) {
+			return err
+		}
+		if err := wait(ctx, time.Second); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func expiredWindowRecovery(j *Journal) *protocol.Result {
+	if j.WindowRecoveryUntil == 0 || time.Now().UnixMilli() < j.WindowRecoveryUntil || j.Checkpoint >= len(j.Assignment.Job.Steps) {
+		return nil
+	}
+	if result := expiredUnreachableHandoff(j); result != nil {
+		return result
+	}
+	if j.PendingStep != "" {
+		return pendingReview(j)
+	}
+	return &protocol.Result{Verdict: "blocked", StepID: j.Assignment.Job.Steps[j.Checkpoint].ID,
+		Message: "恢复期限内未能读到目标 App 的可见窗口，已停在保存的步骤。请确认设备连接并将测试 App 放到前台。"}
 }

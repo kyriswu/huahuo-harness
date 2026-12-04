@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -140,6 +141,12 @@ func TestIOSTransportLossExcludesOrdinaryTimeoutAndCommandErrors(t *testing.T) {
 		if !errors.Is(mapIOSError(err), runner.ErrDeviceDisconnected) {
 			t.Fatal(err)
 		}
+	}
+	if err := mapIOSError(&url.Error{Op: "Get", Err: ios.ErrWDABridgeMissing}); err != ios.ErrWDABridgeMissing {
+		t.Fatal("missing signed helper channel must preserve its actionable cause", err)
+	}
+	if err := mapIOSError(ios.ErrEndpointUnavailable); !errors.Is(err, runner.ErrSessionLost) || errors.Is(err, runner.ErrDeviceDisconnected) {
+		t.Fatal("unavailable WDA endpoint must retry the session while device discovery remains independent", err)
 	}
 	for _, err := range []error{context.DeadlineExceeded, context.Canceled, &ios.CommandError{Code: "no such element", Status: 404}} {
 		if errors.Is(mapIOSError(err), runner.ErrDeviceDisconnected) {

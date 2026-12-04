@@ -55,6 +55,28 @@ test('node resumes only when a step receipt arrives, including after read recove
   assert.equal(continued.nodes[1].state, 'done');
 });
 
+test('window recovery holds the current step and only a completion receipt advances it', () => {
+  const events = [start, first];
+  const monitor = {stepId: steps[1].id, sequence: 3, message: '正在重新读取窗口。', windowRecovery: 'waiting' as const};
+  const job = {...run, events, stepMonitoring: monitor, handoffs: []};
+  const waiting = flowSteps(job);
+  assert.equal(waiting.currentId, steps[1].id);
+  assert.equal(waiting.nodes[1].state, 'waiting');
+  assert.equal(waiting.nodes[1].label, '等待 App 窗口');
+  assert.equal(waiting.summary, monitor.message);
+  const verified = {...monitor, windowRecovery: 'verified' as const, message: '窗口读取成功。'};
+  const restored = flowSteps({...job, stepMonitoring: verified});
+  assert.equal(restored.currentId, steps[1].id);
+  assert.equal(restored.nodes[1].state, 'current');
+  assert.equal(restored.nodes[1].label, 'App 窗口已恢复');
+  const advanced = flowSteps({...job, stepMonitoring: verified, events: [...events, later]});
+  assert.equal(advanced.currentId, steps[2].id);
+  assert.equal(advanced.nodes[2].label, '执行中');
+  const stale = flowSteps({...job, events: [...events, {stepId: monitor.stepId, sequence: 3, kind:'recovery', message: verified.message}],
+    stepMonitoring: {...monitor, windowRecovery: undefined, message: '等待 Runner 重新核对设备连接与目标 App 窗口。'}});
+  assert.doesNotMatch(stale.summary, /读取成功/);
+});
+
 test('no executing node while queued, preparing, or after the final step receipt', () => {
   const preparing = { ...run, events: [], handoffs: [], installPrompt: { instruction: '请在手机上确认安装。' } };
   assert.equal(flowSteps({ ...preparing, status: 'queued' }).currentId, undefined);

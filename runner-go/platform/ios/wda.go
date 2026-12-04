@@ -221,7 +221,7 @@ func (d Driver) connection(device Device) (*Session, error) {
 	transport := d.transport
 	if transport == nil {
 		if legacyVersion(device.OSVersion) {
-			transport = legacyHTTPTransport(device)
+			transport = newLegacyTransport(device)
 		} else {
 			transport = wdaHTTPTransport
 		}
@@ -486,6 +486,14 @@ func (s *Session) Launch(ctx context.Context) error {
 func (s *Session) Activate(ctx context.Context) error {
 	_, err := s.command(ctx, http.MethodPost, "/wda/apps/activate", map[string]string{"bundleId": s.appID})
 	return err
+}
+
+type screenPollKey struct{}
+
+// ObserveLock is the best-effort screen indicator. The foreground case keeps
+// priority on transports that serialize access to a paired service.
+func (s *Session) ObserveLock(ctx context.Context) (bool, error) {
+	return s.IsLocked(context.WithValue(ctx, screenPollKey{}, true))
 }
 
 func (s *Session) IsLocked(ctx context.Context) (bool, error) {

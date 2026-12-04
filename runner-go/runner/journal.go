@@ -19,10 +19,11 @@ var hardwareHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var leaseToken = regexp.MustCompile(`^[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}$`)
 
 type Journal struct {
-	ExternalBaseline  *externalBaseline `json:"externalBaseline,omitempty"`
-	ResumeID          string            `json:"resumeId,omitempty"` // Persisted before lease rotation so a lost response can be retried.
-	PausedFor         string            `json:"pausedFor,omitempty"`
-	CheckpointSettled bool              `json:"checkpointSettled,omitempty"` // Cloud confirmed the lost grant has no execution or review left.
+	ExternalBaseline    *externalBaseline `json:"externalBaseline,omitempty"`
+	ResumeID            string            `json:"resumeId,omitempty"` // Persisted before lease rotation so a lost response can be retried.
+	PausedFor           string            `json:"pausedFor,omitempty"`
+	WindowRecoveryUntil int64             `json:"windowRecoveryUntil,omitempty"`
+	CheckpointSettled   bool              `json:"checkpointSettled,omitempty"` // Cloud confirmed the lost grant has no execution or review left.
 
 	DataClear                string              `json:"dataClear,omitempty"`
 	Assignment               protocol.Assignment `json:"assignment"`
@@ -96,7 +97,8 @@ func (j *Journal) validate() error {
 		return errors.New("unaccepted offer contains execution state")
 	}
 	if (j.CheckpointSettled && (j.ResumeID == "" || j.Result == nil)) ||
-		(j.ResumeID != "" && !leaseToken.MatchString(j.ResumeID)) || (j.PausedFor != "" && j.PausedFor != "locked" && j.PausedFor != "disconnected") {
+		(j.ResumeID != "" && !leaseToken.MatchString(j.ResumeID)) || (j.PausedFor != "" && j.PausedFor != "locked" && j.PausedFor != "disconnected" && j.PausedFor != "window") ||
+		j.WindowRecoveryUntil < 0 || (j.WindowRecoveryUntil != 0 && a.Job.Platform != protocol.IOS) || (j.PausedFor == "window" && j.WindowRecoveryUntil == 0) {
 		return errors.New("journal checkpoint recovery is inconsistent")
 	}
 	if j.SessionID != "" && !safeID.MatchString(j.SessionID) {

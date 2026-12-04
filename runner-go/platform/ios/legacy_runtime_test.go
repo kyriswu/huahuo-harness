@@ -117,7 +117,7 @@ func TestLegacyWDAArgumentsPinIdentityAndDeviceLoopback(t *testing.T) {
 	device := legacyRuntimeDevice()
 	options := WDALaunchOptions{BundleID: fixtureInstalledWDA}
 	want := []string{"runwda", "--udid=" + device.UDID, "--bundleid=" + fixtureInstalledWDA,
-		"--testrunnerbundleid=" + fixtureInstalledWDA, "--xctestconfig=WebDriverAgentRunner.xctest", "--env=USE_IP=127.0.0.1",
+		"--testrunnerbundleid=" + fixtureInstalledWDA, "--xctestconfig=WebDriverAgentRunner.xctest", "--env=USE_IP=127.0.0.1", "--env=USE_PORT=8100", "--env=HARNESS_PAIRED_WDA=1",
 		"--env=WDA_PRODUCT_BUNDLE_IDENTIFIER=" + strings.TrimSuffix(fixtureInstalledWDA, ".xctrunner")}
 	if got := legacyWDAArgs(device, options); !reflect.DeepEqual(got, want) {
 		t.Fatalf("legacy XCTest must use the selected phone, installed signed runner and device loopback: %v", got)
@@ -139,8 +139,8 @@ func TestLegacyConnectionRejectsManualWDAAndUsesPrivateMuxTransport(t *testing.T
 		if err != nil || session == nil {
 			t.Fatal(err)
 		}
-		roundTripper, ok := session.client.Transport.(*http.Transport)
-		if !ok || roundTripper == wdaHTTPTransport || !roundTripper.DisableKeepAlives || session.windowRoute == nil ||
+		roundTripper, ok := session.client.Transport.(*pairedWDATransport)
+		if !ok || roundTripper.usb == wdaHTTPTransport || !roundTripper.usb.DisableKeepAlives || roundTripper.requested != transport || session.windowRoute == nil ||
 			session.windowRoute.UDID != device.UDID || session.windowRoute.windowTransport != transport ||
 			session.client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
 			t.Fatalf("legacy session lost its pinned UDID/transport boundary: %+v", session)

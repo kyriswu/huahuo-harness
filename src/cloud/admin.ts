@@ -1426,9 +1426,9 @@ ${buildVersionFields('batch')}
         });
       }
       details.toggleAttribute('data-live', device.connected && !device.locked && !device.runnerOffline);
+      details.firstChild.textContent = '监测 · ' + (latest?.message || '等待本步首次观测');
       if (details.dataset.sequence !== String(sequence)) {
         details.dataset.sequence = String(sequence);
-        details.firstChild.textContent = '监测 · ' + (latest?.message || '等待本步首次观测');
         details.dispatchEvent(new Event('step-update'));
       }
       return details;
@@ -1458,8 +1458,9 @@ ${buildVersionFields('batch')}
         }
         if (review && (review.stepLabel || review.stepId)) task.append(element('span', review.stepLabel || review.stepId, 'subline'));
         const caption = [review || batch?.status === 'needs-review' ? '需人工复核' : device.status === 'offline' ? '等待重连' : device.status === 'unauthorized' ? '等待授权' :
+          device.windowRecovery === 'waiting' && !device.locked && !device.install ? '设备已连接，等待 App 窗口' :
           device.request?.monitoring && !device.locked && !device.install ? '正在核验' : device.status === 'waiting-human' ? (device.locked ? '等待解锁' : device.install ? '等待安装确认' : '等待人工') :
-          device.runId ? '执行中' : batch?.status === 'queued' ? '排队中' : '批次进行中'];
+          device.windowRecovery === 'verified' ? 'App 窗口已恢复' : device.runId ? '执行中' : batch?.status === 'queued' ? '排队中' : '批次进行中'];
         if (device.progress) {
           const {done, total, unit} = device.progress;
           const label = (unit === '条用例' || device.progress.branched ? '已处理 ' : '已完成 ') + done + ' / ' + total + ' ' + unit;
@@ -1587,6 +1588,7 @@ ${buildVersionFields('batch')}
           connectionLabel: connectionLabel(device, connected), screen: deviceScreenStatus(device), nodeId: primary,
           previousDetail: status === 'offline' || preparation74 ? device.detail : undefined, runnerOffline: groups.get(primary).online === false,
           wirelessReconnect: teamChoices.get(device.id) || device.wirelessReconnect,
+          windowRecovery: device.connection === 'connected' && device.nodeId === run?.nodeId ? run?.stepMonitoring?.windowRecovery : undefined,
           status, activeStep: run?.job?.steps?.[run.completedSteps ?? 0]?.id, stepMonitoring: run?.stepMonitoring, readiness: device.readiness, detail, canPrepare, preparation74, connected, locked, request, install, testConnection: device.testConnection,
           goal: request && run.job.businessContext?.goal, proof: request && handoffProof(step),
           attention, needsAction, waitStep: waitIndex ? '第 ' + waitIndex + ' / ' + run.job.steps.length + ' 步' : '', replyError: request && handoffs.errors.get(request.requestId),

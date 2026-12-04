@@ -75,11 +75,45 @@ func lockedScreen(screen *protocol.Screen) bool {
 		(screen.Lock == "locked" || screen.UnlockedSinceBoot != nil && !*screen.UnlockedSinceBoot)
 }
 
+const (
+	unlockedCheckpointMessage = "手机已重新可访问，从保存的步骤核对现场。"
+	windowPendingMessage      = "设备已重新连接，正在等待目标 App 窗口。"
+	windowRestoredMessage     = "已读到目标 App 的可见窗口，从保存的步骤继续。"
+)
+
+func runningIOSCase(j *Journal) bool {
+	if j.Assignment.Job.Platform != protocol.IOS || j.Checkpoint >= len(j.Assignment.Job.Steps) {
+		return false
+	}
+	if j.SessionID != "" || j.Checkpoint > 0 {
+		return true
+	}
+	for _, event := range j.Events {
+		if event.Kind == "started" {
+			return true
+		}
+	}
+	return false
+}
+
+// Repeated lease grants and device rediscovery must not restart the recovery clock.
+func startWindowRecovery(j *Journal) {
+	if j.WindowRecoveryUntil == 0 {
+		j.WindowRecoveryUntil = time.Now().Add(5 * time.Minute).UnixMilli()
+		if j.HandoffUntil > 0 && j.HandoffProof == nil {
+			j.WindowRecoveryUntil = min(j.WindowRecoveryUntil, j.HandoffUntil)
+		}
+	}
+}
+
 func (s Service) pauseCheckpoint(j *Journal, cause string) error {
 	if j.Result != nil || j.PausedFor == cause || j.Checkpoint >= len(j.Assignment.Job.Steps) {
 		return nil
 	}
 	j.PausedFor = cause
+	if cause == "disconnected" && runningIOSCase(j) {
+		startWindowRecovery(j)
+	}
 	message := "设备连接中断，已保留当前步骤。"
 	step := j.Assignment.Job.Steps[j.Checkpoint].ID
 	if cause == "locked" {
@@ -89,12 +123,20 @@ func (s Service) pauseCheckpoint(j *Journal, cause string) error {
 }
 
 func (s Service) checkpointRestored(j *Journal, rotated bool) error {
-	if j.Checkpoint >= len(j.Assignment.Job.Steps) || (j.PausedFor == "" && !rotated) {
+	window := runningIOSCase(j) && (rotated || j.WindowRecoveryUntil != 0 || j.PausedFor == "disconnected" ||
+		(j.PausedFor == "" && j.HandoffID == "" && j.HandoffChallenge == ""))
+	if j.Checkpoint >= len(j.Assignment.Job.Steps) || (!rotated && (j.PausedFor == "window" || (j.PausedFor == "" && !window))) {
 		return nil
 	}
 	message := "同一台设备已重新连接，从保存的步骤核对现场。"
 	if j.PausedFor == "locked" {
-		message = "手机已重新可访问，从保存的步骤核对现场。"
+		message = unlockedCheckpointMessage
+	}
+	j.PausedFor = ""
+	if window {
+		startWindowRecovery(j)
+		j.PausedFor = "window"
+		message = windowPendingMessage
 	}
 	if rotated {
 		message += "原租约已过期，已重新取得设备独占权。"
@@ -104,7 +146,6 @@ func (s Service) checkpointRestored(j *Journal, rotated bool) error {
 			message += "上次点击已记录，正在只读核对点击结果。"
 		}
 	}
-	j.PausedFor = ""
 	return (Executor{Store: s.Store}).append(j, "recovery", j.Assignment.Job.Steps[j.Checkpoint].ID, message, false)
 }
 

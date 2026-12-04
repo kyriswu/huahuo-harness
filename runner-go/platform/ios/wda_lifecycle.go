@@ -387,6 +387,7 @@ func (d Driver) lifecycleRoute(device Device, opts WDALaunchOptions) (*Session, 
 	if opts.Timeout < 0 || opts.Timeout > 2*time.Minute {
 		return nil, "", errors.New("invalid WDA startup timeout")
 	}
+	device.WDAOptions.BundleID = opts.BundleID
 	s, err := d.connection(device)
 	if err != nil {
 		return nil, "", err
@@ -442,7 +443,12 @@ func confirmInstalledWDA(ctx context.Context, run runCommand, udid, bundleID str
 }
 
 func checkWDARoute(ctx context.Context, s *Session, bundleID string) (bool, error) {
-	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	budget := 2 * time.Second
+	if p, ok := s.client.Transport.(*pairedWDATransport); ok && p.requested == "wifi" {
+		// Establishing a trusted wireless app-container service can take longer than a USB request.
+		budget = 8 * time.Second
+	}
+	probe, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	response, err := s.request(probe, http.MethodGet, "/status", nil)
 	if err := ctx.Err(); err != nil {

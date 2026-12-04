@@ -35,7 +35,7 @@ desktop/scripts/build-macos.sh "$BUILD_DIR" 0.1.0 "$BUILD_DIR/runner-go" "$ADB_B
 
 Android 用数据线时开启「USB 调试」，在手机上确认 Mac 的授权请求。选择无线连接时，在手机「无线调试」页面显示配对地址和配对码后，打开菜单栏的配对功能。Runner 会记住已通过身份核对的无线设备，并在同一设备重新广播时尝试重连。已配对且有固定地址的设备也可以在私有配置中用 `androidWirelessPairs` 指定 `hardwareHash` 和 `endpoint`。
 
-iOS 最低支持 15，保留手机系统。Mac 复用完整 Xcode 的签名工具；iOS 15/16 使用随包 go-ios v1.3.2 的 lockdown / XCTest 旧协议，iOS 17 及以上使用 CoreDevice（`xcrun --find devicectl`）。iOS 15 不要求开发者模式开关，iOS 16 及以上才按需开启。完成 iPhone 信任、配对，为目标 iPhone 准备签名有效的团队 WDA。使用无线连接时，在访达启用 Wi-Fi 显示。要让 Runner 自动启动手机上已安装的 WDA，在「本机设置与设备连接」为该设备填写实际的 `.xctrunner` Bundle ID。iOS 17 及以上已运行的 WDA 也可配置对应端点；iOS 15/16 只使用 Runner 按 UDID 绑定的 usbmuxd 通道，不配置通用 localhost:8100 地址。旧设备先准备匹配的开发者镜像，运行时不自动下载或改变系统。源码版用 `bash scripts/setup-ios-legacy-tool.sh` 按需准备工具，并按输出设置 `HARNESS_IOS_LEGACY_TOOL`。TestFlight 指定构建由 Runner 在任务中核对版本号和构建号。
+iOS 最低支持 15，保留手机系统。Mac 复用完整 Xcode 的签名工具；iOS 15/16 使用随包 go-ios v1.3.2 的 lockdown / XCTest 旧协议，iOS 17 及以上使用 CoreDevice（`xcrun --find devicectl`）。iOS 15 不要求开发者模式开关，iOS 16 及以上才按需开启。完成 iPhone 信任、配对，为目标 iPhone 准备签名有效的团队 WDA。使用无线连接时，在访达启用 Wi-Fi 显示。要让 Runner 自动启动手机上已安装的 WDA，在「本机设置与设备连接」为该设备填写实际的 `.xctrunner` Bundle ID。iOS 17 及以上已运行的 WDA 也可配置对应端点；iOS 15/16 由 Runner 按 UDID 绑定调试通道。USB 使用 usbmuxd，无线使用已配对的 Mac 与签名 WDA 的私有容器。无线测试所需的 WDA 构建步骤见 [旧系统接入说明](../docs/ios-legacy-support.md)。旧设备先准备匹配的开发者镜像，运行时不自动下载或改变系统。源码版用 `bash scripts/setup-ios-legacy-tool.sh` 按需准备工具，并按输出设置 `HARNESS_IOS_LEGACY_TOOL`。TestFlight 指定构建由 Runner 在任务中核对版本号和构建号。
 
 macOS 执行器领取任务、运行和等待人工时都持有系统的空闲睡眠断言，显示器可自然熄屏。执行器退出时断言释放，重启时重新申请。纯 Go 的 Mac 构建及原生接口不可用时会调用系统自带的 `caffeinate`。合盖、系统强制睡眠、关机及网络中断会使节点离线。
 
@@ -70,4 +70,4 @@ docker exec huahuo-go-runner runner-go devices
 
 ### iOS 15/16 验证范围
 
-iOS 15/16 的设备、应用清单和 XCTest 启动使用固定版本 go-ios；HTTP 请求每次从系统 usbmuxd 清单解析目标 UDID 和当前 DeviceID，不打开共享主机端口。传输缺失或身份冲突即失败。iOS 15 的协议和版本边界由自动测试覆盖，实机仍需单独验证。iOS 16.0 已在有线真机上读到花火 App 窗口。模拟器不可用或缺少旧系统真机时应报告验证缺口，不要求升级测试机。
+iOS 15/16 的设备、应用清单和 XCTest 启动使用固定版本 go-ios；每次 WDA 请求均核对目标设备和当前传输。USB 经 usbmuxd 转发本机 HTTP，无线经 Apple 配对服务传递到绑定的 WDA。连接恢复时先核对前台 App 并读取可见窗口，随后恢复原运行断点。iOS 15 的协议和版本边界由自动测试覆盖，实机仍需单独验证。iOS 16.0 已在有线真机上读到花火 App 窗口。模拟器不可用或缺少旧系统真机时应报告验证缺口，不要求升级测试机。

@@ -86,6 +86,7 @@ func (e Executor) appendEvent(j *Journal, event protocol.Event, advance bool) er
 	j.Events = append(j.Events, event)
 	if advance {
 		j.Checkpoint++
+		j.WindowRecoveryUntil = 0
 		j.PickerRecovery = pickerRecovery{}
 		j.SystemChoice, j.SystemChoiceReadOnly = "", false
 		j.PendingStep, j.HandoffID, j.HandoffUntil, j.HandoffClockOffsetMs = "", "", 0, 0

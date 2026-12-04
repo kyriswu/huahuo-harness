@@ -14,7 +14,7 @@ import type {
   Job, JobEvent, JobResult, Platform, RunnerBuildScope, RunnerDiagnostic, VersionConfig,
 } from '../shared/protocol.js';
 
-import { initializePhoneObservations, recordPhoneObservations, type PhoneObservation } from './phone-observations.js';
+import { initializePhoneObservations, invalidateWindowObservations, recordPhoneObservations, type PhoneObservation } from './phone-observations.js';
 import { knownBlockingFailure } from './failure-diagnosis.js';
 import { isWirelessReport, wirelessAllowed, wirelessChoice, wirelessRoutes, type WirelessChoice } from './wireless-reconnect.js';
 
@@ -120,7 +120,7 @@ export interface RunSummary {
   caseStartedAt?: number;
   humanRequests?: number;
   humanWaitMs?: number | null;
-  stepMonitoring?: {stepId: string; sequence: number; message: string};
+  stepMonitoring?: {stepId: string; sequence: number; message: string; windowRecovery?: 'waiting' | 'verified'};
   installPrompt?: { kind: NonNullable<JobEvent['installPrompt']>; instruction: string };
   job: Job;
   status: RunStatus;
@@ -179,6 +179,7 @@ type StoreOptions = { leaseMs?: number; heartbeatMs?: number; now?: () => number
 type RunRow = {
   batch_id?: string | null;
   completed_steps?: number | null;
+  window_invalid_through: number | null;
   claimed_at: number | null;
   case_started_at: number | null;
   human_requests: number;
@@ -251,9 +252,18 @@ const batchNodeFilter = `(:node IS NULL OR EXISTS (
           )
         ))`;
 
+const liveProgressColumn = `CASE WHEN run.status = 'running' THEN (
+  SELECT count(*) FROM json_each(run.job_json, '$.steps') step WHERE EXISTS (
+    SELECT 1 FROM harness_events receipt WHERE receipt.run_id=run.run_id
+      AND json_extract(receipt.event_json,'$.kind')='step'
+      AND json_extract(receipt.event_json,'$.stepId')=json_extract(step.value,'$.id')
+  )
+) END AS completed_steps`;
+
 const summaryRunColumns = `
+  ${liveProgressColumn},
   run.run_id, run.job_json, run.status, run.created_at, run.updated_at, run.node_id,
-  run.assigned_hardware_hash, run.lease_expires_at, run.review_state, run.interruption_reason,
+  run.assigned_hardware_hash, run.lease_expires_at, run.review_state, run.interruption_reason, run.window_invalid_through,
   run.claimed_at, run.case_started_at, run.human_requests, run.human_wait_ms,
   json_remove(run.result_json, '$.screenshot') AS result_json,
   CASE WHEN json_type(run.result_json, '$.screenshotScope') IS 'text'
@@ -610,6 +620,9 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       }
       this.db.exec('CREATE INDEX IF NOT EXISTS harness_batches_by_parent ON harness_batches(parent_batch_id) WHERE parent_batch_id IS NOT NULL');
       const columns = this.db.prepare("PRAGMA table_info(harness_runs)").all();
+      if (!columns.some(column => column.name === 'window_invalid_through')) {
+        this.db.exec('ALTER TABLE harness_runs ADD COLUMN window_invalid_through INTEGER');
+      }
       if (!columns.some((column) => column.name === 'claimed_at')) this.db.exec(`
         ALTER TABLE harness_runs ADD COLUMN claimed_at INTEGER;
         ALTER TABLE harness_runs ADD COLUMN human_requests INTEGER NOT NULL DEFAULT 0;
@@ -1965,6 +1978,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (typeof connectionId !== 'string') return 'device-unavailable';
       const token = randomUUID();
       const expires = now + this.leaseMs;
+      invalidateWindowObservations(this.db, runId);
       this.db.prepare(`UPDATE harness_runs SET status='running', interruption_reason=NULL, review_state='clear',
         lease_token=?, lease_expires_at=?, assigned_connection_id=?, updated_at=? WHERE run_id=?`)
         .run(token, expires, connectionId, now, runId);
@@ -2529,9 +2543,23 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         FROM harness_events WHERE run_id=? AND json_extract(event_json,'$.kind') IN ('preparation','started')
         ORDER BY sequence DESC LIMIT 1`).get(row.run_id) as RunSummary['installPrompt'] : undefined;
     const activeStep = row.status === 'running' && job.steps[row.completed_steps ?? 0];
-    const stepMonitoring = activeStep && this.db.prepare(`SELECT sequence, json_extract(event_json,'$.stepId') AS stepId, json_extract(event_json,'$.message') AS message
+    const latest = activeStep && this.db.prepare(`SELECT sequence, json_extract(event_json,'$.kind') AS kind, json_extract(event_json,'$.message') AS message
       FROM harness_events WHERE run_id=? AND json_extract(event_json,'$.stepId')=? AND json_extract(event_json,'$.kind') IN ('recovery','warning')
-      ORDER BY sequence DESC LIMIT 1`).get(row.run_id, activeStep.id) as RunSummary['stepMonitoring'];
+      ORDER BY sequence DESC LIMIT 1`).get(row.run_id, activeStep.id) as {sequence: number; kind: string; message: string} | undefined;
+    // These two recovery receipts use the existing Runner wire format. A heartbeat or a legacy
+    // reconnection message only confirms the device transport.
+    let stepMonitoring: RunSummary['stepMonitoring'];
+    if (activeStep && latest) {
+      stepMonitoring = {stepId: activeStep.id, sequence: latest.sequence, message: latest.message};
+      if (latest.kind === 'recovery') {
+        if (latest.message.startsWith('设备已重新连接，正在等待目标 App 窗口。')) stepMonitoring.windowRecovery = 'waiting';
+        if (latest.message === '已读到目标 App 的可见窗口，从保存的步骤继续。') stepMonitoring.windowRecovery = 'verified';
+        if (stepMonitoring.windowRecovery && row.window_invalid_through !== null && latest.sequence <= row.window_invalid_through) {
+          delete stepMonitoring.windowRecovery;
+          stepMonitoring.message = '等待 Runner 重新核对设备连接与目标 App 窗口。';
+        }
+      }
+    }
     if (result && row.has_screenshot !== undefined) {
       if (row.has_screenshot) result.screenshotScope ??= 'viewport';
       else delete result.screenshotScope;
@@ -2789,8 +2817,8 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
   getRun(runId: string, { includeScreenshot = true } = {}): RunRecord | null {
     return this.transact(() => {
       this.expireWork(this.now());
-      const row = includeScreenshot ? this.runRow(runId) :
-        this.db.prepare(`SELECT ${summaryRunColumns} FROM harness_runs run WHERE run.run_id=?`).get(runId) as SummaryRunRow | undefined;
+      const columns = includeScreenshot ? `run.*, ${liveProgressColumn}` : summaryRunColumns;
+      const row = this.db.prepare(`SELECT ${columns} FROM harness_runs run WHERE run.run_id=?`).get(runId) as SummaryRunRow | undefined;
       if (!row) return null;
 
       const events = this.db.prepare('SELECT event_json FROM harness_events WHERE run_id = ? ORDER BY sequence')
@@ -2836,14 +2864,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       this.expireWork(this.now());
       const node = nodeId ?? null;
       const rows = this.db.prepare(`
-        SELECT ${summaryRunColumns}, entry.batch_id,
-          CASE WHEN run.status = 'running' THEN (
-            SELECT count(*) FROM json_each(run.job_json, '$.steps') step WHERE EXISTS (
-              SELECT 1 FROM harness_events receipt WHERE receipt.run_id=run.run_id
-                AND json_extract(receipt.event_json,'$.kind')='step'
-                AND json_extract(receipt.event_json,'$.stepId')=json_extract(step.value,'$.id')
-            )
-          ) END AS completed_steps
+        SELECT ${summaryRunColumns}, entry.batch_id
         FROM harness_runs run LEFT JOIN harness_batch_entries entry ON entry.run_id=run.run_id
         WHERE ${runningOnly ? "run.status='running' AND" : ''} (? IS NULL OR run.node_id = ? OR (
           run.node_id IS NULL AND run.status = 'queued' AND EXISTS (

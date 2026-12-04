@@ -7,6 +7,7 @@ type FlowRun = {
   handoffs?: HandoffState[];
   result?: JobResult;
   installPrompt?: { instruction: string };
+  stepMonitoring?: { stepId: string; sequence: number; message: string; windowRecovery?: 'waiting' | 'verified' };
   caseStartedAt?: number;
   interruptionReason?: string;
   reviewPending?: boolean;
@@ -94,10 +95,15 @@ export function flowSteps(run: FlowRun, displayText?: (target: Locator) => strin
   }
   const request = pending.requests.at(-1);
   const latest = pending.events.at(-1);
-  let summary = latest?.message || '正在执行「' + pending.title + '」。';
+  const monitor = run.stepMonitoring?.stepId === pending.id ? run.stepMonitoring : undefined;
+  let summary = (monitor && monitor.sequence === latest?.sequence ? monitor.message : latest?.message) || '正在执行「' + pending.title + '」。';
   pending.state = 'current';
   pending.label = '执行中';
-  if (request?.state === 'waiting' && !request.reply) {
+  if (monitor?.windowRecovery === 'waiting' && (!request || request.state === 'waiting' && !request.reply)) {
+    pending.state = 'waiting';
+    pending.label = '等待 App 窗口';
+    summary = monitor.message;
+  } else if (request?.state === 'waiting' && !request.reply) {
     // A phone read can be recovering while the human request remains open.
     const read = pending.events.filter(event => event.handoffRead?.requestId === request.requestId).at(-1);
     if (read?.handoffRead?.phase === 'recovering') {
@@ -120,6 +126,9 @@ export function flowSteps(run: FlowRun, displayText?: (target: Locator) => strin
   } else if (request && (request.reply || request.state === 'completed')) {
     pending.label = '等待回执';
     summary = request.state === 'completed' ? '人工接手已结束，等待 Runner 上报本步结果。' : '已收到回复，等待 Runner 核验本步。';
+  } else if (monitor?.windowRecovery === 'verified') {
+    pending.label = 'App 窗口已恢复';
+    summary = monitor.message;
   }
   return { nodes, currentId: pending.id, summary };
 }
