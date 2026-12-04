@@ -1007,15 +1007,16 @@ export const harnessRoutes = [
         catch { console.warn('Could not persist verified handoff history'); }
       }
     }
-    if (mode === 'open' && handoff.challenge !== 'manual-verification' && handoff.challenge !== 'assertion-review' &&
+    if (mode === 'open' && handoff.challenge !== 'manual-verification' &&
         handoff.state === 'waiting' && handoff.reply?.decision !== 'blocked') {
       try {
         const recipient = store.feishuRecipientForRun(runId);
         const directConfig = feishuHandoffDirectConfigFromEnv();
         const direct = recipient && directConfig?.appId === recipient.appId ? directConfig : undefined;
         const auth = direct ? loginSettings() : undefined;
-        const appConfig = auth ? undefined : feishuHandoffAppConfigFromEnv();
-        const webhookConfig = auth || appConfig ? undefined : feishuHandoffConfigFromEnv();
+        const allowGroup = !auth && handoff.challenge !== 'assertion-review';
+        const appConfig = allowGroup ? feishuHandoffAppConfigFromEnv() : undefined;
+        const webhookConfig = allowGroup && !appConfig ? feishuHandoffConfigFromEnv() : undefined;
         const kind = (auth || appConfig || webhookConfig) && getCaseMemory().claimHandoffNotice(handoff);
         if (kind) {
           const deviceModel = store.observedDeviceModel(nodeId, handoff.deviceId);

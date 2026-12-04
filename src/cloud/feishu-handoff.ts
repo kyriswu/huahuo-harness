@@ -1,8 +1,9 @@
 import { createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import type { HumanChallenge } from '../shared/protocol.js';
 
 export type FeishuHandoffConfig = { webhookUrl: string; adminUrl: string; webhookSecret?: string };
-export type FeishuHandoffNotice = { requestId: string; caseId: string; stepId: string; deviceId: string; deviceModel?: string; expiresAt: number; reminder?: boolean; reminderCount?: number };
+export type FeishuHandoffNotice = { requestId: string; caseId: string; stepId: string; deviceId: string; deviceModel?: string; expiresAt: number; challenge?: HumanChallenge; reminder?: boolean; reminderCount?: number };
 
 function webhookDestination(value: string): URL {
   const url = URL.parse(value);
@@ -166,19 +167,22 @@ export function feishuHandoffAppCard(notice: FeishuHandoffNotice, adminUrl: stri
   const admin = adminDestination(adminUrl);
   admin.searchParams.set('handoff', notice.requestId);
   admin.hash = 'handoff';
+  const review = notice.challenge === 'assertion-review';
+  const title = review ? '花火测试需要你确认复核结果' : notice.reminder ? '花火测试仍在等待人工处理' : '花火测试等待人工处理';
+  const content = handoffCardText(notice) + (review ? '\n复核后仍未匹配原断言。打开待办并选择继续等、跳过本步或终止本条用例。' : '');
   const button = (label: string, decision: 'recheck' | 'blocked'): CardElement => ({
     tag: 'button', text: { tag: 'plain_text', content: label }, type: decision === 'recheck' ? 'primary' : 'default',
     behaviors: [{ type: 'callback', value: { action: 'harness_handoff', requestId: notice.requestId, decision } }],
   });
   return {
     schema: '2.0',
-    header: { title: { tag: 'plain_text', content: notice.reminder ? '花火测试仍在等待人工处理' : '花火测试等待人工处理' }, template: 'orange' },
+    header: { title: { tag: 'plain_text', content: title }, template: 'orange' },
     body: {
       elements: [
-        { tag: 'div', text: { tag: 'plain_text', content: handoffCardText(notice) } },
-        ...(linkOnly ? [] : [button('我已处理，请核对', 'recheck'), button('标记受阻', 'blocked')]),
-        { tag: 'button', text: { tag: 'plain_text', content: '打开测试后台' },
-          type: 'default', behaviors: [{ type: 'open_url', default_url: admin.href }] },
+        { tag: 'div', text: { tag: 'plain_text', content } },
+        ...(linkOnly || review ? [] : [button('我已处理，请核对', 'recheck'), button('标记受阻', 'blocked')]),
+        { tag: 'button', text: { tag: 'plain_text', content: review ? '查看并确认' : '打开测试后台' },
+          type: review ? 'primary' : 'default', behaviors: [{ type: 'open_url', default_url: admin.href }] },
       ] as CardElement[],
     },
   };

@@ -128,6 +128,8 @@ Admin 支持 Markdown 标题、编号列表、普通段落和结构化 JSON。�
 
 需要把人工待办私聊发给批次发起人时，设置 `HARNESS_FEISHU_LOGIN_APP_ID` 为 `huahuo-auth` 实际使用的飞书应用 ID。可用 `HARNESS_FEISHU_DIRECT_APP_SECRET` 单独配置该应用的密钥，私聊卡片链接使用 `HARNESS_ADMIN_ORIGIN`。当通知与登录共用一个应用时，也可沿用 `HARNESS_FEISHU_APP_ID`、`HARNESS_FEISHU_APP_SECRET` 和 `HARNESS_FEISHU_ADMIN_URL`。发起人须处于机器人的可用范围内。升级前的批次和用服务令牌创建的批次沿用群通知渠道。
 
+断言复核仍不一致时，也会私聊该批次的飞书发起人。卡片的「查看并确认」打开原待办，发起人可以继续等、跳过本步或终止本条用例。
+
 团队测试环境可在 `Test Harness release` 工作流中选择 `enable_feishu_direct`。工作流先检查测试集群到飞书的 HTTPS 连接，再引用统一登录的应用密钥并核验飞书应用令牌。
 
 升级先部署后台，再更新 Runner。旧 Runner 不领取包含人工等待的用例。

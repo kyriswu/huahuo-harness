@@ -65,7 +65,9 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   const privateCards: { receive_id: string; uuid: string; content: string }[] = [];
   t.mock.method(globalThis, 'fetch', async (url: URL, request: RequestInit) => {
     if (String(url) === 'https://auth.example.test/v1/access') {
-      assert.deepEqual(JSON.parse(String(request.body)), { openId: 'ou_batch_operator', tenantKey: 'fixture-team' });
+      const subject = JSON.parse(String(request.body));
+      assert.equal(subject.tenantKey, 'fixture-team');
+      assert.ok(['ou_batch_operator', 'ou_review_operator'].includes(subject.openId));
       return Response.json({ roleKey: 'access', environment: 'test' });
     }
     if (String(url).endsWith('/auth/v3/tenant_access_token/internal')) {
@@ -253,4 +255,43 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   assert.doesNotMatch(privateCards[0].content, /callback|请在测试手机上登录/);
   assert.equal((await run('handoff', openPrivate)).status, 200);
   assert.equal(privateCards.length, 1);
+
+  const reviewDevice = 'c'.repeat(64);
+  assert.equal((await run('heartbeat', { devices: [{
+    id: reviewDevice, hardwareHash: reviewDevice, connectionId: 'review-phone', model: 'Review phone',
+    platform: 'android', connection: 'connected', readiness: 'ready',
+  }] })).status, 200);
+  const reviewCookie = startAdminSession(new Request(origin), origin, 'Second fixture operator',
+    { openId: 'ou_review_operator', tenantKey: 'fixture-team' }).split(';')[0];
+  const reviewBatch = {
+    ...batch, batchId: 'private-assertion-review', deviceId: reviewDevice,
+    cases: [{ caseId: 'review-case', steps: [{ id: 'check-home', action: 'assertVisible', target: { using: 'id', value: 'home' } }] }],
+  };
+  const createdReview = await app.request(url('/batches'), {
+    method: 'POST', headers: { 'content-type': 'application/json', cookie: reviewCookie, origin: origin.origin }, body: JSON.stringify(reviewBatch),
+  });
+  assert.equal(createdReview.status, 202);
+  const reviewRun = assignmentSchema.parse((await (await run('claim', { hardwareHashes: [reviewDevice], supportsHandoff: true })).json()).assignment);
+  const reviewTurn = caseMemory.reserveVisualTurn(reviewRun.job, 'check-home', 1, undefined, null, 'missing-target', 'b'.repeat(64));
+  assert.ok(reviewTurn.state === 'reserved');
+  assert.ok(caseMemory.finishVisualTurn(reviewRun.job, 'check-home', 1, {
+    decision: 'report', disposition: 'assertion-review',
+  }, reviewTurn.token, { reason: 'Private observed page', screenshot: 'iVBORw0KGgo=' }));
+  const openReview = {
+    runId: reviewRun.job.runId, leaseToken: reviewRun.leaseToken, mode: 'open', stepId: 'check-home', challenge: 'assertion-review',
+  };
+  const controls = { 'X-Harness-Handoff-Decisions': '1' };
+  const openedReview = await run('handoff', openReview, controls);
+  assert.equal(openedReview.status, 200, await openedReview.clone().text());
+  const { handoff: reviewHandoff } = await openedReview.json();
+  for (let attempt = 0; privateCards.length < 2 && attempt < 20; attempt++) await delay(10);
+  assert.equal(privateCards.length, 2);
+  const reviewCard = privateCards[1];
+  assert.equal(reviewCard.receive_id, 'ou_review_operator');
+  assert.equal(reviewCard.uuid, reviewHandoff.requestId);
+  assert.match(reviewCard.content, /确认复核结果.*查看并确认/);
+  assert.match(reviewCard.content, new RegExp('handoff=' + reviewHandoff.requestId + '#handoff'));
+  assert.doesNotMatch(reviewCard.content, /Private observed page|iVBOR|ou_review_operator|callback/);
+  assert.equal((await run('handoff', openReview, controls)).status, 200);
+  assert.equal(privateCards.length, 2);
 });
