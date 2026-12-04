@@ -54,6 +54,15 @@ test('the iPhone setup option copies a wired first-use checklist with a real win
   assert.equal(elements['mac-setup-prompt'].value, copied[0]);
 });
 
+test('the Mac guide gives older iPhones a signed wireless helper and a cable-free window check', () => {
+  assert.match(macSetupGuide, /iOS 15\/16 通过 USB 可复用普通团队 WDA/);
+  assert.match(macSetupGuide, /支持配对通道、开发描述文件覆盖这台 iPhone/);
+  assert.match(macSetupGuide, /scripts\/prepare-paired-wda\.mjs/);
+  assert.ok(macSetupGuide.includes('https://github.com/kyriswu/huahuo-harness/blob/main/docs/ios-legacy-support.md'));
+  assert.match(macSetupGuide, /为这台手机选择新助手实际的 \.xctrunner Bundle ID/);
+  assert.match(macSetupGuide, /拔线后确认 Runner 实际读到目标 App 的可见窗口/);
+});
+
 test('the download area and version lookup use only the internal channel even if a signed release exists', async () => {
   const script = deviceOnboardingHtml.trim().replace(/^<script>|<\/script>$/g, '');
   for (const published of [false, true]) {
