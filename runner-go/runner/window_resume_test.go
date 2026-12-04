@@ -239,3 +239,27 @@ func TestRepeatedWindow503StopsAtDurableDeadline(t *testing.T) {
 		t.Fatal("lost the concrete last recovery reason", j.Events)
 	}
 }
+
+type cancelledDuringCleanup struct {
+	*simulatedSession
+	cancel context.CancelFunc
+}
+
+func (s *cancelledDuringCleanup) Find(context.Context, protocol.Locator) ([]Element, error) {
+	return nil, temporaryWDA503("WDA 读取界面遇到 HTTP 503，响应未提供底层原因。")
+}
+func (s *cancelledDuringCleanup) Close(context.Context) error { s.cancel(); return nil }
+
+func TestWDA503WithGrantCancelledDuringCleanupKeepsCheckpoint(t *testing.T) {
+	j, s, d, _ := iosWindowCheckpoint(t)
+	j.PausedFor, j.WindowRecoveryUntil = "", 0
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	phone := &cancelledDuringCleanup{&simulatedSession{}, cancel}
+	s.Drivers[protocol.IOS] = buildDriverFixture{open: func(bool) (Session, error) { return phone, nil }}
+	cursor := 0
+	j, err := s.executeAssignment(ctx, j, d, true, &cursor)
+	if err != nil || j.Result != nil || j.Checkpoint != 1 || j.WindowRecoveryUntil <= time.Now().UnixMilli() {
+		t.Fatal("lost recoverable checkpoint on grant cancellation", j, err)
+	}
+}

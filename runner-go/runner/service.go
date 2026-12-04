@@ -599,9 +599,13 @@ func (s Service) executeAssignment(leaseCtx context.Context, j Journal, device p
 			leaseCtx.Err() == nil && s.currentScreenLocked(leaseCtx, driver, device) {
 			return pause("locked")
 		}
-		if errors.Is(err, ErrSessionLost) && runningIOSCase(&j) && leaseCtx.Err() == nil {
-			// WDA session loss does not prove the physical device disconnected.
+		if errors.Is(err, ErrSessionLost) && runningIOSCase(&j) {
+			// Inventory can cancel this grant during session cleanup. Journal
+			// the recovery locally; only a new valid grant can resume the case.
 			startWindowRecovery(&j)
+			if wdaRecoveryReason(err) != "" && leaseCtx.Err() != nil {
+				_ = executor.failureWarning(&j, currentStep(), "execute", err, "")
+			}
 			return j, s.Store.Save(&j)
 		}
 		if errors.Is(err, ErrSessionLost) && closeErr == nil && leaseCtx.Err() == nil && attempt == 0 {
