@@ -10,15 +10,31 @@ import (
 	"strings"
 )
 
-// ImageVisibility corroborates a disputed displayed flag for a single existing
+// ElementVisibility corroborates a disputed displayed flag for a single existing
 // element. Bind XCTest's hit test to its WDA identity, never to a caption,
 // sibling's coordinates, or a second match of the business locator.
-func (s *Session) ImageVisibility(ctx context.Context, ref string) (bool, image.Rectangle, image.Rectangle, error) {
+func (s *Session) ElementVisibility(ctx context.Context, ref string) (bool, image.Rectangle, image.Rectangle, error) {
 	var empty image.Rectangle
 	if !resourcePattern.MatchString(ref) {
 		return false, empty, empty, nil
 	}
-	const query = "type == 'XCUIElementTypeImage' AND accessible == 1 AND hittable == 1"
+	kindReply, err := s.elementCommand(ctx, http.MethodGet, ref, "/name", nil)
+	if err != nil {
+		return false, empty, empty, err
+	}
+	kind, err := decodeValue[string](kindReply)
+	if err != nil {
+		return false, empty, empty, err
+	}
+	switch kind {
+	case "XCUIElementTypeImage", "XCUIElementTypeStaticText", "XCUIElementTypeButton",
+		"XCUIElementTypeLink", "XCUIElementTypeTextField", "XCUIElementTypeSecureTextField",
+		"XCUIElementTypeTextView", "XCUIElementTypeSearchField", "XCUIElementTypeSwitch",
+		"XCUIElementTypeSlider", "XCUIElementTypeCell", "XCUIElementTypePicker":
+	default:
+		return false, empty, empty, nil
+	}
+	query := "type == '" + kind + "' AND accessible == 1 AND hittable == 1"
 	ids, err := s.FindAll(ctx, "-ios predicate string", query)
 	if err != nil || !slices.Contains(ids, ref) {
 		return false, empty, empty, err
@@ -43,7 +59,7 @@ func (s *Session) ImageVisibility(ctx context.Context, ref string) (bool, image.
 	if target := s.targetName.Load(); target != nil {
 		name = *target
 	}
-	window := unobstructedImageWindow(source, s.appID, name, area)
+	window := unobstructedElementWindow(source, s.appID, name, kind, area)
 	if window.Empty() {
 		return false, area, window, nil
 	}
@@ -57,7 +73,7 @@ func (s *Session) ImageVisibility(ctx context.Context, ref string) (bool, image.
 	return current == area, area, window, err
 }
 
-func unobstructedImageWindow(source, app, name string, area image.Rectangle) image.Rectangle {
+func unobstructedElementWindow(source, app, name, kind string, area image.Rectangle) image.Rectangle {
 	var root docElement
 	decoder := xml.NewDecoder(strings.NewReader(source))
 	if area.Empty() || app == "" || len(source) > 2<<20 || decoder.Decode(&root) != nil || decoder.Decode(&docElement{}) != io.EOF {
@@ -73,7 +89,7 @@ func unobstructedImageWindow(source, app, name string, area image.Rectangle) ima
 	if !ok || root.Type != "XCUIElementTypeApplication" || root.Visible != "true" || !area.In(screen) {
 		return image.Rectangle{}
 	}
-	// The image may have generic ancestors whose AX visibility is also
+	// The target may have generic ancestors whose AX visibility is also
 	// misreported. Require its actual window, clip through scrolling parents,
 	// and reject overlapping visible leaf content from other branches.
 	var window image.Rectangle
@@ -117,8 +133,11 @@ func unobstructedImageWindow(source, app, name string, area image.Rectangle) ima
 			}
 		case "XCUIElementTypeScrollView", "XCUIElementTypeCollectionView", "XCUIElementTypeTable":
 			viewport = viewport.Intersect(rect)
-		case "XCUIElementTypeImage":
-			if rect == area {
+		case "XCUIElementTypeImage", "XCUIElementTypeStaticText", "XCUIElementTypeButton",
+			"XCUIElementTypeLink", "XCUIElementTypeTextField", "XCUIElementTypeSecureTextField",
+			"XCUIElementTypeTextView", "XCUIElementTypeSearchField", "XCUIElementTypeSwitch",
+			"XCUIElementTypeSlider", "XCUIElementTypeCell", "XCUIElementTypePicker":
+			if n.Type == kind && rect == area {
 				matches++
 				if n.Accessible == "true" && area.In(viewport) && len(n.Children) == 0 {
 					window = viewport
@@ -128,7 +147,7 @@ func unobstructedImageWindow(source, app, name string, area image.Rectangle) ima
 		}
 		if !viewport.Empty() && n.Visible == "true" && len(n.Children) == 0 && rect.Overlaps(area) {
 			// XCTest also lists background layout and scroll surfaces as
-			// leaves. Only tolerate unnamed layout underneath the image.
+			// leaves. Only tolerate unnamed layout underneath the target.
 			layout := n.Type == "XCUIElementTypeScrollView" || (n.Type == "XCUIElementTypeOther" && n.Accessible == "false")
 			if matches > 0 || !layout || n.Name != "" || n.Label != "" || n.Value != "" {
 				obstructed = true

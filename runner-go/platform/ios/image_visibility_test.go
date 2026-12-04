@@ -23,6 +23,10 @@ func TestCorroboratedImageWindow(t *testing.T) {
 		want         bool
 	}{
 		{"native hit in visible window", app(window(bg + group)), true},
+		{"button", app(window(strings.ReplaceAll(testImageNode, "XCUIElementTypeImage", "XCUIElementTypeButton"))), true},
+		{"text", app(window(strings.ReplaceAll(testImageNode, "XCUIElementTypeImage", "XCUIElementTypeStaticText"))), true},
+		{"input", app(window(strings.ReplaceAll(testImageNode, "XCUIElementTypeImage", "XCUIElementTypeTextField"))), true},
+		{"list cell", app(window(strings.ReplaceAll(testImageNode, "XCUIElementTypeImage", "XCUIElementTypeCell"))), true},
 		{"fully covered after target", app(window(group + bg)), false},
 		{"labelled cover in separate branch", app(window(strings.Replace(bg, "accessible='false'", "label='cover' accessible='true'", 1) + group)), false},
 		{"ambiguous overlap", app(window(testImageNode + testImageNode)), false},
@@ -38,7 +42,14 @@ func TestCorroboratedImageWindow(t *testing.T) {
 		{"invalid XML", app(window(testImageNode)) + "<extra/>", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := unobstructedImageWindow(tc.source, "com.example.target", "", area); (!got.Empty()) != tc.want {
+			if got := unobstructedElementWindow(tc.source, "com.example.target", "", func() string {
+				for _, kind := range []string{"XCUIElementTypeButton", "XCUIElementTypeStaticText", "XCUIElementTypeTextField", "XCUIElementTypeCell"} {
+					if tc.name == map[string]string{"XCUIElementTypeButton": "button", "XCUIElementTypeStaticText": "text", "XCUIElementTypeTextField": "input", "XCUIElementTypeCell": "list cell"}[kind] {
+						return kind
+					}
+				}
+				return "XCUIElementTypeImage"
+			}(), area); (!got.Empty()) != tc.want {
 				t.Fatalf("viewport %v", got)
 			}
 		})
@@ -73,6 +84,8 @@ func TestImageVisibilityRequiresSameNativeHitAcrossReads(t *testing.T) {
 						hits = append(hits, map[string]string{"ELEMENT": id})
 					}
 					json.NewEncoder(w).Encode(map[string]any{"value": hits})
+				case "/session/unit/element/target/name":
+					sendWDA(w, 200, `{"value":"XCUIElementTypeImage"}`)
 				case "/session/unit/element/target/rect":
 					rectangles++
 					if rectangles == 2 && tc.name == "moved after scene read" {
@@ -88,7 +101,7 @@ func TestImageVisibilityRequiresSameNativeHitAcrossReads(t *testing.T) {
 				}
 			})
 			s := Session{ID: "unit", appID: "com.example.target", client: &http.Client{Transport: d.transport}, base: fixtureWDA}
-			hit, rect, view, err := s.ImageVisibility(t.Context(), "target")
+			hit, rect, view, err := s.ElementVisibility(t.Context(), "target")
 			if err != nil || (hit && rect.Overlaps(view)) != tc.want || calls != len(tc.hits) {
 				t.Fatal(hit, rect, view, calls, err)
 			}

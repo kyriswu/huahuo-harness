@@ -697,7 +697,7 @@ func (session iosSession) find(ctx context.Context, target protocol.Locator, ver
 			return nil, mapIOSReadError(err)
 		}
 		if !visible && verifyVisibility && len(refs) == 1 {
-			hit, area, viewport, err := session.ImageVisibility(ctx, ref)
+			hit, area, viewport, err := session.ElementVisibility(ctx, ref)
 			if err != nil {
 				return nil, mapIOSReadError(err)
 			}
