@@ -8,7 +8,11 @@ on:
         type: boolean
         default: false
       enable_feishu_card_interactions:
-        description: Enable Feishu private card choices, feedback, and retained review images
+        description: Enable Feishu private card choices and feedback
+        type: boolean
+        default: false
+      enable_feishu_handoff_images:
+        description: Include retained review screenshots in Feishu private cards
         type: boolean
         default: false
 
@@ -59,6 +63,7 @@ jobs:
         env:
           HARNESS_ENABLE_FEISHU_DIRECT: ${{ inputs.enable_feishu_direct && '1' || '0' }}
           HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS: ${{ inputs.enable_feishu_card_interactions && '1' || '0' }}
+          HARNESS_ENABLE_FEISHU_HANDOFF_IMAGES: ${{ inputs.enable_feishu_handoff_images && '1' || '0' }}
           HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY: ${{ inputs.enable_feishu_card_interactions && secrets.HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY || '' }}
           HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN: ${{ inputs.enable_feishu_card_interactions && secrets.HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN || '' }}
         run: node scripts/release/cloud-deploy.mjs

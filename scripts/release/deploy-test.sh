@@ -4,6 +4,7 @@ test -s "${KUBECONFIG:?}"
 k() { ./kubectl -n ns-applications --request-timeout=20s "$@"; }
 enable_feishu_direct="${HARNESS_ENABLE_FEISHU_DIRECT:-0}"
 enable_feishu_cards="${HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS:-0}"
+enable_feishu_images="${HARNESS_ENABLE_FEISHU_HANDOFF_IMAGES:-0}"
 k exec -i deploy/huahuo-harness -c harness -- node --input-type=module - "$enable_feishu_direct" <<'JS'
 import assert from 'node:assert/strict';
 import {lookup} from 'node:dns/promises';
@@ -69,9 +70,11 @@ if [[ "$enable_feishu_cards" == 1 ]]; then
   rm -f feishu-callback-encrypt-key feishu-callback-token
   settings="$(jq -cn --argjson settings "$settings" --arg name "$callback_secret" '$settings + [
     {"name":"HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY","valueFrom":{"secretKeyRef":{"name":$name,"key":"encrypt-key"}}},
-    {"name":"HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN","valueFrom":{"secretKeyRef":{"name":$name,"key":"verification-token"}}},
-    {"name":"HARNESS_FEISHU_HANDOFF_IMAGES","value":"1"}
+    {"name":"HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN","valueFrom":{"secretKeyRef":{"name":$name,"key":"verification-token"}}}
   ]')"
+fi
+if [[ "$enable_feishu_images" == 1 ]]; then
+  settings="$(jq -cn --argjson settings "$settings" '$settings + [{"name":"HARNESS_FEISHU_HANDOFF_IMAGES","value":"1"}]')"
 fi
 deployment="$(k get deploy huahuo-harness -o json | jq -ce --argjson settings "$settings" '
   .spec.template.spec.containers[0] as $container
@@ -95,7 +98,7 @@ patch="$(jq -cn --argjson deployment "$deployment" --arg to "$HARNESS_RELEASE_IM
 k patch deploy huahuo-harness --type=json -p "$patch"
 printf 'HARNESS_RELEASE_CHECK deployment_patch\n'
 if ./kubectl -n ns-applications rollout status deploy/huahuo-harness --timeout=180s &&
-  k exec -i deploy/huahuo-harness -c harness -- node --input-type=module - "$enable_feishu_direct" "$enable_feishu_cards" <<'JS'
+  k exec -i deploy/huahuo-harness -c harness -- node --input-type=module - "$enable_feishu_direct" "$enable_feishu_cards" "$enable_feishu_images" <<'JS'
 import assert from 'node:assert/strict';
 import {createCipheriv,createHash,randomBytes} from 'node:crypto';
 console.log('HARNESS_RELEASE_CHECK rollout');
@@ -149,6 +152,8 @@ if (process.argv[3] === '1') {
   console.log('HARNESS_RELEASE_CHECK feishu_callback', response.status);
   assert.equal(response.status, 200);
   assert.equal((await response.json()).challenge, challenge);
+}
+if (process.argv[4] === '1') {
   assert.equal(process.env.HARNESS_FEISHU_HANDOFF_IMAGES, '1');
   console.log('HARNESS_RELEASE_CHECK feishu_screenshots', process.env.HARNESS_ALLOW_SCREENSHOTS === '1' ? 1 : 0);
 }

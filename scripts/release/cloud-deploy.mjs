@@ -10,7 +10,8 @@ const operation = readFileSync(new URL('./import-image.sh', import.meta.url), 'u
 const operationHash = createHash('sha256').update(operation).digest('hex');
 const revision = process.env.GITHUB_SHA;
 const enableFeishuCards = process.env.HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS === '1';
-const enableFeishuDirect = enableFeishuCards || process.env.HARNESS_ENABLE_FEISHU_DIRECT === '1' ? '1' : '0';
+const enableFeishuImages = process.env.HARNESS_ENABLE_FEISHU_HANDOFF_IMAGES === '1';
+const enableFeishuDirect = enableFeishuCards || enableFeishuImages || process.env.HARNESS_ENABLE_FEISHU_DIRECT === '1' ? '1' : '0';
 const feishuCallback = enableFeishuCards ? {
   encryptKey: process.env.HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY,
   token: process.env.HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN,
@@ -120,6 +121,7 @@ printf '%s  %s\\n' '${operationHash}' "$dir/operation.sh" | sha256sum --check --
 export KUBECONFIG="$dir/kubeconfig" GITHUB_SHA='${revision}' GITHUB_STEP_SUMMARY="$dir/summary"
 export HARNESS_ENABLE_FEISHU_DIRECT='${enableFeishuDirect}'
 export HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS='${enableFeishuCards ? '1' : '0'}'
+export HARNESS_ENABLE_FEISHU_HANDOFF_IMAGES='${enableFeishuImages ? '1' : '0'}'
 ln -s /usr/bin/kubectl "$dir/kubectl"
 cd "$dir"
 source "$dir/operation.sh"
