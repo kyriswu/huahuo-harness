@@ -97,6 +97,41 @@ test('an existing login draft asks directly for the text that proves login succe
   assert.match(draft.reply, /登录成功后，手机上会出现哪个只有登录后才能看到的标题或按钮/);
   assert.match(draft.reply, /例如.*工作台/);
   assert.doesNotMatch(draft.reply, /handoff|控件 ID/);
+
+  chat.accept(chatRequestSchema.parse({ conversationId, messageId: randomUUID(), text: '确认测试', attachments: [] }));
+  const blocked = await settled(chat, conversationId);
+  assert.equal(blocked.status, 'needs-input');
+  assert.equal(blocked.reply, draft.reply);
+  assert.equal(harness.listBatches().length, 0);
+});
+
+test('a standalone 确认测试 confirms the latest draft exactly once', async t => {
+  const harness = new HarnessStore(':memory:');
+  t.after(() => harness.close());
+  harness.heartbeat('mac', [android]);
+  const chat = new HarnessChat(':memory:', harness, async batch => { harness.enqueueBatch(batch); });
+  const conversationId = randomUUID();
+  const send = async (text: string, attachments: { name: string; mimeType: string; content: string }[] = []) => {
+    chat.accept(chatRequestSchema.parse({ conversationId, messageId: randomUUID(), text, attachments }));
+    return settled(chat, conversationId);
+  };
+  const draft = await send('检查“无限花火”是否可见');
+  assert.ok('document' in draft && draft.canRunDocument);
+  const attachment = { name: '用例.md', mimeType: 'text/markdown', content: Buffer.from(draft.document).toString('base64') };
+  const withAttachment = await send('确认测试', [attachment]);
+  assert.ok('document' in withAttachment && withAttachment.canRunDocument);
+  const followup = await send('确认测试范围\n<!-- huahuo-chat-case-document:malformed -->');
+  assert.equal(followup.status, 'needs-input');
+  assert.equal((await send('确认测试')).reply, followup.reply);
+  assert.equal((await send('确认测试')).status, 'needs-input');
+  assert.equal((await send('为什么？')).reply, followup.reply);
+  assert.equal((await send('确认执行')).reply, followup.reply);
+  assert.equal((await send('确认下发')).status, 'needs-input');
+  assert.equal(harness.listBatches().length, 0);
+  await send(draft.document);
+  assert.equal((await send('确认测试')).status, 'queued');
+  assert.equal((await send('确认测试')).status, 'completed');
+  assert.equal(harness.listBatches().length, 1);
 });
 
 test('a follow-up includes twenty prior turns of the same conversation', async t => {
@@ -422,4 +457,108 @@ test('Android version library draft resolves latest on confirmation and selects 
     assert.equal(batch?.deviceId, android.hardwareHash);
     assert.equal(batch?.apkId, 'b'.repeat(64));
   } finally { harness.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('a revision uses the submitted single-case material for read-only checkpoints across follow-ups', async t => {
+  const previousModel = process.env.HARNESS_PLANNER_MODEL;
+  process.env.HARNESS_PLANNER_MODEL = 'openai/offline-chat-test';
+  t.after(() => {
+    if (previousModel === undefined) delete process.env.HARNESS_PLANNER_MODEL;
+    else process.env.HARNESS_PLANNER_MODEL = previousModel;
+  });
+  const store = new HarnessStore(':memory:');
+  t.after(() => store.close());
+  store.heartbeat('mac', [{ ...android, platform: 'ios' }]);
+  const chat = new HarnessChat(':memory:', store, async () => { throw new Error('Drafting must not dispatch'); });
+  const conversationId = randomUUID();
+  async function send(text: string, attachments: Array<{name: string; mimeType: string; content: string}> = []) {
+    chat.accept(chatRequestSchema.parse({ conversationId, messageId: randomUUID(), deviceId: hardwareHash, text, attachments }));
+    return settled(chat, conversationId);
+  }
+  const revision = '同意改为本人在手机上完成验证码登录，保留登录前后检查';
+  const notes = { source: null, readiness: null, priority: 'P1', coverage: ['main'], data: [], steps: [], preconditions: [] };
+  const screen = (value: string) => ({using: 'text', value});
+  const read = (value: string) => ({action: 'assertVisible', target: screen(value), expectedText: null, after: null});
+  let after = '我的资产';
+  t.mock.method(Agent.prototype, 'generate', async () => ({object: {kind: 'run', reply: '草稿', title: '验证码登录', cases: [{
+    title: '验证码登录', sourceText: revision, sourceId: null, notes, issue: null,
+    steps: [read('验证码登录'), {...read(after), action: 'handoff', prompt: '请在手机上完成验证码登录', verifyAction: true}, read(after)],
+  }]}}));
+  const file = (text: string) => ({name: '用例.md', mimeType: 'text/markdown', content: Buffer.from(text).toString('base64')});
+  await send('', [file('## OTHER-001 · 无关资料\n1. 检查「管理中心」可见。')]);
+  await send('', [file('# 登录场景\n参考页面文案「我的资产」。\n## HH-APP-001 · 登录\n1. 检查「验证码登录」可见。')]);
+  const fixed = await send(revision);
+  assert.ok('document' in fixed && fixed.canRunDocument, fixed.reply);
+  after = '管理中心';
+  const other = await send(revision);
+  assert.ok('document' in other && !other.canRunDocument, other.reply);
+  assert.equal(store.listBatches().length, 0);
+});
+
+test('a delegated goal survives chat confirmation, and only a capable Runner receives the original checks', async t => {
+  const prior = process.env.HARNESS_PLANNER_MODEL;
+  process.env.HARNESS_PLANNER_MODEL = 'openai/offline-chat-test';
+  t.after(() => {
+    if (prior === undefined) delete process.env.HARNESS_PLANNER_MODEL;
+    else process.env.HARNESS_PLANNER_MODEL = prior;
+  });
+  const text = '帮我找到历史记录，确认能看到录音列表，怎么进去由你看页面决定';
+  const checks = ['历史记录', '录音列表'].map(value => ({
+    action: 'assertVisible', target: { using: 'text', value }, expectedText: null, after: null,
+  }));
+  const planner = t.mock.method(Agent.prototype, 'generate', async () => ({ object: {
+    kind: 'run', reply: '已整理', title: '核对录音列表', cases: [{
+      title: '核对录音列表', sourceId: null, sourceText: text, issue: null, discoverNavigation: true, steps: checks,
+      notes: { coverage: ['main'], priority: 'P1', readiness: null, source: null, preconditions: [], data: [], steps: [] },
+    }],
+  } }));
+  const store = new HarnessStore(':memory:');
+  t.after(() => store.close());
+  store.heartbeat('fixture-mac', [{ ...android, platform: 'ios' }]);
+  const chat = new HarnessChat(':memory:', store, async batch => { store.enqueueBatch(batch); });
+  const conversationId = randomUUID();
+  const send = (message: string) => chat.accept(chatRequestSchema.parse({
+    messageId: randomUUID(), conversationId, deviceId: hardwareHash, text: message, attachments: [],
+  }));
+  send(text);
+  const draft = await settled(chat, conversationId);
+  assert.ok('document' in draft && draft.canRunDocument, draft.reply);
+  assert.match(draft.document, /现场选路/);
+  assert.equal(store.listBatches().length, 0);
+  send('确认测试');
+  assert.equal((await settled(chat, conversationId)).status, 'queued');
+  assert.equal(planner.mock.callCount(), 1);
+  assert.equal(store.claim('fixture-mac'), null);
+  const job = store.claim('fixture-mac', [hardwareHash], [], false, false, undefined,
+    false, false, false, undefined, false, false, false, false, false, true)?.job;
+  assert.ok(job?.recovery.discoverNavigation);
+  assert.deepEqual(job.steps.map(s => s.action), ['assertVisible', 'assertVisible']);
+  assert.match(job.steps[0].target.value, /历史记录/);
+  assert.match(job.steps[1].target.value, /录音列表/);
+});
+
+test('a single read-only Markdown case uses the accompanying route instruction without another model round', async t => {
+  const store = new HarnessStore(':memory:');
+  t.after(() => store.close());
+  const chat = new HarnessChat(':memory:', store, async () => assert.fail('Drafting must not dispatch'));
+  const plan = async (text: string, note = '') => {
+    const conversationId = randomUUID();
+    const body = ['## REC-001 · 录音历史', note,
+      '1. 检查「历史记录」可见。', '2. 检查「录音列表」可见。'].filter(Boolean).join('\n');
+    chat.accept(chatRequestSchema.parse({ conversationId, messageId: randomUUID(), text,
+      attachments: [{ name: '录音.md', mimeType: 'text/markdown', content: Buffer.from(body).toString('base64') }] }));
+    const turn = await settled(chat, conversationId);
+    assert.ok('document' in turn, turn.reply);
+    return turn;
+  };
+  const granted = await plan('执行附件，路线由你现场决定');
+  assert.equal(granted.canRunDocument, true);
+  assert.match(granted.document, /现场选路/);
+  assert.match(granted.document, /录音列表/);
+  const attachmentOnly = await plan('', '备注：路线由你现场决定。');
+  assert.doesNotMatch(attachmentOnly.document, /现场选路/);
+  const currentPage = await plan('执行附件，路线由你现场决定', '备注：只检查当前页面。');
+  assert.doesNotMatch(currentPage.document, /现场选路/);
+  const incomplete = await plan('执行附件，路线由你现场决定，中途必须实际点击「试听」');
+  assert.equal(incomplete.canRunDocument, false);
 });

@@ -1,9 +1,261 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Agent } from '@mastra/core/agent';
-import { planChat, planChatMaterials } from '../src/cloud/chat-planner.js';
+import { isCaseAuthoring, planChat, planChatMaterials } from '../src/cloud/chat-planner.js';
 
 const android = { platform: 'android' as const, appId: 'com.hangzhouchuda.huahuoai', files: [] };
+
+test('branch preflight resolves the selected platform and keeps unverified setup requirements', async () => {
+  const build = (condition: string) => ['## HH-APP-001 · 选择页面',
+    '前置条件：' + condition, '如果可见「第一页面」：', '1. 检查「第一项目」可见。',
+    '如果可见「第二页面」：', '1. 检查「第二项目」可见。', '汇合后：', '1. 检查「共同结果」可见。'].join('\n');
+  const plan = async (platform: 'ios' | 'android', condition: string) =>
+    (await planChatMaterials({ ...android, platform, text: build(condition) }, false, 'focused')).cases?.[0];
+  const requirement = '所选测试版本的平台为 iOS';
+  const ready = await plan('ios', requirement);
+  assert.equal(ready?.steps[0]?.action, 'branch');
+  assert.ok(ready.sourceText?.includes(requirement));
+  assert.match((await plan('android', requirement))?.beforeRunIssue ?? '', /iOS/);
+  assert.match((await plan('ios', requirement + '，短信服务可用'))?.beforeRunIssue ?? '', /短信服务可用/);
+});
+
+test('a delegated route is scoped to this request and still needs its actual result and authored actions', async (t) => {
+  const original = process.env.HARNESS_PLANNER_MODEL;
+  process.env.HARNESS_PLANNER_MODEL = 'openai/offline-chat-test';
+  t.after(() => {
+    if (original === undefined) delete process.env.HARNESS_PLANNER_MODEL;
+    else process.env.HARNESS_PLANNER_MODEL = original;
+  });
+  const step = (action: string, value: string) => ({ action, target: { using: 'text', value }, after: null, expectedText: null });
+  const history = step('assertVisible', '历史记录'), recordings = step('assertVisible', '录音列表');
+  const goal = '帮我找到历史记录，确认能看到录音列表，怎么进去由你看页面决定';
+  let steps = [history, recordings];
+  let excerpt = '';
+  let discoverNavigation: boolean | undefined = true;
+  t.mock.method(Agent.prototype, 'generate', async function (this: Agent) {
+    const notes = { coverage: ['main'], priority: 'P1', readiness: null, source: null, preconditions: [], data: [], steps: [] };
+    const entry = { title: '检查录音列表', sourceText: excerpt, steps, issue: null,
+      ...(discoverNavigation === undefined ? {} : { discoverNavigation }) };
+    return { object: { kind: 'run', reply: '已整理', title: entry.title,
+      cases: [this.id === 'huahuo-chat-materials' ? { ...entry, sourceId: null, notes } : entry] } };
+  });
+  const device = { ...android, platform: 'ios' as const };
+  for (const plan of [
+    (text: string) => planChat({ ...device, text }),
+    (text: string) => planChatMaterials({ ...device, text }, false, 'focused'),
+  ]) {
+    discoverNavigation = true;
+    steps = [history, recordings];
+    excerpt = '帮我找到历史记录';
+    const ready = (await plan(goal)).cases?.[0];
+    assert.equal(ready?.recovery.discoverNavigation, true);
+    assert.deepEqual(ready?.steps.map(s => s.action), ['assertVisible', 'assertVisible']);
+    assert.match(ready.steps[1].target.value, /录音列表/u);
+    assert.equal((await plan('帮我进入历史记录，确认能看到录音列表')).cases?.[0].recovery.discoverNavigation, true);
+    steps = [history];
+    assert.ok(!(await plan(goal)).cases?.some(c => c.steps.length));
+    const ordered = '帮我进入历史记录，中途必须实际点击「试听」，然后确认能看到录音列表，路线由你决定';
+    steps = [history, recordings];
+    assert.ok(!(await plan(ordered)).cases?.some(c => c.steps.length));
+    steps = [history, step('tap', '试听'), recordings];
+    assert.deepEqual((await plan(ordered)).cases?.[0].steps.map(s => s.action), ['assertVisible', 'tap', 'assertVisible']);
+    for (discoverNavigation of [undefined, false]) {
+      excerpt = '帮我进入历史记录';
+      steps = [history, recordings];
+      assert.ok(!(await plan(ordered)).cases?.some(c => c.steps.length), 'a truncated quote must not discard the required tap');
+      steps = [history, step('tap', '试听')];
+      assert.ok(!(await plan(ordered)).cases?.some(c => c.steps.length), 'a truncated quote must not discard the result');
+      steps = [history, step('tap', '试听'), recordings];
+      const complete = (await plan(ordered)).cases?.[0];
+      assert.deepEqual(complete?.steps.map(s => s.action), ['assertVisible', 'tap', 'assertVisible']);
+      assert.equal(Boolean(complete?.recovery.discoverNavigation), discoverNavigation !== false);
+    }
+    discoverNavigation = undefined;
+    for (const prefix of ['', '帮我进入历史记录，']) {
+      const nonempty = prefix + '确认录音列表里至少有一条录音';
+      excerpt = '录音列表';
+      for (const target of ['录音列表', '录音']) {
+        steps = [step('assertVisible', target)];
+        const insufficient = await plan(nonempty);
+        assert.ok(!insufficient.cases?.some(c => c.steps.length), 'a tab, heading or generic label cannot prove a list contains a row');
+        assert.match(insufficient.reply, /列表项|记录行/u);
+      }
+      steps = [recordings, step('assertVisible', '周一晨会')];
+      const proven = (await plan(nonempty + '，样例行标题为「周一晨会」')).cases?.[0];
+      assert.equal(proven?.steps.length, 2);
+    }
+    const stages = '帮我进入历史记录，检查录音列表；再前往帮助中心，检查常见问题';
+    const help = step('assertVisible', '帮助中心'), questions = step('assertVisible', '常见问题');
+    steps = [step('assertVisible', '创作')];
+    const buttonOnly = await plan('进入创作，入口由你决定');
+    assert.ok(!buttonOnly.cases?.some(c => c.steps.length));
+    assert.match(buttonOnly.reply, /独有|区分/u);
+    steps = [recordings, help, questions];
+    const midCase = await plan('先检查录音列表；再前往帮助中心，检查常见问题');
+    assert.deepEqual(midCase.cases?.[0].recovery.navigationStepIds, ['step-2']);
+    steps = [history, recordings, help, questions];
+    const staged = (await plan(stages)).cases?.[0];
+    assert.deepEqual(staged?.recovery.navigationStepIds, ['step-1', 'step-3']);
+    steps = [history, recordings, help];
+    assert.ok(!(await plan(stages)).cases?.some(c => c.steps.length), 'the content at the second stop is required');
+    steps = [history, recordings, help, help, questions];
+    assert.deepEqual((await plan(stages)).cases?.[0].recovery.navigationStepIds, ['step-1'], 'ambiguous matches do not authorize another search');
+    steps = [history, recordings, questions];
+    assert.ok(!(await plan(stages)).cases?.some(c => c.steps.length), 'the second named destination must be preserved');
+    discoverNavigation = true;
+    steps = [recordings];
+    assert.ok(!(await plan('帮我找到历史记录，必须实际提交本次测试内容，确认能看到录音列表')).cases?.some(c => c.steps.length));
+    const locked = await plan('只检查当前页面是否显示录音列表，不要自行导航');
+    assert.ok(!locked.cases?.some(c => c.recovery.discoverNavigation));
+    const vague = await plan('帮我看看这个行不行，怎么进去由你看页面决定');
+    assert.ok(!vague.cases?.some(c => c.steps.length));
+    assert.match(vague.reply, /页面|结果/u);
+  }
+  const attachment = { name: '其他用例.txt', status: 'read' as const, text: goal };
+  const indirect = await planChatMaterials({ ...device, text: '按附件检查录音列表', files: [attachment] }, true, 'focused');
+  assert.ok(!indirect.cases?.some(c => c.recovery.discoverNavigation));
+  const prior = await planChatMaterials({ ...device, text: '确认录音列表是否可见',
+    history: [{ text: goal, reply: '可以按现场选择入口' }] }, true, 'focused');
+  assert.ok(!prior.cases?.some(c => c.recovery.discoverNavigation));
+});
+
+test('business actions require their occurrence, and account prerequisites verify current identity', async t => {
+  const prior = process.env.HARNESS_PLANNER_MODEL;
+  process.env.HARNESS_PLANNER_MODEL = 'openai/offline-chat-test';
+  t.after(() => { if (prior === undefined) delete process.env.HARNESS_PLANNER_MODEL; else process.env.HARNESS_PLANNER_MODEL = prior; });
+  const read = (value: string, using = 'text', expectedText: string | null = null) => ({
+    action: expectedText ? 'assertText' : 'assertVisible', target: { using, value }, expectedText, after: null });
+  const human = (prompt: string, proof: string, verifyAction: boolean) =>
+    ({ ...read(proof), action: 'handoff', prompt, completionDescription: '显示「' + proof + '」', verifyAction });
+  const detail = read('文章详情'), editor = read('写文章页'), result = read('文章标题');
+  let steps: Array<ReturnType<typeof read> | ReturnType<typeof human>> = [], excerpt = '文章标题';
+  let preconditions: string[] = [];
+  t.mock.method(Agent.prototype, 'generate', async function (this: Agent) {
+    const entry = { title: '核对文章', sourceText: excerpt, steps, issue: null };
+    const notes = { coverage: ['main'], priority: 'P1', readiness: null, source: null, preconditions, data: [], steps: [] };
+    return { object: { kind: 'run', reply: '已整理', title: entry.title,
+      cases: [this.id.endsWith('materials') ? { ...entry, sourceId: null, notes } : entry] } };
+  });
+  const device = { ...android, platform: 'ios' as const };
+  for (const plan of [(text: string) => planChat({ ...device, text }),
+    (text: string) => planChatMaterials({ ...device, text }, false, 'focused')]) {
+    preconditions = [];
+    for (const op of ['创建文章', '新建文章', '保存文章', '切换到账号B']) {
+      const text = '进入文章详情；再前往写文章页，由本人在手机上实际' + op + '，确认能看到文章标题';
+      steps = [detail, editor, result];
+      assert.ok(!(await plan(text)).cases?.some(c => c.steps.length), 'a final title cannot prove ' + op);
+      if (op !== '切换到账号B') {
+        steps = [detail, editor, human('实际' + op, '文章标题', true), result];
+        assert.ok((await plan(text)).cases?.[0].steps.some(s => s.action === 'handoff' && s.verifyAction));
+      }
+    }
+    for (const condition of ['要求已登录账号B', '前置条件：已登录账号B']) {
+      const base = condition + '\n检查文章标题';
+      for (const generic of ['', '，当前身份标志为「首页」', '，当前身份标志为「登录成功」', '，当前身份标志为「当前账号：A」']) {
+        steps = [read(generic ? generic.split('「')[1].slice(0, -1) : '文章标题'), result];
+        const blocked = await plan(condition + generic + '\n检查文章标题');
+        assert.ok(!blocked.cases?.some(c => c.steps.length));
+        assert.match(blocked.reply, /文字.*账号 B/u);
+      }
+      preconditions = ['已登录账号B'];
+      const identified = condition + '，当前身份标志为「当前账号：B」\n检查文章标题';
+      steps = [read('当前账号：B'), result];
+      assert.deepEqual((await plan(identified)).cases?.[0].steps.map(s => s.action), ['assertVisible', 'assertVisible']);
+      steps = [human('请在手机上核对当前身份', '当前账号：B', false), result];
+      const handoff = (await plan(identified)).cases?.[0].steps[0];
+      assert.ok(handoff?.action === 'handoff' && !handoff.verifyAction);
+      steps = [result, read('当前账号：B')];
+      assert.ok(!(await plan(identified)).cases?.some(c => c.steps.length), 'a start condition must precede the business check');
+      assert.ok(!(await plan(base)).cases?.some(c => c.steps.length));
+    }
+    preconditions = [];
+    excerpt = '文章标题';
+    const change = '由本人在手机上实际切换到账号B，当前身份标志为「当前账号：B」，确认能看到文章标题';
+    steps = [human('实际切换到账号B', '文章标题', true), result];
+    assert.ok(!(await plan(change)).cases?.some(c => c.steps.length));
+    steps = [human('实际切换到账号B', '当前账号：B', true), result];
+    assert.ok((await plan(change)).cases?.[0].steps.some(s => s.action === 'handoff' && s.verifyAction));
+    steps = [result];
+    assert.match((await plan('实际换账号，检查文章标题')).reply, /哪个测试账号/u);
+    steps = [read('我的资产'), result];
+    assert.deepEqual((await plan('要求已登录状态，登录后独有标志为「我的资产」，检查文章标题')).cases?.[0].steps.map(s => s.action),
+      ['assertVisible', 'assertVisible']);
+    for (const [evidence, target] of [
+      ['当前账号字段 id=currentAccount 显示 B', read('currentAccount', 'id', 'B')],
+      ['账号B的专属标志是「B的个人空间」', read('B的个人空间')],
+    ] as const) {
+      const text = '要求已登录账号B，' + evidence + '，检查文章标题';
+      steps = [target, result];
+      assert.equal((await plan(text)).cases?.[0].steps.length, 2);
+      steps = [read(target.target.value, target.target.using, 'A'), result];
+      assert.ok(!(await plan(text)).cases?.some(c => c.steps.length));
+    }
+    steps = [read('菜单有B'), result];
+    assert.ok(!(await plan('要求已登录账号B，账号B的专属标志是「菜单有B」，检查文章标题')).cases?.some(c => c.steps.length));
+    const create = '实际创建文章，点击「新建文章」，检查「文章已创建」可见';
+    steps = [{ ...read('新建文章'), action: 'tap' }, read('文章已创建')];
+    assert.deepEqual((await plan(create)).cases?.[0].steps.map(s => s.action), ['tap', 'assertVisible']);
+    steps = [read('文章已创建')];
+    assert.ok(!(await plan(create)).cases?.some(c => c.steps.length));
+    steps = [{ ...read('新建账号'), action: 'tap' }, read('文章已创建')];
+    assert.ok(!(await plan(create.replace('新建文章', '新建账号'))).cases?.some(c => c.steps.length));
+    steps = [result];
+    const formal = await plan('前置条件：已安装指定字体\n检查文章标题');
+    assert.ok(!formal.cases?.some(c => c.steps.length));
+    assert.match(formal.reply, /指定字体/);
+  }
+});
+
+test('a deterministic material confirms a declared account with the supplied current-account field', async t => {
+  t.mock.method(Agent.prototype, 'generate', () => { throw Error('This case has all executable assertions'); });
+  const text = ['前置条件：已登录账号B，当前账号字段 id=currentAccount 显示 B', '断言文本 id: currentAccount => B', '检查「文章标题」可见'].join('\n');
+  const plan = await planChatMaterials({ ...android, text }, false, 'focused');
+  assert.deepEqual(plan.cases?.[0].steps.map(s => s.action), ['assertText', 'assertVisible']);
+});
+
+test('a scoped draft revision keeps its earlier UI labels without borrowing actions or other cases', async (t) => {
+  const original = process.env.HARNESS_PLANNER_MODEL;
+  process.env.HARNESS_PLANNER_MODEL = 'openai/offline-chat-test';
+  t.after(() => {
+    if (original === undefined) delete process.env.HARNESS_PLANNER_MODEL;
+    else process.env.HARNESS_PLANNER_MODEL = original;
+  });
+  const text = '同意改为本人在手机上完成验证码登录，保留登录前后检查';
+  const source = '检查「验证码登录」，原步骤点击「原按钮」。通过条件：本次登录后出现「我的资产」。测试占位密码为「example-value」。';
+  const request = { ...android, platform: 'ios' as const, text, revisionEvidence: source, history: [
+    { text: '其他用例检查「其他页面」', reply: '助手曾猜测「未证实的页面」' },
+    { text: source, reply: '原测试方案' },
+  ] };
+  const step = (action: string, value: string, using = 'text') =>
+    ({ action, target: { using, value }, after: null, expectedText: null });
+  const first = step('assertVisible', '验证码登录');
+  const handoff = { ...step('handoff', '我的资产'), prompt: '请在手机上完成验证码登录',
+    completionDescription: '可见「我的资产」', verifyAction: true };
+  const notes = { coverage: ['main'], priority: 'P1', readiness: null, source: null, preconditions: [], data: [], steps: [] };
+  const entry = { title: '在手机上登录', sourceText: text, sourceId: null, issue: null, notes,
+    steps: [first, handoff, step('assertVisible', '我的资产')] };
+  let cases = [entry];
+  t.mock.method(Agent.prototype, 'generate', async () =>
+    ({ object: { kind: 'run', reply: '已整理', title: entry.title, cases } }));
+  const plan = (input = request) => planChatMaterials(input, true, 'focused');
+  assert.equal(isCaseAuthoring(text, true), true);
+  assert.equal(isCaseAuthoring(text, false), false);
+  assert.deepEqual((await plan()).cases?.[0].steps.map(s => s.action), ['assertVisible', 'handoff', 'assertVisible']);
+  assert.equal((await plan({ ...request, revisionEvidence: '' })).cases?.[0].steps.length, 0);
+  for (const [value, using] of [['其他页面', 'text'], ['未证实的页面', 'text'], ['我的资产', 'id'], ['example-value', 'text']]) {
+    cases = [{ ...entry, steps: [step('assertVisible', value, using), handoff] }];
+    assert.equal((await plan()).cases?.[0].steps.length, 0);
+  }
+  cases = [{ ...entry, sourceText: '', steps: [step('assertVisible', '其他页面'), handoff] }];
+  assert.equal((await plan()).cases?.[0].steps.length, 0);
+  cases = [{ ...entry, steps: [step('tap', '原按钮'), handoff, first] }];
+  assert.equal((await plan()).cases?.[0].steps.length, 0);
+  const unapprovedHandoff = { ...handoff, prompt: '请删除账号' };
+  cases = [{ ...entry, steps: [first, unapprovedHandoff] }];
+  assert.equal((await plan()).cases?.[0].steps.length, 0);
+  cases = [entry, { ...entry, title: '另一条' }];
+  assert.ok((await plan()).cases?.every(c => c.steps.length === 0));
+});
 
 test('phone and SMS sign-in requests explain the human step without sending data to a model', async (context) => {
   const originalModel = process.env.HARNESS_PLANNER_MODEL;

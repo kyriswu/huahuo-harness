@@ -109,11 +109,13 @@ type Alert struct {
 }
 
 type Recovery struct {
-	MaxAttempts      int      `json:"maxAttempts"`
-	Reactivate       bool     `json:"reactivate"`
-	BannerWaitMs     int64    `json:"bannerWaitMs"`
-	Alerts           []Alert  `json:"alerts"`
-	NavigationLabels []string `json:"navigationLabels,omitempty"`
+	NavigationStepIDs  []string `json:"navigationStepIds,omitempty"`
+	DiscoverNavigation bool     `json:"discoverNavigation,omitempty"`
+	MaxAttempts        int      `json:"maxAttempts"`
+	Reactivate         bool     `json:"reactivate"`
+	BannerWaitMs       int64    `json:"bannerWaitMs"`
+	Alerts             []Alert  `json:"alerts"`
+	NavigationLabels   []string `json:"navigationLabels,omitempty"`
 }
 
 type Build struct {

@@ -1,0 +1,131 @@
+package android
+
+import (
+	"strings"
+
+	"huahuo.dev/harness/runner/protocol"
+)
+
+// Used only by the local recovery path. TapTarget resolves it against the
+// latest app hierarchy again before using the chosen native tab's bounds.
+const NativeTabLocator = "harness-native-tab"
+
+func NativeNavigationTabs(nodes []Node, app string) map[string]Node {
+	if HasAppDialog(nodes, app) {
+		return nil
+	}
+	bar := -1
+	for i, n := range nodes {
+		if !n.Visible {
+			continue
+		}
+		if n.PackageName != app || n.Password || n.Editable || strings.HasSuffix(n.ClassName, "EditText") ||
+			n.ClassName == "android.webkit.WebView" || strings.HasSuffix(n.ResourceID, "/parentPanel") {
+			return nil
+		}
+		if n.ClassName == "android.widget.TabWidget" {
+			if bar != -1 || !n.Enabled {
+				return nil
+			}
+			bar = i
+		}
+	}
+	if bar < 0 {
+		return nil
+	}
+	tabs := map[string]Node{}
+	seen := map[string]bool{}
+	for i, n := range nodes {
+		if !n.Visible || n.Parent != bar {
+			continue
+		}
+		label := n.Description
+		if label == "" {
+			label = n.Text
+		}
+		if !protocol.LiveNavigationTabLabel(label) || n.Text != "" && n.Text != label {
+			continue
+		}
+		if seen[label] {
+			delete(tabs, label)
+			continue
+		}
+		seen[label] = true
+		switch n.ClassName {
+		case "android.widget.Button", "android.widget.TextView", "android.widget.LinearLayout", "android.widget.FrameLayout":
+			if n.AvailableTab && n.Clickable && !n.Checkable && nativeTabUncovered(nodes, i) {
+				tabs[label] = n
+			}
+		}
+	}
+	return tabs
+}
+
+// The native Android input path taps the node center. A second surface at
+// that point must not substitute its own action for the reviewed tab.
+func nativeTabUncovered(nodes []Node, tab int) bool {
+	bounds := nodes[tab].Bounds
+	x := bounds.Left + (bounds.Right-bounds.Left)/2
+	y := bounds.Top + (bounds.Bottom-bounds.Top)/2
+	ancestor := func(parent, child int) bool {
+		for p := nodes[child].Parent; p >= 0 && p < child; p = nodes[child].Parent {
+			if p == parent {
+				return true
+			}
+			child = p
+		}
+		return false
+	}
+	for i, node := range nodes {
+		b := node.Bounds
+		if !node.Visible || x < b.Left || x >= b.Right || y < b.Top || y >= b.Bottom || i == tab || ancestor(i, tab) {
+			continue
+		}
+		if ancestor(tab, i) && !node.Clickable && !node.Checkable && !node.Scrollable && !node.Editable {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// Match and the role proof refer to the same hierarchy. A label under an
+// unselected tab is part of its control, unlike a heading elsewhere.
+func ExcludeUnselectedTabs(nodes []Node, app string, matches []Node) []Node {
+	tabs := NativeNavigationTabs(nodes, app)
+	if len(tabs) == 0 {
+		return matches
+	}
+	remaining := make([]Node, 0, len(matches))
+	for _, matched := range matches {
+		isTab := false
+		for _, label := range []string{matched.Text, matched.Description} {
+			tab, ok := tabs[label]
+			if !ok {
+				continue
+			}
+			n := matched
+			for {
+				if n == tab {
+					isTab = true
+					break
+				}
+				if n.Parent < 0 || n.Parent >= len(nodes) {
+					break
+				}
+				parent := nodes[n.Parent]
+				if parent.Parent >= n.Parent {
+					break
+				}
+				n = parent
+			}
+			if isTab {
+				break
+			}
+		}
+		if !isTab {
+			remaining = append(remaining, matched)
+		}
+	}
+	return remaining
+}

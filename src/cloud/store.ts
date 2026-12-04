@@ -5,7 +5,7 @@ import { locatorDisplayText } from './chat-case-document.js';
 import type { AndroidBuild, AndroidManifest } from './android-builds.js';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { branchArm, allowedVisualNavigation, defaultHeartbeatMs, handoffWaitMs, iosConnectionCheckMode, maxCaseSteps, type IosCheckMode } from '../shared/protocol.js';
+import { branchArm, allowedVisualNavigation, allowsLiveNavigation, defaultHeartbeatMs, handoffWaitMs, iosConnectionCheckMode, isLiveNavigationTab, isReadOnlyStep, maxCaseSteps, type IosCheckMode } from '../shared/protocol.js';
 import { handoffReminderMs, initializeVisualMemory, invalidatePendingVisualActions, readHandoffVisionGuidance, verifyVisualReceipt } from './case-memory.js';
 import type { FieldContext, FieldObservation } from './handoff-guidance.js';
 import type { FeishuNotificationRecipient } from './feishu-login.js';
@@ -175,10 +175,6 @@ export interface Claim {
 }
 
 type StoreOptions = { leaseMs?: number; heartbeatMs?: number; now?: () => number };
-
-function isReadOnlyStep(step: Job['steps'][number]): boolean {
-  return step.action === 'wait' || step.action === 'assertVisible' || step.action === 'assertText';
-}
 
 type RunRow = {
   batch_id?: string | null;
@@ -1643,7 +1639,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
   claim(nodeId: string, hardwareHashes?: readonly string[], buildHardwareHashes: readonly string[] = [],
     supportsBuildPhase = false, supportsHandoff = false, buildScope?: RunnerBuildScope,
     supportsTestFlight = false, supportsClearData = false, supportsExternalCompletion = false,
-    claimRequests?: Readonly<Record<string, string>>, supportsPermissionChoice: boolean | 'scoped' = false, supportsManualVerification = false, supportsLongHandoff = false, supportsLongCases = false, supportsBranches = false): Claim | null {
+    claimRequests?: Readonly<Record<string, string>>, supportsPermissionChoice: boolean | 'scoped' = false, supportsManualVerification = false, supportsLongHandoff = false, supportsLongCases = false, supportsBranches = false, supportsLiveNavigation = false): Claim | null {
     return this.transact(() => {
       const now = this.now();
       this.expireWork(now);
@@ -1669,13 +1665,14 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
               WHERE json_type(value,'$.permission')='object' OR (?=0 AND json_type(value,'$.picker')='object')))
             AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps') WHERE json_type(value,'$.manualVerification')='text'))
             AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps') WHERE json_extract(value,'$.action')='branch'))
+            AND (? OR json_type(r.job_json, '$.recovery.discoverNavigation') IS NULL)
             AND ${compatibleHandoffWait('r.job_json')}
             AND json_array_length(r.job_json, '$.steps') <= ?
             AND ((o.readiness='ready' AND c.hardware_hash IN (SELECT value FROM json_each(?)))
               OR (EXISTS(SELECT 1 FROM harness_build_preparations b WHERE b.run_id=r.run_id)
                 AND json_extract(o.report_json,'$.supportsBuildInstall') IS 1 AND c.hardware_hash IN (SELECT value FROM json_each(?))))
             ORDER BY r.queue_position LIMIT 1
-        `).get(requestKeys, nodeId, freshAfter, Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsBranches), Number(supportsLongHandoff), stepLimit, filter, JSON.stringify(buildHardwareHashes)) as { job_json: string; hardware_hash: string; request_id: string;
+        `).get(requestKeys, nodeId, freshAfter, Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsBranches), Number(supportsLiveNavigation), Number(supportsLongHandoff), stepLimit, filter, JSON.stringify(buildHardwareHashes)) as { job_json: string; hardware_hash: string; request_id: string;
           offer_token: string; connection_id: string; managed: number } | undefined;
         if (offer) return { job: JSON.parse(offer.job_json), deviceId: offer.hardware_hash, hardwareHash: offer.hardware_hash,
           connectionId: offer.connection_id, leaseToken: offer.offer_token, leaseExpiresAt: now + this.leaseMs,
@@ -1708,6 +1705,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
             WHERE json_type(value,'$.permission')='object' OR (?=0 AND json_type(value,'$.picker')='object')))
           AND (? OR NOT EXISTS (SELECT 1 FROM json_each(run.job_json,'$.steps') WHERE json_type(value,'$.manualVerification')='text'))
           AND (? OR NOT EXISTS (SELECT 1 FROM json_each(run.job_json,'$.steps') WHERE json_extract(value,'$.action')='branch'))
+          AND (? OR json_type(run.job_json, '$.recovery.discoverNavigation') IS NULL)
           AND ${compatibleHandoffWait('run.job_json')}
           AND json_array_length(run.job_json, '$.steps') <= ?
           AND observation.readiness = 'ready' AND observation.quarantine = 0
@@ -1740,7 +1738,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           AND (device.reserved_batch_id IS NULL OR device.reserved_batch_id = entry.batch_id)
         ORDER BY run.queue_position, device.hardware_hash LIMIT 1
       `).get(nodeId, freshAfter, Number(buildScope === undefined), Number(supportsTestFlight), Number(allowUploadedAPK),
-        JSON.stringify(deliveries ?? []), Number(supportsClearData), Number(supportsHandoff), Number(supportsExternalCompletion), Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsBranches), Number(supportsLongHandoff), stepLimit, filter, filter,
+        JSON.stringify(deliveries ?? []), Number(supportsClearData), Number(supportsHandoff), Number(supportsExternalCompletion), Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsBranches), Number(supportsLiveNavigation), Number(supportsLongHandoff), stepLimit, filter, filter,
         JSON.stringify(buildHardwareHashes), requestKeys, freshAfter) as {
         run_id: string; job_json: string; hardware_hash: string; connection_id: string; batch_id: string | null;
       } | undefined;
@@ -1782,7 +1780,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     });
   }
 
-  acceptClaim(nodeId: string, runId: string, hardwareHash: string, connectionId: string, offerToken: string, scopedPermission = false, supportsLongHandoff = false, supportsBranches = false) {
+  acceptClaim(nodeId: string, runId: string, hardwareHash: string, connectionId: string, offerToken: string, scopedPermission = false, supportsLongHandoff = false, supportsBranches = false, supportsLiveNavigation = false) {
     return this.transact(() => {
       const now = this.now();
       this.expireWork(now);
@@ -1792,8 +1790,9 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           AND r.node_id=c.node_id AND r.assigned_hardware_hash=c.hardware_hash AND r.result_json IS NULL
           AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps') WHERE json_type(value,'$.permission')='object'))
           AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps') WHERE json_extract(value,'$.action')='branch'))
+          AND (? OR json_type(r.job_json, '$.recovery.discoverNavigation') IS NULL)
           AND ${compatibleHandoffWait('r.job_json')}`)
-        .get(nodeId, runId, hardwareHash, offerToken, Number(scopedPermission), Number(supportsBranches), Number(supportsLongHandoff)) as {accepted: number; status: RunStatus; lease_token: string;
+        .get(nodeId, runId, hardwareHash, offerToken, Number(scopedPermission), Number(supportsBranches), Number(supportsLiveNavigation), Number(supportsLongHandoff)) as {accepted: number; status: RunStatus; lease_token: string;
           lease_expires_at: number; review_state: string; interruption_reason: string | null} | undefined;
       if (!receipt) return null;
       // Once execution evidence exists, a delayed offer response must never
@@ -2078,7 +2077,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       const step = job.steps.find((item) => item.id === stepId);
       if (!step) return null;
       const branched = job.steps.some(item => item.action === 'branch');
-      if (branched && (!this.isCurrentStep(job, stepId) || this.branchDisposition(job, job.steps.indexOf(step)) !== 'active')) return null;
+      if (branched && !this.isCurrentExecutionStep(job, step)) return null;
       let assertionDifference: string | undefined;
       if (challenge) {
         if (step.action === 'handoff' || mode !== 'open') return null;
@@ -2466,7 +2465,13 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         ORDER BY sequence DESC LIMIT 1
       `).get(job.runId, step.id, job.runId, step.id);
       const label = /^已记录导航意图，定位到唯一的“([^”]+)”入口。$/u.exec(String(intent?.message))?.[1];
-      if (!label || !allowedVisualNavigation(job.recovery?.navigationLabels).includes(label)) return result;
+      if (!label) return result;
+      if (!allowedVisualNavigation(job.recovery?.navigationLabels).includes(label)) {
+        if (!allowsLiveNavigation(job, step) || !isLiveNavigationTab(label)) return result;
+        const turn = this.db.prepare(`SELECT situation, decision, label, outcome FROM harness_visual_turns
+          WHERE run_id=? AND step_id=? ORDER BY round DESC LIMIT 1`).get(job.runId, step.id);
+        if (turn?.situation !== 'missing-target' || turn.decision !== 'navigate' || turn.label !== label || turn.outcome !== null) return result;
+      }
       return { ...result, verdict: 'inconclusive', message: `已记录导航操作「${label}」。未能核实目标页面，未重复点击。` };
     }
     if (step.action === 'tap') {
@@ -2672,6 +2677,10 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
   isCurrentStep(job: Job, stepId: string): boolean {
     const receipts = this.stepReceipts(job.runId);
     return job.steps[receipts.length]?.id === stepId && receipts.every((row, index) => row.id === job.steps[index].id);
+  }
+
+  isCurrentExecutionStep(job: Job, step: Job['steps'][number]): boolean {
+    return this.isCurrentStep(job, step.id) && this.branchDisposition(job, job.steps.indexOf(step)) === 'active';
   }
 
   hasCompletedStep(runId: string, stepId: string): boolean {

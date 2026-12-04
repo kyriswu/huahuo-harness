@@ -40,24 +40,25 @@ type Bounds struct {
 }
 
 type Node struct {
-	helperRef   string
-	PackageName string
-	ResourceID  string
-	ClassName   string
-	Description string
-	Text        string
-	Bounds      Bounds
-	Parent      int
-	Enabled     bool
-	Focusable   bool
-	Focused     bool
-	Checkable   bool
-	Checked     bool
-	Clickable   bool
-	Password    bool
-	Editable    bool
-	Scrollable  bool
-	Visible     bool
+	helperRef    string
+	PackageName  string
+	ResourceID   string
+	ClassName    string
+	Description  string
+	Text         string
+	Bounds       Bounds
+	Parent       int
+	Enabled      bool
+	Focusable    bool
+	Focused      bool
+	Checkable    bool
+	Checked      bool
+	Clickable    bool
+	Password     bool
+	Editable     bool
+	AvailableTab bool // Both enabled and explicitly unselected in the native accessibility tree.
+	Scrollable   bool
+	Visible      bool
 }
 
 type Locator struct {
@@ -276,7 +277,7 @@ func parseHierarchy(output []byte) ([]Node, error) {
 			if node.Parent >= 0 {
 				node.Visible = nodes[node.Parent].Visible
 			}
-			boundsValid := false
+			boundsValid, explicitlyEnabled, unselected := false, false, false
 			for _, attribute := range tag.Attr {
 				switch attribute.Name.Local {
 				case "package":
@@ -291,6 +292,7 @@ func parseHierarchy(output []byte) ([]Node, error) {
 					node.Text = attribute.Value
 				case "enabled":
 					node.Enabled = attribute.Value == "true"
+					explicitlyEnabled = node.Enabled
 				case "focusable":
 					node.Focusable = attribute.Value == "true"
 				case "focused":
@@ -299,6 +301,8 @@ func parseHierarchy(output []byte) ([]Node, error) {
 					node.Password = attribute.Value == "true"
 				case "editable":
 					node.Editable = attribute.Value == "true"
+				case "selected":
+					unselected = attribute.Value == "false"
 				case "scrollable":
 					node.Scrollable = attribute.Value == "true"
 				case "checkable":
@@ -313,6 +317,7 @@ func parseHierarchy(output []byte) ([]Node, error) {
 					node.Bounds, boundsValid = parseBounds(attribute.Value)
 				}
 			}
+			node.AvailableTab = explicitlyEnabled && unselected
 			node.Visible = node.Visible && boundsValid
 			stack = append(stack, len(nodes))
 			nodes = append(nodes, node)
@@ -418,6 +423,12 @@ func Match(nodes []Node, appID string, locator Locator) ([]Node, error) {
 func matchVisibleNodes(nodes []Node, appID string, locator Locator) ([]Node, error) {
 	if !validApp(appID) || strings.TrimSpace(locator.Value) == "" || len(locator.Value) > 1000 {
 		return nil, ErrLocator
+	}
+	if locator.Using == NativeTabLocator {
+		if tab, ok := NativeNavigationTabs(nodes, appID)[locator.Value]; ok {
+			return []Node{tab}, nil
+		}
+		return nil, nil
 	}
 	if position := focusedInputPosition(locator); position > 0 {
 		return matchFocusedInput(nodes, appID, position)

@@ -234,11 +234,11 @@ func (session androidSession) StateMarkerFrame(ctx context.Context, targets []pr
 
 // ReadAssertion keeps the hierarchy local to this call, including every retry.
 func (session androidSession) ReadAssertion(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
-	elements, _, err := session.readAssertionFrame(ctx, android.Locator{Using: target.Using, Value: target.Value})
+	elements, _, err := session.readAssertionFrame(ctx, android.Locator{Using: target.Using, Value: target.Value}, false)
 	return elements, err
 }
 
-func (session androidSession) readAssertionFrame(ctx context.Context, locator android.Locator) ([]runner.Element, []android.Node, error) {
+func (session androidSession) readAssertionFrame(ctx context.Context, locator android.Locator, destination bool) ([]runner.Element, []android.Node, error) {
 	if android.NeedsExtendedUI(locator) {
 		return nil, nil, runner.ErrSeparateObservation
 	}
@@ -261,6 +261,9 @@ func (session androidSession) readAssertionFrame(ctx context.Context, locator an
 	matches, err := android.Match(nodes, session.appID, locator)
 	if err != nil {
 		return nil, nil, mapAndroidReadError(err)
+	}
+	if destination && len(matches) > 0 {
+		matches = android.ExcludeUnselectedTabs(nodes, session.appID, matches)
 	}
 	result := make([]runner.Element, 0, len(matches))
 	for _, n := range matches {

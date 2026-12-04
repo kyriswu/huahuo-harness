@@ -260,7 +260,7 @@ func TestLongHandoffCapabilityOnClaimAndAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.http.Transport = transport(func(req *http.Request) (*http.Response, error) {
-		if req.Header.Get("X-Harness-Long-Handoff") != "1" {
+		if req.Header.Get("X-Harness-Long-Handoff") != "1" || req.Header.Get("X-Harness-Live-Navigation") != "1" {
 			t.Fatalf("missing capability on %s", req.URL.Path)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil

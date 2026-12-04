@@ -719,9 +719,10 @@ ${flowStyles}
         </div>
         <fieldset id="chat-fields" disabled>
           <label class="sr-only" for="chat-text">测试要求</label>
-          <textarea id="chat-text" rows="2" maxlength="${maxChatCaseDocumentChars + 2_000}" placeholder="描述测试目标，或上传含顺序、分支用例的 Markdown 文件。"></textarea>
+          <textarea id="chat-text" rows="2" maxlength="${maxChatCaseDocumentChars + 2_000}" placeholder="描述想测的流程，以及看到什么算通过。也可以上传 Markdown 用例。"></textarea>
           <details class="chat-build">
             <summary>怎样写分支、页面检查和人工步骤？</summary>
+            <p>可以写「帮我找到历史记录，确认能看到录音列表」。若你要验证一次实际操作，也把那次操作写出来。上传单条页面检查用例时，可以在发送框写「执行附件，路线由你现场决定」。草稿会标明哪一步允许 Runner 看当前页签找路。</p>
             <p>${branchInstructions}</p><pre>${branchExample}</pre>
             <p><a download="分支用例示例.md" href="data:text/markdown;charset=utf-8,${encodeURIComponent(authoringExample)}">下载批量用例示例（.md）</a></p>
             <p>只需打开页面时，可以写「仅打开页面『《隐私政策》』，检查『无限花火隐私政策』可见」。如果某步明确要测试员操作，请写清要做什么、怎样算完成。其他步骤按正常操作顺序写，Runner 会根据现场决定何时请人。</p>
@@ -746,6 +747,8 @@ ${buildVersionFields('chat')}
           </div>
           <textarea id="chat-authoring-prompt" aria-label="用例生成提示词" rows="5" readonly hidden>请根据我提供的素材，生成一份可以上传到花火 Harness「发起测试」的 Markdown 测试用例文件，保存在当前工作区，完成后给我文件路径。
 
+先写我想验证什么、必须亲自或由 Runner 完成哪些操作、手机上出现什么结果才算通过。若我允许现场选路，按业务顺序写出要到达的页面和进入后要检查的内容。单条页面检查用例随文件给我一句发送到 Harness 的话，例如“执行附件，路线由你现场决定”。中间页签的名称可以留到真机执行时确定。如果通过条件有多种解释，或操作会改变测试账号和数据，只问我影响当前步骤的那一个问题。已经提供的页面文字和已确认的人工分工沿用。
+
 素材可以是需求、Figma 设计稿、截图、缺陷描述、文档、代码或提交记录，给哪种就用哪种。如果给了 GitHub 分支、PR 或 commit 链接，用现有只读权限查看对应版本，优先复用本地仓库，记下实际 commit。围绕这条用例，用项目现有工具或 git grep 从相关页面代码提取控件 ID、无障碍标签和固定文案，记下文件路径。相关 API 文档可用于核对前置条件和预期。同时查看这条旅程的路由入口和进入条件，写明有哪些目的页标志足以证明准备状态已经满足。保留文件路径和 commit，标清只能从源码推断的部分。实际是否出现由真机验证。链接读不到时说明缺少哪份依据，已有素材足以验证的用例照常生成。用需求和已确认的产品规则确定预期，用代码和截图核对页面入口、控件名称和受影响的操作。如果素材对“怎样才算通过”有冲突，只问我影响结论的那个问题。
 
 每个业务目标用一个二级标题。顺序用例依次写准备、操作和结果检查。有两条互斥路径的用例，按下方分支示例编写。若目标允许复用已有状态，在用例内写明可复用的状态和唯一可见标志。例如写一行“起点处理：若已在「设备详情」，跳过准备步骤”，把「设备详情」替换为本用例目的页的真实标志。本人需要协助准备时，把入口操作写在人工步骤的提示中，以目的页标志作为完成条件。若目标要求这次实际执行某个操作，另写起点和本次变化。只在起始状态影响结论时写明如何核实它。用仍能识别的字段或页面标志定位，已填写的输入框可能不再显示占位文字。检查一次操作是否生效，要写出操作前后的可见变化。把最后要核实的结果写成一条检查。下面是文件正文示例，生成时请换成素材中的真实名称：
@@ -756,7 +759,7 @@ ${branchInstructions}
 
 ${branchExample}
 
-有确切控件 ID 时也可写「断言文本 id=控件ID => 预期值」。已明确由测试员操作，或必须本人操作时，写清动作和完成标志，例如：等待人工「按下测试硬件的配对键」直到显示「硬件已连接」。验证码在手机上处理，写出素材里登录成功后才出现的文字，接着列后续步骤。普通输入写明字段、测试值和回读结果。真实前置条件写在对应的用例内。缺少入口、目标或通过证据时，在对话里说明缺什么；不能靠省略步骤来生成可执行用例。
+有确切控件 ID 时也可写「断言文本 id=控件ID => 预期值」。已明确由测试员操作，或必须本人操作时，写清动作和完成标志，例如：等待人工「按下测试硬件的配对键」直到显示「硬件已连接」。验证码在手机上处理，写出素材里登录成功后才出现的文字，接着列后续步骤。普通输入写明字段、测试值和回读结果。设备与版本沿用本轮选择。把需要核实的现场准备写成 Runner 可读的检查或本人可完成的步骤。确实缺少目标或通过证据时，在对话里说明缺什么。保留原用例明确要求的每项操作和断言。
 
 Android 和 iPhone 操作相同时共用一份文件，平台操作有差异时分别生成 .md 并在文件名标明平台。生成后核对每条用例的步骤和通过条件。本次只生成文件，执行由我在 Harness 中确认。
 
@@ -2417,7 +2420,7 @@ ${buildVersionFields('batch')}
       }
       renderChatNextStep(next);
       updateChatControls();
-      const progress = latest ? [tag(latest.status).textContent, Number.isFinite(latest.total) && Number.isFinite(latest.finished) ? '已完成 ' + latest.finished + ' / ' + latest.total + ' 条' : ''].filter(Boolean).join('，') : '';
+      const progress = latest ? [tag(latest.document ? 'draft' : latest.status).textContent, Number.isFinite(latest.total) && Number.isFinite(latest.finished) ? '已完成 ' + latest.finished + ' / ' + latest.total + ' 条' : ''].filter(Boolean).join('，') : '';
       if (byId('chat-progress').textContent !== progress) byId('chat-progress').textContent = progress;
       if (follow || atBottom) log.scrollTop = log.scrollHeight;
     }

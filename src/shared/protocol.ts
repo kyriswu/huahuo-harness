@@ -194,8 +194,23 @@ export function stateOnlyIssue(steps: JobStep[], platform?: Platform, appId?: st
   }
 }
 
-// Built-in reversible routes. Other page names require explicit case-level approval.
+// These built-in routes are available to legacy cases as well.
 export const visualNavigationLabels = ['去登录', '手机号登录', '验证码登录', '返回'] as const;
+const liveNavigationTabs = new Set([
+  '首页', '我的', '发现', '设置', '概览', '分类', '帮助',
+  'Home', 'Profile', 'Explore', 'Discover', 'Settings', 'Overview', 'Categories', 'Help',
+]);
+export function isLiveNavigationTab(label: string): boolean {
+  return liveNavigationTabs.has(label);
+}
+export function isReadOnlyStep(step: JobStep): boolean {
+  return step.action === 'wait' || step.action === 'assertVisible' || step.action === 'assertText';
+}
+export function allowsLiveNavigation(job: Pick<Job, 'steps' | 'recovery'>, step: JobStep): boolean {
+  const recovery = job.recovery;
+  return recovery?.discoverNavigation === true && isReadOnlyStep(step) &&
+    (recovery.navigationStepIds?.includes(step.id) ?? (job.steps[0]?.id === step.id));
+}
 const protectedAction = /同意|允许|编辑|修改|新建|创建|重置|启用|禁用|开启|关闭|删除|绑定|切换|清除|取消|授权|验证|发送|提交|支付|购买|付款|清空|移除|退出|登出|注销|注册|登录|确认|保存|上传|下载|发布|录制|暂停|停止|拨打|密码|验证码|edit|change|create|reset|enable|disable|start|stop|clear|cancel|accept|allow|authorize|verify|send|submit|pay|buy|purchase|delete|erase|remove|logout|sign.?out|register|login|confirm|save|upload|download|publish|password/i;
 const pageName = /^(?:[\p{Script=Han}]{0,14}(?:列表|详情|中心|页面|设置|首页|帮助|记录|历史|分类|概览)|(?:[A-Za-z]+ ){0,3}(?:list|details|center|page|settings|home|help|history|overview))$/iu;
 
@@ -210,11 +225,15 @@ export function visualCloseLabel(label: string): boolean {
   return /^(?:关闭|取消|稍后|稍后再说|以后再说|Close|Cancel|Not now|Dismiss)$/i.test(label);
 }
 const navigationLabel = z.string().min(1).max(32).refine(isRecoveryNavigationLabel, '请仅填写页面入口名称。');
-const uniqueLabels = (limit: number) => z.array(navigationLabel).max(limit)
+const observedNavigationLabel = z.string().min(1).max(32).refine(label => isRecoveryNavigationLabel(label) || isLiveNavigationTab(label));
+const uniqueLabels = (limit: number, item = navigationLabel) => z.array(item).max(limit)
   .refine((labels) => new Set(labels).size === labels.length, '页面入口名称重复。');
 const visualRound = z.number().int().min(1).max(3);
 export const recoveryPolicySchema = z.strictObject({
   maxAttempts: z.number().int().min(0).max(3).default(3),
+  discoverNavigation: z.literal(true).optional(),
+  navigationStepIds: z.array(idSchema).min(1).max(maxCaseSteps)
+    .refine(ids => new Set(ids).size === ids.length, '现场选路步骤不能重复。').optional(),
   navigationLabels: uniqueLabels(8).optional(),
   reactivate: z.boolean().default(true),
   bannerWaitMs: z.number().int().min(0).max(5_000).default(1_000),
@@ -223,7 +242,17 @@ export const recoveryPolicySchema = z.strictObject({
     textIncludes: z.string().trim().min(3).max(400),
     buttonLabel: z.string().trim().min(1).max(120),
   })).max(20).default([]),
-});
+}).refine(policy => !policy.navigationStepIds || policy.discoverNavigation === true,
+  { path: ['navigationStepIds'], message: '指定现场选路步骤须先启用现场选路。' });
+
+function checkNavigationStepIds(steps: JobStep[], recovery: RecoveryPolicy, context: z.RefinementCtx) {
+  if (!recovery.navigationStepIds) return;
+  const readSteps = new Set(steps.filter(isReadOnlyStep).map(step => step.id));
+  recovery.navigationStepIds.forEach((id, index) => {
+    if (!readSteps.has(id)) context.addIssue({ code: 'custom', path: ['recovery', 'navigationStepIds', index],
+      message: '现场选路目的地须引用本用例中的只读检查步骤。' });
+  });
+}
 
 export type IosCheckMode = 'current' | 'usb' | 'wifi';
 export function iosConnectionCheckMode(runId: string, caseId: string): IosCheckMode | undefined {
@@ -264,6 +293,7 @@ export const jobSchema = z.preprocess(inheritHumanWait, z.strictObject({
   recovery: recoveryPolicySchema,
 }).superRefine((job, context) => {
   checkVersionConfig(job, context);
+  checkNavigationStepIds(job.steps, job.recovery, context);
   const issue = stateOnlyIssue(job.steps, job.platform, job.appId, [job.businessContext?.goal, job.businessContext?.passCondition].join(' '));
   if (issue) context.addIssue({ code: 'custom', path: ['steps'], message: issue });
   if (job.buildCheckOnly && !job.versionConfig && !job.apkId) {
@@ -293,6 +323,7 @@ export const batchCaseSchema = z.preprocess(inheritHumanWait, z.strictObject({
   recovery: recoveryPolicySchema.prefault({}),
   beforeRunIssue: messageSchema.optional(),
 }).superRefine((entry, context) => {
+  checkNavigationStepIds(entry.steps, entry.recovery, context);
   const issue = stateOnlyIssue(entry.steps, undefined, undefined, [entry.title, entry.sourceText, entry.businessContext?.goal, entry.businessContext?.passCondition].join(' '));
   if (issue) context.addIssue({ code: 'custom', path: ['steps'], message: issue });
   if (entry.beforeRunIssue ? entry.steps.length > 0 : entry.steps.length === 0) {
@@ -533,7 +564,7 @@ export const visualRequestSchema = z.strictObject({
   alertText: z.string().max(1200).optional(), buttons: z.array(z.string().max(150)).max(20).optional(),
   round: visualRound.optional(), resume: z.literal(true).optional(),
   previousOutcome: z.enum(['target-still-missing', 'alert-still-present', 'screen-changed', 'action-unavailable']).optional(),
-  navigationLabels: uniqueLabels(12).optional(),
+  navigationLabels: uniqueLabels(12, observedNavigationLabel).optional(),
 }).superRefine((r, context) => {
   if (((r.round ?? 1) > 1) !== (r.previousOutcome !== undefined)) {
     context.addIssue({ code: 'custom', path: ['previousOutcome'], message: 'The next round requires the previous observation.' });
@@ -546,7 +577,7 @@ export const visualRequestSchema = z.strictObject({
 export const visualAssessmentSchema = z.object({
   decision: z.enum(['wait', 'dismiss', 'navigate', 'report']),
   disposition: z.enum(['pairing-button', 'needs-review', 'assertion-review']).optional(),
-  reason: z.string().trim().min(1).max(400), buttonLabel: z.string().max(150).optional(), targetText: navigationLabel.optional(),
+  reason: z.string().trim().min(1).max(400), buttonLabel: z.string().max(150).optional(), targetText: observedNavigationLabel.optional(),
   recheckIfUnchanged: z.literal(true).optional(),
 });
 export const assignmentSchema = z.strictObject({

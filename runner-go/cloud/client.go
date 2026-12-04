@@ -114,6 +114,7 @@ func (c *Client) request(ctx context.Context, operation string, in any, transpor
 	}
 	if operation == "claim" || operation == "accept-claim" {
 		req.Header.Set("X-Harness-Branches", "1")
+		req.Header.Set("X-Harness-Live-Navigation", "1")
 	}
 	if operation == "handoff" {
 		req.Header.Set("X-Harness-Handoff-Decisions", "1")

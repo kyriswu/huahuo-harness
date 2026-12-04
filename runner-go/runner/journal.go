@@ -80,6 +80,9 @@ type VisualRecovery struct {
 
 func (j *Journal) validate() error {
 	a := j.Assignment
+	if !a.Job.ValidNavigationStepIDs() {
+		return errors.New("invalid live navigation checkpoint authorization")
+	}
 	if !j.ExternalBaseline.validFor(a) {
 		return errors.New("invalid external outcome baseline")
 	}

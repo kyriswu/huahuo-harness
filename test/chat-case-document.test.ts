@@ -55,6 +55,24 @@ test('approved case goals, criteria and attributed rules survive the signed Mark
   assert.equal(readDefinition(markdown.replace('短按', '长按')), undefined);
 });
 
+test('a signed draft shows when the Runner can choose a visible tab during a check', () => {
+  const check = { id: 'history', action: 'assertVisible', target: { using: 'id', value: 'recording-list' } };
+  const draft = (recovery: object) => renderChatCaseDocument({ ...input, cases: [
+    batchCaseSchema.parse({ caseId: 'history', steps: [check], recovery }),
+  ] }, signingKey);
+  const markdown = draft({ discoverNavigation: true });
+  assert.match(markdown, /现场选路 · 第 1 步.*导航页签.*核对本步原定结果/);
+  assert.equal(readDefinition(markdown)?.cases[0].recovery.discoverNavigation, true);
+  assert.equal(readDefinition(markdown.replace('现场选路', '自动登录')), undefined);
+  assert.doesNotMatch(draft({}), /现场选路/);
+  assert.doesNotMatch(draft({ discoverNavigation: true, maxAttempts: 0 }), /现场选路/);
+  const scoped = renderChatCaseDocument({ ...input, cases: [batchCaseSchema.parse({
+    caseId: 'tour', steps: [check, { ...check, id: 'help' }],
+    recovery: { discoverNavigation: true, navigationStepIds: ['help'] },
+  })] }, signingKey);
+  assert.match(scoped, /现场选路 · 第 2 步/);
+});
+
 test('approved operations stay visible, while notes capture blocked journeys and coverage', () => {
   const document = renderChatCaseDocument({ ...input, scope: 'comprehensive', notes: {
     help: {

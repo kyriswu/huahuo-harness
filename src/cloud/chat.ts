@@ -4,14 +4,14 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  androidBuildChoice, apkIdSchema, appIdSchema, batchSchema, hardwareHashSchema, versionConfigSchema, versionPlatform,
+  androidBuildChoice, apkIdSchema, appIdSchema, batchSchema, hardwareHashSchema, maxCaseSourceChars, versionConfigSchema, versionPlatform,
   type Batch, type JobEvent, type Platform,
 } from '../shared/protocol.js';
 import { isChatCaseDocument, maxChatCaseDocumentChars, readChatCaseDocument, renderChatCaseDocument, type ChatCaseScope } from './chat-case-document.js';
 import { readChatFiles, type ChatFile } from './chat-files.js';
 import { readChatLinks, redactChatLinks } from './chat-links.js';
 import { ChatMaterialLimitError, splitChatMaterials } from './chat-materials.js';
-import { chatHistoryTurns, isCaseAuthoring, loginResultQuestion, planChatMaterials } from './chat-planner.js';
+import { chatHistoryTurns, isCaseAuthoring, isCaseRevision, loginResultQuestion, planChatMaterials } from './chat-planner.js';
 import { chatUtilityRequest, readChatMaterial } from './chat-utility.js';
 import { StoreConflict, type HarnessStore } from './store.js';
 import type { FeishuNotificationRecipient } from './feishu-login.js';
@@ -57,13 +57,19 @@ const holdMaterials = /^(?:请|帮我)?\s*(?:先收(?:下|集)|先保存|先看|
 const noDispatch = /(?:不要|不用|无需|暂不|不必|先不|请勿|禁止|仅预览|只预览)\s*(?:执行|运行|派发|下发|跑)/;
 const coverageRequest = /完整(?:的)?(?:范围|测试|回归|方案|用例|覆盖)|全量|全覆盖|完整覆盖|系统性回归|全面测试|深度测试|端到端|全链路|全流程/;
 const focusedRequest = /(?:只|仅|单独|先)\s*(?:看|检查|验证|测(?:试)?)|本轮.{0,8}(?:只|仅)/;
-const confirmsLatest = /^(?:我)?(?:确认执行|确认下发)[。！!\s]*$/;
+const confirmsLatest = /^(?:我)?确认(?:执行|下发|测试)[。！!\s]*$/;
+const asksReason = /^(?:为什么(?:呢|会这样|失败了?)?|什么原因|怎么回事)[？?。!！]*$/u;
+const confirmButtonText = '确认执行测试用例';
 
 function draftIssueQuestion(issue?: string) {
   if (issue && /请(?:仅|只|先)?补充登录成功标志|^缺少登录成功后[^。]{0,35}(?:文字|控件 ID|标题|标志)|^请用引号写出登录完成后才出现的页面文字/u.test(issue)) {
     return loginResultQuestion;
   }
   return issue || '请告诉我在手机上看到什么，就算这条用例通过。';
+}
+
+function pendingCaseReply(entry: Batch['cases'][number]) {
+  return '「' + entry.title + '」\n' + draftIssueQuestion(entry.beforeRunIssue);
 }
 
 function availableDevices(store: HarnessStore, options: DraftOptions) {
@@ -149,9 +155,9 @@ export class HarnessChat {
     const pendingFiles = input.attachments.map(({ name }) => ({ name, status: 'read' as const, message: '正在读取。' }));
     this.db.prepare(`INSERT INTO harness_chat_messages
       (conversation_id,id,text,files_json,created_at,input_hash,status,reply,feishu_recipient) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
-      .run(input.conversationId, input.messageId, input.runDocumentFrom ? '确认执行测试用例' : input.text, JSON.stringify(pendingFiles),
+      .run(input.conversationId, input.messageId, input.runDocumentFrom ? confirmButtonText : input.text, JSON.stringify(pendingFiles),
         Date.now(), inputHash, 'planning', input.runDocumentFrom ? '正在为已确认的用例匹配设备。' : '正在读取需求并整理测试步骤。',
-        recipient && (input.runDocumentFrom || confirmsLatest.test(input.text)) ? JSON.stringify(recipient) : null);
+        recipient && (input.runDocumentFrom || (!input.attachments.length && confirmsLatest.test(input.text))) ? JSON.stringify(recipient) : null);
     const row = this.db.prepare('SELECT * FROM harness_chat_messages WHERE conversation_id = ? AND id = ?')
       .get(input.conversationId, input.messageId) as MessageRow;
     if (row.input_hash !== inputHash) throw new StoreConflict('此消息 ID 已用于不同内容。');
@@ -187,7 +193,7 @@ export class HarnessChat {
         const canRunDocument = runnable > 0 && !this.dispatching.has(id) && !submitted;
         let reply = submitted ? '已下发测试批次。' : '正在提交测试批次。';
         if (!runnable && pending) {
-          reply = '「' + pending.title + '」\n' + draftIssueQuestion(pending.beforeRunIssue);
+          reply = pendingCaseReply(pending);
         } else if (canRunDocument) {
           reply = `有 ${runnable} 条用例可以确认执行。`;
           if (pending) reply += `其余 ${draft.cases.length - runnable} 条已在草稿中标出原因。`;
@@ -256,6 +262,38 @@ export class HarnessChat {
     return entries.reverse().flatMap(({ contents }) => JSON.parse(contents) as ChatFile[]);
   }
 
+  // Follow edits of the current single-case draft back to its submitted material.
+  // A different drafting request starts a new lineage, even if it reused a case ID.
+  private revisionEvidence(rows: MessageRow[], platform: Platform, appId: string) {
+    for (const row of rows) {
+      if (!isChatCaseDocument(row.reply)) continue;
+      const draft = readChatCaseDocument(row.reply, this.documentKey);
+      if (!draft || draft.platform !== platform || draft.appId !== appId || draft.cases.length !== 1) return;
+      if (confirmsLatest.test(row.text)) continue;
+      if (isCaseRevision(row.text) && row.files_json === '[]') continue;
+      const { sourceText, caseId } = draft.cases[0];
+      if (!sourceText?.trim()) return;
+      const stored = this.db.prepare('SELECT contents FROM harness_chat_materials WHERE conversation_id=? AND message_id=?')
+        .get(row.conversation_id, row.id) as { contents: string } | undefined;
+      const files: ChatFile[] = stored ? JSON.parse(stored.contents) : [];
+      const sources = [redactChatLinks(row.text), ...files.flatMap(f => f.status === 'read' && f.text ? [f.text] : [])]
+        .filter(source => !isChatCaseDocument(source) && source.includes(sourceText));
+      if (sources.length !== 1) return;
+      const source = sources[0];
+      try {
+        const cases = splitChatMaterials(source, [], false);
+        if (cases && cases.length > 1) {
+          const matched = cases.filter(c => c.id === caseId && c.text.includes(sourceText));
+          return matched.length === 1 ? matched[0].text : undefined;
+        }
+      } catch (error) {
+        if (!(error instanceof ChatMaterialLimitError)) throw error;
+        return;
+      }
+      return source.length <= maxCaseSourceChars ? source : sourceText;
+    }
+  }
+
   private saveDraft(row: MessageRow, markdown: string, { deviceId, apkId, versionConfig, androidBuild }: DraftOptions, files: StoredFile[]) {
     this.db.prepare('INSERT OR REPLACE INTO harness_chat_drafts (conversation_id,message_id,options) VALUES (?,?,?)')
       .run(row.conversation_id, row.id, JSON.stringify({ deviceId, apkId, versionConfig, androidBuild }));
@@ -268,8 +306,12 @@ export class HarnessChat {
       WHERE draft.conversation_id=? AND draft.message_id=? AND message.status='completed'`)
       .get(row.conversation_id, draftId) as { reply: string; options: string } | undefined;
     const document = draftRow ? readChatCaseDocument(draftRow.reply, this.documentKey) : undefined;
-    if (!draftRow || !document || !document.cases.some(({ steps }) => steps.length > 0)) {
+    if (!draftRow || !document) {
       this.finish(row, 'needs-input', '找不到本对话中可执行的草稿。请先生成或粘贴一份用例文档。', []);
+      return;
+    }
+    if (!document.cases.some(({ steps }) => steps.length > 0)) {
+      this.finish(row, 'needs-input', pendingCaseReply(document.cases[0]), []);
       return;
     }
     const id = batchId({ ...row, id: draftId });
@@ -333,16 +375,26 @@ export class HarnessChat {
         ORDER BY rowid DESC LIMIT ?`).all(row.conversation_id, row.conversation_id, row.id, chatHistoryTurns) as MessageRow[];
       const last = historyRows[0];
       if (!input.attachments.length && last && ['failed', 'needs-input'].includes(last.status)
-        && /^(?:为什么(?:呢|会这样|失败了?)?|什么原因|怎么回事)[？?。!！]*$/u.test(input.text)) {
+        && asksReason.test(input.text)) {
         const reason = last.reply === '云端模型这次未能整理用例。请检查素材是否可读，再重试。'
           ? '上一次在整理用例时就停了，当时没有记录更具体的原因，任务尚未下发到设备。' : last.reply;
         this.finish(row, 'completed', reason, []);
         return;
       }
       const previous = historyRows.find((entry) => entry.status === 'completed' && isChatCaseDocument(entry.reply));
-      if (confirmsLatest.test(input.text) && !input.attachments.length) {
+      if (!input.attachments.length && confirmsLatest.test(input.text)) {
         const bound = this.db.prepare('SELECT draft_id FROM harness_chat_confirmations WHERE conversation_id=? AND message_id=?')
           .get(row.conversation_id, row.id) as { draft_id: string } | undefined;
+        if (!bound && previous) {
+          const latestRequest = historyRows.find(entry => entry === previous || entry.files_json !== '[]'
+            || (entry.text !== confirmButtonText && !confirmsLatest.test(entry.text) && !asksReason.test(entry.text)));
+          if (latestRequest && latestRequest !== previous) {
+            const reply = ['failed', 'planning', 'needs-input'].includes(latestRequest.status) ? latestRequest.reply
+              : '最近一条要求还没有可确认的用例草稿。请先整理这次要执行的用例。';
+            this.finish(row, 'needs-input', reply, []);
+            return;
+          }
+        }
         const draftId = bound?.draft_id || previous?.id;
         if (draftId) await this.confirm(row, draftId, input);
         else this.finish(row, 'needs-input', '本对话还没有可确认的用例草稿。', []);
@@ -401,21 +453,23 @@ export class HarnessChat {
         : /(?:安卓|Android)/i.test(text) ? 'android' : undefined;
       const currentBuildPlatform = buildPlatform(input);
       const selectedDevice = input.deviceId ? this.harness.listDevices(input.deviceId)[0] : undefined;
-      const previousPlatform = authoring && previous ? readChatCaseDocument(previous.reply, this.documentKey)?.platform : undefined;
-      const platform = detected ?? document?.platform ?? currentBuildPlatform ?? selectedDevice?.platform ?? previousPlatform
+      const previousDraft = authoring && previous ? readChatCaseDocument(previous.reply, this.documentKey) : undefined;
+      const platform = detected ?? document?.platform ?? currentBuildPlatform ?? selectedDevice?.platform ?? previousDraft?.platform
         ?? availableDevices(this.harness, input).find(({ status }) => status === 'ready')?.platform ?? 'android';
       const appId = configuredApp(platform);
       if ((currentBuildPlatform && currentBuildPlatform !== platform) || (selectedDevice && selectedDevice.platform !== platform)) {
         this.finish(row, 'needs-input', '测试版本或所选设备与需求的平台不匹配。请核对平台后重新发送。', files);
         return;
       }
+      const revisingSingleCase = previousDraft?.cases.length === 1 && isCaseRevision(text);
+      const revisionEvidence = revisingSingleCase && !parsedFiles.length ? this.revisionEvidence(historyRows, platform, appId) : undefined;
       const history = historyRows.reverse().map((entry) => ({
         text: isChatCaseDocument(entry.text) ? '提交了 Harness 用例文档' : redactChatLinks(entry.text).slice(0, 4_000),
         reply: isChatCaseDocument(entry.reply)
           ? entry.reply.split('<!-- huahuo-chat-case-document:')[0].slice(0, entry === previous ? 18_000 : 2_000)
           : entry.reply.slice(0, 2_000),
       }));
-      if (authoring || /按(?:刚才|前面|上面)|前面的?资料|之前的?资料/.test(text)) {
+      if (!revisingSingleCase && (authoring || /按(?:刚才|前面|上面)|前面的?资料|之前的?资料/.test(text))) {
         let textBudget = 120_000 - context.reduce((sum, { text }) => sum + (text?.length || 0), 0);
         let imageBudget = 10 * MiB - context.reduce((sum, { image }) => sum + (image?.data.length || 0), 0);
         let imageCount = context.filter(({ image }) => image).length;
@@ -432,7 +486,7 @@ export class HarnessChat {
         ? splitChatMaterials(text, context, false) : undefined;
       const comprehensive = !focusedRequest.test(text) && (coverageRequest.test(text) || (!sources && materialSize > 3_000));
       const scope: ChatCaseScope = comprehensive ? 'comprehensive' : 'focused';
-      const plan = await planChatMaterials({ text, files: context, platform, appId, history },
+      const plan = await planChatMaterials({ text, files: context, platform, appId, history, revisionEvidence },
         authoring || noDispatch.test(text), scope, sources);
       if (!plan.cases?.length) {
         if (plan.kind === 'failed') this.finish(row, 'failed', '任务尚未发到设备。' + plan.reply, files);

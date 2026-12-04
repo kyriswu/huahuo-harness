@@ -35,6 +35,8 @@ type docElement struct {
 	XMLName  xml.Name
 	Type     string       `xml:"type,attr"`
 	Visible  string       `xml:"visible,attr"`
+	Enabled  string       `xml:"enabled,attr"`
+	Selected string       `xml:"selected,attr"`
 	Bundle   string       `xml:"bundleId,attr"`
 	PID      int          `xml:"processId,attr"`
 	Name     string       `xml:"name,attr"`

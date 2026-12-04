@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { defaultHeartbeatMs, handoffVisionGuidance, visualCloseLabel, visualNavigationLabels } from '../shared/protocol.js';
+import { allowsLiveNavigation, defaultHeartbeatMs, isLiveNavigationTab, handoffVisionGuidance, visualCloseLabel, visualNavigationLabels } from '../shared/protocol.js';
 import type { HandoffState, Job, JobEvent, JobStep, VisualAssessment } from '../shared/protocol.js';
 
 // A lost HTTP response can replay a stored recommendation. Once new input or a
@@ -224,7 +224,10 @@ export class HarnessCaseMemory {
     // Only a reviewed assertion keeps evidence for its operator request.
     if (suggestion.disposition !== 'assertion-review') review = undefined;
     const { decision, targetText, buttonLabel } = suggestion;
-    const label = decision === 'navigate' && visualNavigationLabels.some(known => known === targetText) ? targetText
+    const step = job.steps.find(item => item.id === stepId);
+    const publicRoute = targetText && (visualNavigationLabels.some(known => known === targetText) ||
+      (step && allowsLiveNavigation(job, step) && isLiveNavigationTab(targetText)));
+    const label = decision === 'navigate' && publicRoute ? targetText
       : decision === 'dismiss' && buttonLabel && visualCloseLabel(buttonLabel) ? buttonLabel
       : decision === 'report' ? suggestion.disposition : null;
     const index = decision === 'navigate' && !label && targetText ? job.recovery.navigationLabels?.indexOf(targetText) : undefined;

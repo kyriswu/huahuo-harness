@@ -1,7 +1,7 @@
 import { permissionDescription, pickerDescription } from './case-system-surface.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
-import { branchArm, appIdSchema, batchCaseSchema, handoffWaitMs, idSchema, platformSchema, stateOnlyIssue, type JobStep, type Locator } from '../shared/protocol.js';
+import { allowsLiveNavigation, branchArm, appIdSchema, batchCaseSchema, handoffWaitMs, idSchema, platformSchema, stateOnlyIssue, type JobStep, type Locator } from '../shared/protocol.js';
 
 export const maxChatCaseDocumentChars = 360_000;
 const documentSchema = z.strictObject({
@@ -147,6 +147,10 @@ function renderBody(document: ChatCaseDocument, notes: ChatCaseDocumentNotes | u
     lines.push('- 适用平台 · ' + (document.platform === 'android' ? 'Android' : 'iOS'));
     if (note?.priority) lines.push('- 优先级 · ' + note.priority);
     lines.push('- 执行就绪 · ' + (ready ? '可确认执行' : note?.readiness ? reasonLabels[note.readiness] : '待处理'));
+    if (entry.recovery.maxAttempts > 0 && entry.recovery.discoverNavigation) {
+      const destinations = entry.steps.flatMap((step, i) => allowsLiveNavigation(entry, step) ? [i + 1] : []);
+      if (destinations.length) lines.push('- 现场选路 · 第 ' + destinations.join('、') + ' 步可选择目标应用里当前可见的导航页签，进入后核对本步原定结果。');
+    }
     if (ready && entry.recovery.maxAttempts > 0 && entry.recovery.navigationLabels?.length) {
       lines.push('- 允许用于找回页面的入口 · ' + entry.recovery.navigationLabels.map(inline).join('、'));
     }

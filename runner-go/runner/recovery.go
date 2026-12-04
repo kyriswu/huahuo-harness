@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -88,7 +89,8 @@ type stepRecovery struct {
 	journal     *Journal
 	step        protocol.Step
 	session     Session
-	observation []byte // Only kept in memory until the proposed navigation has been verified.
+	observation []byte   // Only kept in memory until the proposed navigation has been verified.
+	liveLabels  []string // Native tabs advertised in this exact visual round.
 }
 
 func (r stepRecovery) policy() protocol.Recovery { return r.journal.Assignment.Job.Recovery }
@@ -110,6 +112,70 @@ func (r stepRecovery) navigationLabels() []string {
 		}
 	}
 	return labels
+}
+
+type liveNavigationReader interface {
+	LiveNavigationTabs(context.Context) (map[string]protocol.Locator, error)
+}
+
+// By default only the opening checkpoint may acquire a route. Later
+// checkpoints need individual authorization so postconditions cannot be
+// satisfied by navigating away from the result of the preceding action.
+func (r stepRecovery) liveNavigationEnabled() bool {
+	j := r.journal
+	policy := r.policy()
+	if !policy.DiscoverNavigation || j.Checkpoint < 0 || j.Checkpoint >= len(j.Assignment.Job.Steps) {
+		return false
+	}
+	assigned := j.Assignment.Job.Steps[j.Checkpoint]
+	if !assigned.ReadOnlyNavigationCheckpoint() || assigned.ID != r.step.ID || assigned.Action != r.step.Action || assigned.Target != r.step.Target {
+		return false
+	}
+	if policy.NavigationStepIDs == nil {
+		return j.Checkpoint == 0
+	}
+	return slices.Contains(policy.NavigationStepIDs, assigned.ID)
+}
+
+// A locator may match the destination's unselected tab as well as page
+// content. Native drivers remove only elements attested as that tab.
+type destinationReader interface {
+	ReadNavigationDestination(context.Context, protocol.Locator) ([]Element, error)
+}
+
+type destinationSession struct {
+	Session
+	reader destinationReader
+}
+
+func (s destinationSession) Find(ctx context.Context, target protocol.Locator) ([]Element, error) {
+	elements, err := s.reader.ReadNavigationDestination(ctx, target)
+	if errors.Is(err, ErrSeparateObservation) {
+		return s.Session.Find(ctx, target)
+	}
+	return elements, err
+}
+
+func (r stepRecovery) goalSession() Session {
+	if reader, ok := r.session.(destinationReader); ok && r.liveNavigationEnabled() {
+		return destinationSession{r.session, reader}
+	}
+	return r.session
+}
+
+func (r stepRecovery) currentTabs(ctx context.Context) (map[string]protocol.Locator, error) {
+	reader, ok := r.session.(liveNavigationReader)
+	if !ok || !r.liveNavigationEnabled() {
+		return nil, nil
+	}
+	if err := r.navigationScope(ctx); err != nil {
+		return nil, err
+	}
+	tabs, err := reader.LiveNavigationTabs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return tabs, r.navigationScope(ctx)
 }
 
 func (r stepRecovery) useAttempt(message string) error {
@@ -173,6 +239,9 @@ func (r *stepRecovery) assess(ctx context.Context, kind string, alert *Alert) (p
 	app := r.journal.Assignment.Job.AppID
 	scope := func(read context.Context) error {
 		if alert == nil {
+			if kind == "missing-target" && r.liveNavigationEnabled() {
+				return r.navigationScope(read)
+			}
 			return verifyForeground(read, r.session, app)
 		}
 		if err := r.alertScope(read); err != nil {
@@ -207,6 +276,32 @@ func (r *stepRecovery) assess(ctx context.Context, kind string, alert *Alert) (p
 	} else {
 		request.NavigationLabels = r.navigationLabels()
 	}
+	r.liveLabels = nil
+	if kind == "missing-target" && alert == nil && r.liveNavigationEnabled() {
+		probe, stop := context.WithTimeout(ctx, 12*time.Second)
+		tabs, readErr := r.currentTabs(probe)
+		stop()
+		if ctx.Err() != nil {
+			return empty, ctx.Err()
+		}
+		if errors.Is(readErr, errNewOverlay) || errors.Is(readErr, ErrAppNotForeground) || errors.Is(readErr, ErrSessionLost) || errors.Is(readErr, ErrDeviceDisconnected) {
+			return empty, readErr
+		}
+		if readErr == nil {
+			for _, label := range slices.Sorted(maps.Keys(tabs)) {
+				if !protocol.LiveNavigationTabLabel(label) {
+					continue
+				}
+				if !slices.Contains(request.NavigationLabels, label) {
+					if len(request.NavigationLabels) >= 12 {
+						continue
+					}
+					request.NavigationLabels = append(request.NavigationLabels, label)
+				}
+				r.liveLabels = append(r.liveLabels, label)
+			}
+		}
+	}
 	// Same pixels may describe a different obstruction. Bind the local memory to
 	// the signed step and verified dialog. A transient read error is not a new screen.
 	var alertKind, alertText string
@@ -223,13 +318,13 @@ func (r *stepRecovery) assess(ctx context.Context, kind string, alert *Alert) (p
 		snapshot, done := context.WithTimeout(ctx, 15*time.Second)
 		defer done()
 		screenshot, err := captureScoped(snapshot, r.session, scope)
-		if err != nil && snapshot.Err() == nil && !errors.Is(err, errInterrupted) && !errors.Is(err, ErrAppNotForeground) &&
+		if err != nil && snapshot.Err() == nil && !errors.Is(err, errInterrupted) && !errors.Is(err, errNewOverlay) && !errors.Is(err, ErrAppNotForeground) &&
 			!errors.Is(err, ErrSessionLost) && !errors.Is(err, ErrDeviceDisconnected) {
 			screenshot, err = captureScoped(snapshot, r.session, scope)
 		}
 		if err != nil {
 			if errors.Is(err, ErrSessionLost) || errors.Is(err, ErrDeviceDisconnected) ||
-				errors.Is(err, ErrAppNotForeground) || errors.Is(err, errInterrupted) || ctx.Err() != nil {
+				errors.Is(err, ErrAppNotForeground) || errors.Is(err, errInterrupted) || errors.Is(err, errNewOverlay) || ctx.Err() != nil {
 				return recoveryScene{}, err
 			}
 			return recoveryScene{}, errVisualUnavailable
@@ -690,16 +785,8 @@ func (r stepRecovery) navigationScope(ctx context.Context) error {
 
 func (r stepRecovery) navigate(ctx context.Context, label string) error {
 	state := &r.journal.VisualRecovery
-	if !slices.Contains(r.navigationLabels(), label) || slices.Contains(state.Navigation, label) {
-		return errInterrupted
-	}
-	var locator protocol.Locator
-	switch r.journal.Assignment.Job.Platform {
-	case protocol.Android:
-		locator = protocol.Locator{Using: "-android uiautomator", Value: fmt.Sprintf(`new UiSelector().text("%s");new UiSelector().description("%s")`, label, label)}
-	case protocol.IOS:
-		locator = protocol.Locator{Using: "-ios predicate string", Value: fmt.Sprintf(`visible == 1 AND enabled == 1 AND (label == "%s" OR name == "%s")`, label, label)}
-	default:
+	live := slices.Contains(r.liveLabels, label) && protocol.LiveNavigationTabLabel(label) && r.liveNavigationEnabled()
+	if (!live && !slices.Contains(r.navigationLabels(), label)) || slices.Contains(state.Navigation, label) {
 		return errInterrupted
 	}
 	probe, stopProbe := context.WithTimeout(ctx, 12*time.Second)
@@ -714,6 +801,28 @@ func (r stepRecovery) navigate(ctx context.Context, label string) error {
 	if !sameRecoveryView(r.observation, latest) {
 		state.Outcome = "screen-changed"
 		return r.executor.append(r.journal, "recovery", r.step.ID, "截图显示当前页面发生变化，已跳过旧导航建议。", false)
+	}
+	var locator protocol.Locator
+	if live {
+		tabs, readErr := r.currentTabs(probe)
+		if readErr != nil {
+			return readErr
+		}
+		var found bool
+		locator, found = tabs[label]
+		if !found {
+			state.Outcome = "action-unavailable"
+			return r.executor.append(r.journal, "recovery", r.step.ID, "原页面上的导航页签已不可用，重新核对原步骤。", false)
+		}
+	} else {
+		switch r.journal.Assignment.Job.Platform {
+		case protocol.Android:
+			locator = protocol.Locator{Using: "-android uiautomator", Value: fmt.Sprintf(`new UiSelector().text("%s");new UiSelector().description("%s")`, label, label)}
+		case protocol.IOS:
+			locator = protocol.Locator{Using: "-ios predicate string", Value: fmt.Sprintf(`visible == 1 AND enabled == 1 AND (label == "%s" OR name == "%s")`, label, label)}
+		default:
+			return errInterrupted
+		}
 	}
 	// Bind the unique control to the freshly checked page.
 	target, err := readProof(probe, r.session, r.journal.Assignment.Job.AppID, locator, nil, true)
@@ -735,6 +844,26 @@ func (r stepRecovery) navigate(ctx context.Context, label string) error {
 	// A slow screenshot or journal sync must not consume the tap's allowance.
 	action, stopAction := context.WithTimeout(ctx, 12*time.Second)
 	defer stopAction()
+	if live {
+		// The durable intent can take time to save. Resolve the role again
+		// before dispatch; no element reference survives that boundary.
+		tabs, readErr := r.currentTabs(action)
+		if readErr == nil && tabs[label] == locator {
+			target, readErr = readProof(action, r.session, r.journal.Assignment.Job.AppID, locator, nil, true)
+		} else {
+			target = nil
+		}
+		if readErr == nil && target != nil {
+			readErr = r.navigationScope(action)
+		}
+		if readErr != nil || target == nil {
+			state.Pending, state.Outcome = false, "action-unavailable"
+			if err := r.executor.append(r.journal, "recovery", r.step.ID, "点击前未能再次核实现场页签，本轮未点击。", false); err != nil {
+				return err
+			}
+			return readErr
+		}
+	}
 	if err := r.session.Tap(action, target.Ref); err != nil {
 		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) &&
 			!errors.Is(err, ErrDeviceDisconnected) && !errors.Is(err, ErrSessionLost) {
@@ -791,7 +920,7 @@ func (r stepRecovery) checkObservedView(ctx context.Context, element *Element, o
 
 func (r stepRecovery) waitForCurrentView(ctx context.Context, timeout time.Duration, expected *string, unique bool) (*Element, error) {
 	probe, stop := context.WithTimeout(ctx, timeout)
-	element, observed := waitProof(probe, r.session, r.journal.Assignment.Job.AppID, r.step.Target, expected, unique)
+	element, observed := waitProof(probe, r.goalSession(), r.journal.Assignment.Job.AppID, r.step.Target, expected, unique)
 	stop()
 	// The probe's timeout may be the negative observation itself. Check the
 	// surrounding view under the still-live case context before accepting it.
@@ -849,7 +978,8 @@ func (r stepRecovery) observeStep(ctx context.Context, timeout, readBudget time.
 		}
 		return pollProofWhile(read, window, func() (*Element, error) { return observe(read) })
 	}
-	if reader, ok := r.session.(assertionReader); ok && !unique && !r.journal.VisualRecovery.Pending {
+	goalSession := r.goalSession()
+	if reader, ok := goalSession.(assertionReader); ok && !unique && !r.journal.VisualRecovery.Pending {
 		element, err := poll(func(probe context.Context) (*Element, error) {
 			elements, err := reader.ReadAssertion(probe, r.step.Target)
 			if err != nil {
@@ -869,7 +999,7 @@ func (r stepRecovery) observeStep(ctx context.Context, timeout, readBudget time.
 		return proof, err
 	}
 	element, err := poll(func(probe context.Context) (*Element, error) {
-		return observeTarget(probe, r.session, r.journal.Assignment.Job.AppID, r.step.Target, expected, unique)
+		return observeTarget(probe, goalSession, r.journal.Assignment.Job.AppID, r.step.Target, expected, unique)
 	})
 	return r.checkObservedView(ctx, element, err)
 }
@@ -992,7 +1122,7 @@ func (r stepRecovery) findInApp(ctx context.Context, timeout time.Duration, expe
 			// already reached the target while cloud inference was running.
 			action, stop := context.WithTimeout(ctx, 12*time.Second)
 			if err = r.navigationScope(action); err == nil {
-				element, err = observeTarget(action, r.session, app, r.step.Target, expected, unique)
+				element, err = observeTarget(action, r.goalSession(), app, r.step.Target, expected, unique)
 				element, err = r.checkObservedView(action, element, err)
 			}
 			stop()
@@ -1070,7 +1200,7 @@ func (r stepRecovery) findInApp(ctx context.Context, timeout time.Duration, expe
 			return nil, err
 		}
 		// The entry may have appeared while checking page readability.
-		element, err := observeTarget(verify, r.session, app, r.step.Target, expected, unique)
+		element, err := observeTarget(verify, r.goalSession(), app, r.step.Target, expected, unique)
 		element, err = r.checkObservedView(verify, element, err)
 		if element != nil || err != nil {
 			return element, err

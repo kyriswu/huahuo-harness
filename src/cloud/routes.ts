@@ -7,7 +7,7 @@ import { registerApiRoute, type ApiRoute } from '@mastra/core/server';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import {
-  apiPrefix, androidBuildChoice, appIdSchema, apkIdSchema, batchSchema, versionConfigSchema, claimRequestSchema, connectionIdSchema, deviceReportSchema, diagnosticCodeSchema, diagnosticComponentSchema, eventRequestSchema, hardwareHashSchema, heartbeatSchema, screenUpdateSchema, idSchema, platformSchema,
+  apiPrefix, allowsLiveNavigation, androidBuildChoice, appIdSchema, apkIdSchema, batchSchema, versionConfigSchema, claimRequestSchema, connectionIdSchema, deviceReportSchema, diagnosticCodeSchema, diagnosticComponentSchema, eventRequestSchema, hardwareHashSchema, heartbeatSchema, screenUpdateSchema, idSchema, isReadOnlyStep, platformSchema,
   handoffReplySchema, handoffRequestSchema, handoffVisionGuidance, handoffVisionRequestSchema, leaseSchema, normalizeBatchSchema, reconnectRequestSchema, resumeCheckpointSchema, resultRequestSchema, screenRestoreRequestSchema, visualRequestSchema,
 } from '../shared/protocol.js';
 import {
@@ -1050,11 +1050,13 @@ export const harnessRoutes = [
   post('/runner/claim', 'runner', claimRequestSchema, ({ nodeId, hardwareHashes, buildHardwareHashes, supportsBuildPhase, supportsHandoff, buildScope, supportsTestFlight, supportsClearData, supportsExternalCompletion, claimRequests, supportsPermissionChoice, supportsManualVerification }, _id, request) =>
     json({ assignment: getStore().claim(nodeId, hardwareHashes, buildHardwareHashes, supportsBuildPhase, supportsHandoff, buildScope, supportsTestFlight, supportsClearData, supportsExternalCompletion, claimRequests,
       supportsPermissionChoice && request.headers.get('X-Harness-Scoped-Permission') === '1' ? 'scoped' : supportsPermissionChoice, supportsManualVerification,
-      request.headers.get('X-Harness-Long-Handoff') === '1', request.headers.get('X-Harness-Long-Cases') === '1', request.headers.get('X-Harness-Branches') === '1'), serverTime: Date.now() })),
+      request.headers.get('X-Harness-Long-Handoff') === '1', request.headers.get('X-Harness-Long-Cases') === '1', request.headers.get('X-Harness-Branches') === '1',
+      request.headers.get('X-Harness-Live-Navigation') === '1'), serverTime: Date.now() })),
   post('/runner/accept-claim', 'runner', leaseSchema.extend({hardwareHash: hardwareHashSchema, connectionId: connectionIdSchema}),
     ({nodeId, runId, leaseToken, hardwareHash, connectionId}, _id, request) => {
       const grant = getStore().acceptClaim(nodeId, runId, hardwareHash, connectionId, leaseToken, request.headers.get('X-Harness-Scoped-Permission') === '1',
-        request.headers.get('X-Harness-Long-Handoff') === '1', request.headers.get('X-Harness-Branches') === '1');
+        request.headers.get('X-Harness-Long-Handoff') === '1', request.headers.get('X-Harness-Branches') === '1',
+        request.headers.get('X-Harness-Live-Navigation') === '1');
       if (grant === 'device-unavailable') return json({error: 'Device route changed'}, 425);
       return grant ? json({...grant, serverTime: Date.now()}) : json({error: 'Offer no longer current'}, 409);
     }),
@@ -1257,6 +1259,8 @@ export const harnessRoutes = [
     const report = (reason: string) => json({ assessment: { decision: 'report', reason } });
     if (!job || !step || step.action === 'handoff' || store.hasCompletedStep(job.runId, step.id)) return stale();
     if ((input.round ?? 1) > job.recovery.maxAttempts) return report('本步骤已达到用例允许的恢复次数。');
+    const allowLiveTabs = allowsLiveNavigation(job, step);
+    if (job.recovery.discoverNavigation && isReadOnlyStep(step) && !store.isCurrentExecutionStep(job, step)) return stale();
     const observationVersion = store.runObservationVersion(job.runId);
     const batchId = store.batchForRun(job.runId);
     let context: ReturnType<HarnessCaseMemory['context']> | undefined;
@@ -1277,7 +1281,7 @@ export const harnessRoutes = [
           extendedReview ? visionRecoveryWindowMs + 7_000 : undefined);
         if (turn.state === 'decided') {
           noteObservedRound();
-          const assessment = constrainVisualDecision(input, turn.suggestion, job.recovery.navigationLabels, pairingButtonRelevant(step, job.businessContext));
+          const assessment = constrainVisualDecision(input, turn.suggestion, job.recovery.navigationLabels, pairingButtonRelevant(step, job.businessContext), allowLiveTabs);
           // Stored waits can also be stale choices discarded after new operator input.
           if (assessment.decision === 'wait') assessment.recheckIfUnchanged = true;
           return json({ assessment });
@@ -1297,7 +1301,7 @@ export const harnessRoutes = [
     let assessment: Awaited<ReturnType<typeof assessDeviceScreen>>;
     try {
       assessment = await assessDeviceScreen(input, step, context, job.recovery.navigationLabels, job.businessContext, {
-        signal, extendedReview, observationDigest, nearbySteps: store.nearbyStepEvidence(job, step.id), operatorObservations: store.runInputs(job.runId, 5).map(row => row.note), readNotes: () => getCaseAgentMemory().context(job.runId, job.steps.map(s => s.id)),
+        signal, allowLiveTabs, extendedReview, observationDigest, nearbySteps: store.nearbyStepEvidence(job, step.id), operatorObservations: store.runInputs(job.runId, 5).map(row => row.note), readNotes: () => getCaseAgentMemory().context(job.runId, job.steps.map(s => s.id)),
       });
     } catch (error) {
       if (input.round && reservationToken) getCaseMemory().releaseVisualReservation(job, step.id, input.round, reservationToken);
