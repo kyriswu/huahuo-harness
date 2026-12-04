@@ -1,4 +1,5 @@
 import signingTeam from '../shared/ios-signing-team.json' with { type: 'json' };
+import { defaultAppIds } from '../shared/protocol.js';
 
 export const xctest74Help = {
   setting: '请确认这台 iPhone「设置 → 开发者」里的「启用 UI 自动化」已开启。',
@@ -51,7 +52,7 @@ export const macSetupGuide = `# 在 Mac 上接入花火测试手机
 - 选择无线连接时，让两台设备连上同一个可互通的 Wi-Fi。已通过 Wi-Fi 配对的 iPhone 可直接接入。首次启用无线连接时，在访达该 iPhone 的「通用」勾选「连接到 Wi-Fi 时显示此 iPhone」并点「应用」，拔线后确认设备仍然在线。
 - 核对手机上已安装团队签名的 WebDriverAgent（WDA，iPhone 测试助手）和要测的 App。iOS 17 及以上用 xcrun devicectl device info apps --device <UDID> --bundle-id <BUNDLE_ID> 查询；iOS 15/16 用随包 ios apps --all --udid=<UDID>，仅核对目标 Bundle ID 的实际安装版本。待测 App 缺失时，沿用团队提供的构建或已有 TestFlight 链接。
 - iOS 15/16 通过 USB 可复用普通团队 WDA。需要拔线切 Wi-Fi 续跑时，请先向团队构建维护人领取支持配对通道、开发描述文件覆盖这台 iPhone 的签名 WDA。维护人可在 Harness 源码仓库使用 scripts/prepare-paired-wda.mjs 准备助手，再按团队流程构建和签名。安装后，在 Mac 的 Runner 设置中为这台手机选择新助手实际的 .xctrunner Bundle ID。[团队 WDA 构建说明](https://github.com/kyriswu/huahuo-harness/blob/main/docs/ios-legacy-support.md)
-- 首次接入或已有助手需要更换时，按下方「核对团队与设备登记」处理。每次使用目标 App 自己的 Bundle ID 核对已装版本；测试助手单独签名和安装，可以保留业务 App 及其登录状态。
+- 首次接入或已有助手需要更换时，按下方「核对团队与设备登记」处理。测试客优享的「无限花火」时，目标 App 的 Bundle ID 为 ${defaultAppIds.ios}。在已绑定的 Mac 上核对 Runner 设置中的 iOS 测试应用；团队迁移时，在任务空闲后将原业务包名更新为该值。其他 App 按用例指定的 Bundle ID 核对。同名 App 可并存，读窗时核对前台 Bundle ID。测试助手单独签名和安装。
 - WDA 和待测 App 的 MinimumOSVersion 必须不高于手机系统；需要覆盖 iOS 15 时，WDA 构建设置 IPHONEOS_DEPLOYMENT_TARGET=15.0，并核对嵌入的 XCTest 框架也兼容目标系统，保留最低系统的 API 可用性检查。优先复用团队已有的兼容签名构建，单改部署版本不代表运行时兼容。iOS 17 及以上用 xcrun devicectl device install app --device <UDID> <本机的WDA.app路径>，iOS 15/16 用随包 ios install --udid=<UDID> --path=<本机的WDA.app路径> 安装签过名的构建，并查回实际安装的 .xctrunner 标识。在本机私有配置的 iosManagedWDA 对象中，以这台手机的 UDID 为键保存 bundleId。如果这份签名 .app 会留在 Mac 上，同时将绝对路径写入 signedAppPath，供缺包时自动补装。用权限 0600 的临时文件在同一目录原子替换，保留其他手机和节点字段。Runner 在任务空闲后重新读取配置。
 - 发起一次读取目标 App 窗口的检查。如果弹出 XCTest 或 UI 自动化授权，在手机上确认并按系统提示输入锁屏密码。处理完后核对原检查，必要时再发起一次读窗。连接拒绝先核对 WDA 是否安装、是否绑定到这台手机。iOS 15/16 由 Runner 用随包工具启动 XCTest，并核对目标 UDID。USB 经 usbmuxd 读窗，Wi-Fi 通过已配对 Mac 和签名 WDA 的私有容器读窗。验收无线连接时，拔线后确认 Runner 实际读到目标 App 的可见窗口。
 

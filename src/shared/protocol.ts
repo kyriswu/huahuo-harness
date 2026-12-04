@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+export const defaultAppIds = { android: 'com.hangzhouchuda.huahuoai', ios: 'com.keyouxiang.huahuoai' } as const;
 export const apiPrefix = '/api/harness/v1';
 export const protocolVersion = 1;
 export const defaultHeartbeatMs = 45_000;

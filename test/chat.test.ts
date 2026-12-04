@@ -532,6 +532,7 @@ test('a delegated goal survives chat confirmation, and only a capable Runner rec
   const job = store.claim('fixture-mac', [hardwareHash], [], false, false, undefined,
     false, false, false, undefined, false, false, false, false, false, true)?.job;
   assert.ok(job?.recovery.discoverNavigation);
+  assert.equal(job.appId, process.env.HARNESS_IOS_APP_ID || 'com.keyouxiang.huahuoai');
   assert.deepEqual(job.steps.map(s => s.action), ['assertVisible', 'assertVisible']);
   assert.match(job.steps[0].target.value, /历史记录/);
   assert.match(job.steps[1].target.value, /录音列表/);

@@ -14,9 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
-)
 
-const defaultAppID = "com.hangzhouchuda.huahuoai"
+	"huahuo.dev/harness/runner/protocol"
+)
 
 var (
 	nodeIDPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
@@ -167,11 +167,11 @@ func configure(prior runnerConfig, input settingsInput, settingsDir string) (run
 	}
 	android := input.AndroidAppID
 	if android == "" {
-		android = defaultAppID
+		android = protocol.DefaultAndroidAppID
 	}
 	ios := input.IOSAppID
 	if ios == "" {
-		ios = defaultAppID
+		ios = protocol.DefaultIOSAppID
 	}
 	if !appIDPattern.MatchString(android) || !appIDPattern.MatchString(ios) {
 		return runnerConfig{}, errors.New("应用标识格式无效。")
@@ -194,7 +194,7 @@ func configure(prior runnerConfig, input settingsInput, settingsDir string) (run
 func readConfig(path string) (runnerConfig, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return runnerConfig{AndroidAppID: defaultAppID, IOSAppID: defaultAppID}, nil
+		return runnerConfig{AndroidAppID: protocol.DefaultAndroidAppID, IOSAppID: protocol.DefaultIOSAppID}, nil
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return runnerConfig{}, errors.New("无法读取私有执行器配置。请检查配置文件权限。")

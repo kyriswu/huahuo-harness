@@ -26,8 +26,6 @@ import (
 	"huahuo.dev/harness/runner/runner"
 )
 
-const defaultApp = "com.hangzhouchuda.huahuoai"
-
 var appPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{1,199}$`)
 
 type config struct {
@@ -124,10 +122,10 @@ func readConfig(path string) (config, error) {
 		cfg.NodeID = "huahuo-mac"
 	}
 	if cfg.AndroidAppID == "" {
-		cfg.AndroidAppID = defaultApp
+		cfg.AndroidAppID = protocol.DefaultAndroidAppID
 	}
 	if cfg.IOSAppID == "" {
-		cfg.IOSAppID = defaultApp
+		cfg.IOSAppID = protocol.DefaultIOSAppID
 	}
 	if !appPattern.MatchString(cfg.AndroidAppID) || !appPattern.MatchString(cfg.IOSAppID) {
 		return cfg, errors.New("invalid approved app ID")

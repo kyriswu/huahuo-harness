@@ -8,6 +8,9 @@ const (
 	MaxCaseSteps = 500
 	Android      = "android"
 	IOS          = "ios"
+
+	DefaultIOSAppID     = "com.keyouxiang.huahuoai"
+	DefaultAndroidAppID = "com.hangzhouchuda.huahuoai"
 )
 
 type Device struct {

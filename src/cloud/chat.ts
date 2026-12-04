@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import {
-  androidBuildChoice, apkIdSchema, appIdSchema, batchSchema, hardwareHashSchema, maxCaseSourceChars, versionConfigSchema, versionPlatform,
+  androidBuildChoice, apkIdSchema, appIdSchema, batchSchema, defaultAppIds, hardwareHashSchema, maxCaseSourceChars, versionConfigSchema, versionPlatform,
   type Batch, type JobEvent, type Platform,
 } from '../shared/protocol.js';
 import { isChatCaseDocument, maxChatCaseDocumentChars, readChatCaseDocument, renderChatCaseDocument, type ChatCaseScope } from './chat-case-document.js';
@@ -82,7 +82,7 @@ function availableDevices(store: HarnessStore, options: DraftOptions) {
 
 function configuredApp(platform: Platform) {
   return appIdSchema.parse((platform === 'ios' ? process.env.HARNESS_IOS_APP_ID : process.env.HARNESS_ANDROID_APP_ID)
-    || 'com.hangzhouchuda.huahuoai');
+    || defaultAppIds[platform]);
 }
 
 function buildPlatform(options: DraftOptions) {

@@ -1,3 +1,4 @@
+import { defaultAppIds } from '../shared/protocol.js';
 import { authoringExample, branchExample, branchInstructions, linearExample } from './branch-authoring.js';
 import { locatorDisplayText } from './chat-case-document.js';
 import { flowDialogHtml, flowScript, flowStyles } from './run-flow-view.js';
@@ -1228,7 +1229,7 @@ ${buildVersionFields('batch')}
       feedback.setAttribute('role', 'status');
       const actions = element('div', undefined, 'connection-actions');
       const retryButtons = [];
-      const appName = !device.preparation74 && guide?.appId === 'com.hangzhouchuda.huahuoai' ? '花火' : '待测 App';
+      const appName = !device.preparation74 && [${JSON.stringify(defaultAppIds.ios)}, ${JSON.stringify(defaultAppIds.android)}].includes(guide?.appId) ? '花火' : '待测 App';
       function button(label, mode) {
         const b = actionButton(label, device.name + ' · ' + label, async () => {
           if (state.retryingConnections.has(device.id)) return;

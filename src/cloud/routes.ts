@@ -9,6 +9,7 @@ import { z } from 'zod';
 import {
   apiPrefix, allowsLiveNavigation, androidBuildChoice, appIdSchema, apkIdSchema, batchSchema, versionConfigSchema, claimRequestSchema, connectionIdSchema, deviceReportSchema, diagnosticCodeSchema, diagnosticComponentSchema, eventRequestSchema, hardwareHashSchema, heartbeatSchema, screenUpdateSchema, idSchema, isReadOnlyStep, platformSchema,
   handoffReplySchema, handoffRequestSchema, handoffVisionGuidance, handoffVisionRequestSchema, leaseSchema, normalizeBatchSchema, reconnectRequestSchema, resumeCheckpointSchema, resultRequestSchema, screenRestoreRequestSchema, visualRequestSchema,
+  defaultAppIds,
 } from '../shared/protocol.js';
 import {
   adminSession, browserMutationOrigin, endAdminSession, startAdminSession, verifyAdminCredentials,
@@ -729,7 +730,7 @@ export const harnessRoutes = [
   get('/android-builds', (_, request) => {
     const appId = new URL(request.url).searchParams.get('appId');
     if (appId !== null && !appIdSchema.safeParse(appId).success) return json({ error: '应用包名无效。' }, 400);
-    return json({ defaultAppId: process.env.HARNESS_ANDROID_APP_ID || 'com.hangzhouchuda.huahuoai', builds: getStore().listAndroidBuilds(appId ?? undefined) });
+    return json({ defaultAppId: process.env.HARNESS_ANDROID_APP_ID || defaultAppIds.android, builds: getStore().listAndroidBuilds(appId ?? undefined) });
   }, true),
   get('/devices', (_, request) => {
     const nodeId = new URL(request.url).searchParams.get('nodeId') ?? undefined;
