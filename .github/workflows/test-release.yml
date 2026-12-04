@@ -7,6 +7,10 @@ on:
         description: Enable and verify Feishu private handoff cards
         type: boolean
         default: false
+      enable_feishu_card_interactions:
+        description: Enable Feishu private card choices, feedback, and retained review images
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,6 +58,9 @@ jobs:
       - name: Deploy through existing test release server
         env:
           HARNESS_ENABLE_FEISHU_DIRECT: ${{ inputs.enable_feishu_direct && '1' || '0' }}
+          HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS: ${{ inputs.enable_feishu_card_interactions && '1' || '0' }}
+          HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY: ${{ inputs.enable_feishu_card_interactions && secrets.HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY || '' }}
+          HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN: ${{ inputs.enable_feishu_card_interactions && secrets.HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN || '' }}
         run: node scripts/release/cloud-deploy.mjs
       - name: Remove private image transfer
         if: always()

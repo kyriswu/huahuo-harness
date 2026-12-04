@@ -57,10 +57,10 @@ export class FeishuLoginError extends Error {
   constructor(readonly status: number) { super('Feishu login could not be completed'); }
 }
 
-async function post(config: FeishuLoginConfig, client: string, path: string, body: object) {
+async function post(config: FeishuLoginConfig, client: string, path: string, body: object, timeoutMs = 5_000) {
   try {
     const response = await fetch(config.service + '/v1/' + path, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5_000),
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + config.token,
         'X-Auth-Client': client, 'X-Auth-Environment': config.environment }, body: JSON.stringify(body),
     });
@@ -76,8 +76,8 @@ async function post(config: FeishuLoginConfig, client: string, path: string, bod
   }
 }
 
-export async function currentBusinessRole(config: FeishuLoginConfig, client: string, subject: FeishuSubject): Promise<BusinessRole> {
-  const result = await post(config, client, 'access', { tenantKey: subject.tenantKey, openId: subject.openId });
+export async function currentBusinessRole(config: FeishuLoginConfig, client: string, subject: FeishuSubject, timeoutMs?: number): Promise<BusinessRole> {
+  const result = await post(config, client, 'access', { tenantKey: subject.tenantKey, openId: subject.openId }, timeoutMs);
   if (result?.environment !== config.environment) throw new FeishuLoginError(503);
   if (!knownRole(result.roleKey)) throw new FeishuLoginError(403);
   return result.roleKey;

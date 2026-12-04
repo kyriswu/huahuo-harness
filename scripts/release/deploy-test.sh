@@ -3,6 +3,7 @@ test -s "${KUBECONFIG:?}"
 [[ "$HARNESS_RELEASE_IMAGE" =~ /huahuo/huahuo-harness@sha256:[a-f0-9]{64}$ ]]
 k() { ./kubectl -n ns-applications --request-timeout=20s "$@"; }
 enable_feishu_direct="${HARNESS_ENABLE_FEISHU_DIRECT:-0}"
+enable_feishu_cards="${HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS:-0}"
 k exec -i deploy/huahuo-harness -c harness -- node --input-type=module - "$enable_feishu_direct" <<'JS'
 import assert from 'node:assert/strict';
 import {lookup} from 'node:dns/promises';
@@ -57,6 +58,21 @@ settings="$(jq -cn --arg name "$secret_name" '[
   {"name":"HARNESS_FEISHU_DIRECT_APP_SECRET","valueFrom":{"secretKeyRef":{"name":$name,"key":"feishu-app-secret"}}}
 ]')"
 fi
+if [[ "$enable_feishu_cards" == 1 ]]; then
+  callback_secret='huahuo-harness-feishu-callback'
+  test -s feishu-callback-encrypt-key
+  test -s feishu-callback-token
+  printf 'HARNESS_RELEASE_CHECK feishu_callback_secret\n'
+  k create secret generic "$callback_secret" --from-file=encrypt-key=feishu-callback-encrypt-key \
+    --from-file=verification-token=feishu-callback-token --dry-run=client -o json 2>/dev/null \
+    | k apply --server-side --field-manager=harness-test-release -f - >/dev/null 2>&1
+  rm -f feishu-callback-encrypt-key feishu-callback-token
+  settings="$(jq -cn --argjson settings "$settings" --arg name "$callback_secret" '$settings + [
+    {"name":"HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY","valueFrom":{"secretKeyRef":{"name":$name,"key":"encrypt-key"}}},
+    {"name":"HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN","valueFrom":{"secretKeyRef":{"name":$name,"key":"verification-token"}}},
+    {"name":"HARNESS_FEISHU_HANDOFF_IMAGES","value":"1"}
+  ]')"
+fi
 deployment="$(k get deploy huahuo-harness -o json | jq -ce --argjson settings "$settings" '
   .spec.template.spec.containers[0] as $container
   | if $container.name != "harness" or ($container.env | type) != "array" then error("Unexpected Harness deployment")
@@ -79,8 +95,9 @@ patch="$(jq -cn --argjson deployment "$deployment" --arg to "$HARNESS_RELEASE_IM
 k patch deploy huahuo-harness --type=json -p "$patch"
 printf 'HARNESS_RELEASE_CHECK deployment_patch\n'
 if ./kubectl -n ns-applications rollout status deploy/huahuo-harness --timeout=180s &&
-  k exec -i deploy/huahuo-harness -c harness -- node --input-type=module - "$enable_feishu_direct" <<'JS'
+  k exec -i deploy/huahuo-harness -c harness -- node --input-type=module - "$enable_feishu_direct" "$enable_feishu_cards" <<'JS'
 import assert from 'node:assert/strict';
+import {createCipheriv,createHash,randomBytes} from 'node:crypto';
 console.log('HARNESS_RELEASE_CHECK rollout');
 const root = 'http://127.0.0.1:4111';
 const health = await fetch(root + '/healthz', {signal:AbortSignal.timeout(8000)});
@@ -118,6 +135,23 @@ if (!token.ok || code !== 0) {
   throw new Error('Feishu rejected the direct notification app credentials');
 }
 console.log('HARNESS_RELEASE_CHECK feishu_ready');
+if (process.argv[3] === '1') {
+  const encryptKey = process.env.HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY;
+  const token = process.env.HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN;
+  assert.ok(encryptKey && token);
+  const challenge = randomBytes(16).toString('hex');
+  const iv = randomBytes(16);
+  const cipher = createCipheriv('aes-256-cbc', createHash('sha256').update(encryptKey).digest(), iv);
+  const encrypt = Buffer.concat([iv, cipher.update(JSON.stringify({type:'url_verification',challenge,token})), cipher.final()]).toString('base64');
+  const response = await fetch(root + '/api/harness/v1/integrations/feishu/direct-handoff', {
+    method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({encrypt}), signal:AbortSignal.timeout(5000),
+  });
+  console.log('HARNESS_RELEASE_CHECK feishu_callback', response.status);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).challenge, challenge);
+  assert.equal(process.env.HARNESS_FEISHU_HANDOFF_IMAGES, '1');
+  console.log('HARNESS_RELEASE_CHECK feishu_screenshots', process.env.HARNESS_ALLOW_SCREENSHOTS === '1' ? 1 : 0);
+}
 JS
 then
   printf 'Deployed test commit %s\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
