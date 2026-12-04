@@ -50,6 +50,7 @@ export const macSetupGuide = `# 在 Mac 上接入花火测试手机
 - 首次接入建议用数据线。解锁 iPhone，若手机弹出「信任此电脑」，请确认这台 Mac。iOS 16 及以上按系统提示启用「设置 → 隐私与安全性 → 开发者模式」；iOS 15 没有该开关，不要求查找。iOS 17 及以上用 xcrun devicectl list devices 和 device info details 核对；iOS 15/16 用随包 ios list，再执行 ios lockdown get --udid=<UDID> 核对已信任的会话、机型和系统，用系统 usbmuxd 清单核对该 UDID 的 USB 连接。同一台 Mac 接多台 iPhone 时，后续命令均使用这台手机的 UDID。
 - iOS 15/16 首次调试需挂载与手机系统对应的 Apple 开发者镜像。先复用本机已有镜像；缺少时仅为这台手机执行随包 ios image auto --udid=<UDID> --basedir=<本机镜像目录>，或 ios image mount --udid=<UDID> --path=<已有镜像路径>。挂载调试镜像不升级手机系统。
 - 选择无线连接时，让两台设备连上同一个可互通的 Wi-Fi。已通过 Wi-Fi 配对的 iPhone 可直接接入。首次启用无线连接时，在访达该 iPhone 的「通用」勾选「连接到 Wi-Fi 时显示此 iPhone」并点「应用」，拔线后确认设备仍然在线。
+- 一部手机若接过多台 Runner，本机能发现它而后台仍显示离线时，查看设备的「无线连接」。若页面列出多个可选 Mac，选本次使用的 Mac，等它下一次上报，再核对设备和读窗。已有选择请求时先等该请求的结果。
 - 核对手机上已安装团队签名的 WebDriverAgent（WDA，iPhone 测试助手）和要测的 App。iOS 17 及以上用 xcrun devicectl device info apps --device <UDID> --bundle-id <BUNDLE_ID> 查询；iOS 15/16 用随包 ios apps --all --udid=<UDID>，仅核对目标 Bundle ID 的实际安装版本。待测 App 缺失时，沿用团队提供的构建或已有 TestFlight 链接。
 - iOS 15/16 通过 USB 可复用普通团队 WDA。需要拔线切 Wi-Fi 续跑时，请先向团队构建维护人领取支持配对通道、开发描述文件覆盖这台 iPhone 的签名 WDA。维护人可在 Harness 源码仓库使用 scripts/prepare-paired-wda.mjs 准备助手，再按团队流程构建和签名。安装后，在 Mac 的 Runner 设置中为这台手机选择新助手实际的 .xctrunner Bundle ID。[团队 WDA 构建说明](https://github.com/kyriswu/huahuo-harness/blob/main/docs/ios-legacy-support.md)
 - 首次接入或已有助手需要更换时，按下方「核对团队与设备登记」处理。测试客优享的「无限花火」时，目标 App 的 Bundle ID 为 ${defaultAppIds.ios}。在已绑定的 Mac 上核对 Runner 设置中的 iOS 测试应用；团队迁移时，在任务空闲后将原业务包名更新为该值。其他 App 按用例指定的 Bundle ID 核对。同名 App 可并存，读窗时核对前台 Bundle ID。测试助手单独签名和安装。
