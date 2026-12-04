@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createCipheriv, createHash, createHmac } from 'node:crypto';
 import test from 'node:test';
 import {
-  feishuHandoffAppCard, feishuHandoffCallbackConfigFromEnv, feishuHandoffConfigFromEnv, notifyFeishuHandoff, verifyFeishuHandoffCallback,
+  feishuDirectHandoffChoices, feishuHandoffAppCard, feishuHandoffCallbackConfigFromEnv, feishuHandoffConfigFromEnv,
+  notifyFeishuHandoff, verifyFeishuHandoffCallback,
 } from '../src/cloud/feishu-handoff.js';
 
 const webhookUrl = 'https://open.feishu.cn/open-apis/bot/v2/hook/fixture-webhook';
@@ -231,4 +232,34 @@ test('a handoff closed while fetching the bot token sends no card', async () => 
     calls++; return Response.json({code:0, tenant_access_token:'test-token'});
   },() => false);
   assert.equal(calls,1);
+});
+
+test('private handoff choices follow the current type and Runner capabilities', () => {
+  assert.deepEqual(feishuDirectHandoffChoices({ operatorControls: true }).map(({ decision }) => decision),
+    ['recheck', 'attested', 'skipped', 'stopped']);
+  assert.deepEqual(feishuDirectHandoffChoices({}).map(({ decision }) => decision), ['recheck', 'blocked']);
+  assert.deepEqual(feishuDirectHandoffChoices({ challenge: 'assertion-review', operatorControls: true }).map(({ decision }) => decision),
+    ['recheck', 'skipped', 'stopped']);
+  assert.deepEqual(feishuDirectHandoffChoices({ challenge: 'manual-verification' }), []);
+});
+
+test('a rejected Feishu review image leaves the decision and feedback card usable', async () => {
+  const { notifyFeishuAppHandoff } = await import('../src/cloud/feishu-handoff-app.js');
+  const requests: { uuid: string; content: string }[] = [];
+  await notifyFeishuAppHandoff({ appId, appSecret: 'fixture', adminUrl }, { ...notice, challenge: 'assertion-review' },
+    async (url, request) => {
+      if (String(url).endsWith('/tenant_access_token/internal')) return Response.json({ code: 0, tenant_access_token: 'test-token' });
+      if (String(url).endsWith('/im/v1/images')) return Response.json({ code: 0, data: { image_key: 'img_v3_fixture' } });
+      requests.push(JSON.parse(String(request?.body)));
+      return requests.length === 1
+        ? Response.json({ code: 230099, msg: 'Failed to create card content, ext=ErrCode: 200570' }, { status: 400 })
+        : Response.json({ code: 0 });
+    }, () => true, operator, {
+      controls: { challenge: 'assertion-review', operatorControls: true }, screenshot: 'iVBORw0KGgo=',
+    });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].uuid, requests[1].uuid);
+  assert.match(requests[0].content, /img_v3_fixture/);
+  assert.doesNotMatch(requests[1].content, /img_v3_fixture/);
+  assert.match(requests[1].content, /A · 继续等.*提交反馈.*查看并确认/);
 });

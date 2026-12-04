@@ -17,7 +17,10 @@ import { businessRoles, catalogAuthorized, currentBusinessRole, FeishuLoginError
 import { HarnessCaseMemory } from './case-memory.js';
 import { getCaseAgentMemory, rememberCaseEvent } from './agent-runtime.js';
 import { fieldGuidance, observationBrief, observationInput, type FieldContext } from './handoff-guidance.js';
-import { feishuHandoffConfigFromEnv, feishuHandoffCallbackConfigFromEnv, notifyFeishuHandoff, verifyFeishuHandoffCallback } from './feishu-handoff.js';
+import {
+  feishuDirectHandoffCallbackConfigFromEnv, feishuDirectHandoffChoices, feishuHandoffCallbackConfigFromEnv,
+  feishuHandoffConfigFromEnv, notifyFeishuHandoff, verifyFeishuDirectHandoffCallback, verifyFeishuHandoffCallback,
+} from './feishu-handoff.js';
 import { feishuHandoffAppConfigFromEnv, feishuHandoffDirectConfigFromEnv, notifyFeishuAppHandoff } from './feishu-handoff-app.js';
 import { adminHtml } from './admin.js';
 import { macSetupPath } from './device-onboarding.js';
@@ -177,6 +180,69 @@ function json(data: unknown, status = 200, headers?: Record<string, string>) {
 function fieldThreadResponse(thread: FieldContext | null) {
   if (!thread) return json({ error: '找不到这条人工请求。' }, 404);
   return json({ request: thread.request, active: thread.active, observations: thread.observations, brief: observationBrief(thread) });
+}
+
+function feishuToast(type: 'success' | 'info' | 'error', content: string) {
+  return json({ toast: { type, content } });
+}
+
+async function handleDirectFeishuHandoff(request: Request) {
+  const config = feishuDirectHandoffCallbackConfigFromEnv();
+  if (!config) return json({ error: 'Feishu direct callbacks disabled' }, 404);
+  const event = verifyFeishuDirectHandoffCallback(config, request.headers, await readBody(request, 65_536));
+  if (!event) return json({ error: 'Unauthorized callback' }, 403);
+  if (event.kind === 'challenge') return json({ challenge: event.challenge });
+
+  const auth = loginSettings();
+  const store = getStore();
+  const thread = store.handoffObservationContext(event.requestId);
+  const recipient = thread && store.feishuRecipientForRun(thread.request.runId);
+  if (!auth || !recipient || recipient.appId !== config.appId
+    || recipient.openId !== event.operatorOpenId || recipient.tenantKey !== event.tenantKey) {
+    return feishuToast('error', '这张卡片由任务发起人处理。');
+  }
+  try {
+    // Feishu expects the complete card callback response within three seconds.
+    await currentBusinessRole(auth, feishuClient, recipient, 1_800);
+  } catch (error) {
+    return feishuToast('error', error instanceof FeishuLoginError && error.status === 403
+      ? '当前账号已无法处理 Harness 待办。' : '暂时无法核对账号权限，请稍后重试或打开测试后台。');
+  }
+
+  const current = store.handoffObservationContext(event.requestId);
+  const choices = current?.active ? feishuDirectHandoffChoices(current.request) : [];
+  if (!current || !choices.length) return feishuToast('info', '这条待办已结束、超时或已转为其他处理方式。');
+  const key = createHash('sha256').update(config.appId + '/' + event.eventId).digest('hex');
+  const turnId = `${key.slice(0,8)}-${key.slice(8,12)}-8${key.slice(13,16)}-a${key.slice(17,20)}-${key.slice(20,32)}`;
+
+  if (event.decision === 'feedback') {
+    const parsed = observationInput.safeParse({ turnId, note: event.feedback });
+    if (!parsed.success) return feishuToast('error', '请填写 1 至 400 字的现场反馈，内容需省略密码、验证码和卡号。');
+    const prior = current.observations.find(observation => observation.turnId === turnId);
+    if (prior?.note === parsed.data.note) return feishuToast('success', '现场反馈已保存。');
+    try {
+      const saved = store.saveHandoffObservation(event.requestId, current.observations.length, turnId, parsed.data.note, '已收到现场反馈，请按当前待办的完成条件核对手机。');
+      if (saved) {
+        void rememberCaseEvent({ runId: saved.request.runId, stepId: saved.step.id, eventId: turnId, kind: 'human-observed' });
+        return feishuToast('success', '现场反馈已保存。');
+      }
+    } catch (error) {
+      if (!(error instanceof StoreConflict)) throw error;
+    }
+    return feishuToast('info', '待办已有变化，请打开测试后台核对。');
+  }
+
+  const choice = choices.find(({ decision }) => decision === event.decision);
+  if (!choice) return feishuToast('info', '当前待办已更新，请打开测试后台处理。');
+  if (choice.decision === 'recheck') {
+    const outcome = store.requestHandoffRecheck(event.requestId, turnId);
+    return outcome?.handoff.state === 'waiting' && outcome.handoff.reply?.decision !== 'blocked'
+      ? feishuToast('success', '已请求 Runner 重新核对现场。')
+      : feishuToast('info', '这条待办已结束或超时。');
+  }
+  // Runner uses the wire source "admin" for replies authorized as operator actions.
+  const outcome = store.replyToHandoffOutcome(event.requestId, { decision: choice.decision }, 'admin');
+  return outcome?.accepted ? feishuToast('success', '已记录处理结果。') : feishuToast('info', '待办已有变化，请打开测试后台核对。');
 }
 
 async function rememberAcceptedReply(outcome: ReturnType<HarnessStore['replyToHandoffOutcome']>) {
@@ -710,6 +776,13 @@ export const harnessRoutes = [
       }
     },
   }),
+  registerApiRoute(`${apiPrefix}/integrations/feishu/direct-handoff`, {
+    method: 'POST', requiresAuth: false,
+    async handler(c) {
+      try { return await handleDirectFeishuHandoff(c.req.raw); }
+      catch (error) { return errorResponse(error); }
+    },
+  }),
   get('/handoffs', (_, request) => json({ handoffs: getStore().listHandoffs(undefined, new URL(request.url).searchParams.get('state') === 'waiting') })),
   get('/handoffs/:id/screenshot', id => z.uuid().safeParse(id).success
     ? screenshotResponse(getStore().handoffReviewScreenshot(id)) : json({ error: 'Invalid request ID' }, 400)),
@@ -1023,7 +1096,14 @@ export const harnessRoutes = [
           const payload = { ...handoff, deviceModel, reminder: kind === 'reminder' };
           const current = () => getCaseMemory().handoffNoticeCurrent(handoff);
           const notice = auth && direct && recipient
-            ? currentBusinessRole(auth, feishuClient, recipient).then(() => current() && notifyFeishuAppHandoff(direct, payload, fetch, current, recipient.openId))
+            ? currentBusinessRole(auth, feishuClient, recipient).then(() => {
+              if (!current()) return false;
+              const controls = feishuDirectHandoffCallbackConfigFromEnv() ? store.handoffObservationContext(handoff.requestId)?.request : undefined;
+              const screenshot = handoff.challenge === 'assertion-review'
+                && process.env.HARNESS_ALLOW_SCREENSHOTS === '1' && process.env.HARNESS_FEISHU_HANDOFF_IMAGES === '1'
+                ? store.handoffReviewScreenshot(handoff.requestId) : undefined;
+              return notifyFeishuAppHandoff(direct, payload, fetch, current, recipient.openId, { controls, screenshot });
+            })
             : appConfig ? notifyFeishuAppHandoff(appConfig, payload, fetch, current)
               : webhookConfig && notifyFeishuHandoff(webhookConfig, payload);
           void notice?.then((sent) => { if (sent !== false && kind === 'initial') getCaseMemory().markNoticeSent(handoff.requestId); })

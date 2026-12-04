@@ -18,25 +18,30 @@ const nodeId = 'mock-mac';
 const deviceId = 'a'.repeat(64);
 const appId = 'cli_harnessfixture';
 const encryptKey = 'mock-callback-encryption-key';
+const directEncryptKey = 'mock-direct-callback-encryption-key';
+const reviewPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRbkAAAAASUVORK5CYII=';
+
+function signedCallback(body: object, key: string) {
+  const iv = Buffer.alloc(16, 123);
+  const cipher = createCipheriv('aes-256-cbc', createHash('sha256').update(key).digest(), iv);
+  const raw = JSON.stringify({ encrypt: Buffer.concat([iv, cipher.update(JSON.stringify(body)), cipher.final()]).toString('base64') });
+  const timestamp = String(Math.floor(Date.now() / 1_000));
+  const nonce = 'fixture-nonce';
+  return { raw, headers: {
+    'x-lark-request-timestamp': timestamp, 'x-lark-request-nonce': nonce,
+    'x-lark-signature': createHash('sha256').update(timestamp + nonce + key + raw).digest('hex'),
+  } };
+}
 
 function signedReply(requestId: string) {
-  const plain = JSON.stringify({
+  return signedCallback({
     schema: '2.0',
     header: { app_id: appId, event_type: 'card.action.trigger', event_id: 'mock-event' },
     event: {
       operator: { open_id: 'ou_fixture' },
       action: { tag: 'button', value: { action: 'harness_handoff', requestId, decision: 'blocked' } },
     },
-  });
-  const iv = Buffer.alloc(16, 123);
-  const cipher = createCipheriv('aes-256-cbc', createHash('sha256').update(encryptKey).digest(), iv);
-  const raw = JSON.stringify({ encrypt: Buffer.concat([iv, cipher.update(plain), cipher.final()]).toString('base64') });
-  const timestamp = String(Math.floor(Date.now() / 1_000));
-  const nonce = 'fixture-nonce';
-  return { raw, headers: {
-    'x-lark-request-timestamp': timestamp, 'x-lark-request-nonce': nonce,
-    'x-lark-signature': createHash('sha256').update(timestamp + nonce + encryptKey + raw).digest('hex'),
-  } };
+  }, encryptKey);
 }
 
 test('the authenticated Admin and Feishu callback store on the same request, and late replies cannot undo phone completion', async (t) => {
@@ -51,6 +56,8 @@ test('the authenticated Admin and Feishu callback store on the same request, and
     HARNESS_FEISHU_ADMIN_URL: 'https://qa.example.test/admin', HARNESS_FEISHU_APP_SECRET: '', HARNESS_FEISHU_CHAT_ID: '',
     HARNESS_FEISHU_LOGIN_APP_ID: '', HUAHUO_AUTH_URL: '', HUAHUO_AUTH_PUBLIC_ORIGIN: '',
     HUAHUO_AUTH_ENVIRONMENT: '', HUAHUO_AUTH_CLIENT_SECRET: '', HARNESS_ADMIN_ORIGIN: '',
+    HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY: '', HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN: '',
+    HARNESS_FEISHU_HANDOFF_IMAGES: '', HARNESS_ALLOW_SCREENSHOTS: '',
   };
   const previous = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -62,17 +69,31 @@ test('the authenticated Admin and Feishu callback store on the same request, and
     rmSync(directory, { recursive: true, force: true });
   });
   let sentCard = '';
+  let reviewAuthorized = true;
+  let uploadedImages = 0;
   const privateCards: { receive_id: string; uuid: string; content: string }[] = [];
   t.mock.method(globalThis, 'fetch', async (url: URL, request: RequestInit) => {
     if (String(url) === 'https://auth.example.test/v1/access') {
       const subject = JSON.parse(String(request.body));
       assert.equal(subject.tenantKey, 'fixture-team');
       assert.ok(['ou_batch_operator', 'ou_review_operator'].includes(subject.openId));
+      if (subject.openId === 'ou_review_operator' && !reviewAuthorized) return Response.json({}, { status: 403 });
       return Response.json({ roleKey: 'access', environment: 'test' });
     }
     if (String(url).endsWith('/auth/v3/tenant_access_token/internal')) {
       assert.equal(JSON.parse(String(request.body)).app_id, appId);
       return Response.json({ code: 0, tenant_access_token: 'fixture-app-token' });
+    }
+    if (String(url) === 'https://open.feishu.cn/open-apis/im/v1/images') {
+      assert.equal(new Headers(request.headers).get('Authorization'), 'Bearer fixture-app-token');
+      assert.ok(request.body instanceof FormData);
+      assert.equal(request.body.get('image_type'), 'message');
+      const image = request.body.get('image');
+      assert.ok(image instanceof Blob);
+      assert.equal(image.type, 'image/png');
+      assert.deepEqual(Buffer.from(await image.arrayBuffer()), Buffer.from(reviewPng, 'base64'));
+      uploadedImages++;
+      return Response.json({ code: 0, data: { image_key: 'img_v3_fixture' } });
     }
     if (String(url) === 'https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id') {
       privateCards.push(JSON.parse(String(request.body)));
@@ -256,6 +277,10 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   assert.equal((await run('handoff', openPrivate)).status, 200);
   assert.equal(privateCards.length, 1);
 
+  Object.assign(process.env, {
+    HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY: directEncryptKey, HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN: 'fixture-direct-token',
+    HARNESS_FEISHU_HANDOFF_IMAGES: '1', HARNESS_ALLOW_SCREENSHOTS: '1',
+  });
   const reviewDevice = 'c'.repeat(64);
   assert.equal((await run('heartbeat', { devices: [{
     id: reviewDevice, hardwareHash: reviewDevice, connectionId: 'review-phone', model: 'Review phone',
@@ -276,7 +301,7 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   assert.ok(reviewTurn.state === 'reserved');
   assert.ok(caseMemory.finishVisualTurn(reviewRun.job, 'check-home', 1, {
     decision: 'report', disposition: 'assertion-review',
-  }, reviewTurn.token, { reason: 'Private observed page', screenshot: 'iVBORw0KGgo=' }));
+  }, reviewTurn.token, { reason: 'Private observed page', screenshot: reviewPng }));
   const openReview = {
     runId: reviewRun.job.runId, leaseToken: reviewRun.leaseToken, mode: 'open', stepId: 'check-home', challenge: 'assertion-review',
   };
@@ -291,7 +316,69 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   assert.equal(reviewCard.uuid, reviewHandoff.requestId);
   assert.match(reviewCard.content, /确认复核结果.*查看并确认/);
   assert.match(reviewCard.content, new RegExp('handoff=' + reviewHandoff.requestId + '#handoff'));
-  assert.doesNotMatch(reviewCard.content, /Private observed page|iVBOR|ou_review_operator|callback/);
+  assert.match(reviewCard.content, /A · 继续等.*B · 跳过本步.*C · 终止本条用例.*提交反馈/);
+  assert.doesNotMatch(reviewCard.content, /Private observed page|iVBOR|ou_review_operator|人工确认本步完成/);
+  assert.equal(uploadedImages, 1);
+  const reviewCardBody = JSON.parse(reviewCard.content);
+  assert.equal(reviewCardBody.config.enable_forward, false);
+  assert.equal(reviewCardBody.body.elements.find((element: { tag: string }) => element.tag === 'img').img_key, 'img_v3_fixture');
   assert.equal((await run('handoff', openReview, controls)).status, 200);
   assert.equal(privateCards.length, 2);
+
+  const callbackPath = '/integrations/feishu/direct-handoff';
+  const directCallback = (signed: ReturnType<typeof signedCallback>, headers: Record<string, string> = signed.headers) => app.request(url(callbackPath), {
+    method: 'POST', body: signed.raw, headers: { 'content-type': 'application/json', ...headers },
+  });
+  const challenge = signedCallback({ type: 'url_verification', challenge: 'direct-fixture', token: 'fixture-direct-token' }, directEncryptKey);
+  assert.deepEqual(await (await directCallback(challenge, {})).json(), { challenge: 'direct-fixture' });
+  const press = (eventId: string, value: object, options: { note?: string; openId?: string; tenant?: string; app?: string } = {}) =>
+    signedCallback({
+      schema: '2.0',
+      header: { app_id: options.app ?? appId, event_type: 'card.action.trigger', event_id: eventId },
+      event: {
+        operator: { open_id: options.openId ?? 'ou_review_operator', tenant_key: options.tenant ?? 'fixture-team' },
+        action: { tag: 'button', value, ...(options.note === undefined ? {} : { form_value: { feedback: options.note } }) },
+      },
+    }, directEncryptKey);
+  const value = (label: string) => {
+    const button = reviewCardBody.body.elements.find((element: { text?: { content: string } }) => element.text?.content === label);
+    return button.behaviors[0].value as { action: string; requestId: string; decision: string };
+  };
+  const feedbackForm = reviewCardBody.body.elements.find((element: { tag: string }) => element.tag === 'form');
+  assert.equal(feedbackForm.elements[1].form_action_type, 'submit');
+  const feedbackValue = feedbackForm.elements[1].behaviors[0].value;
+  const feedbackEvent = press('private-feedback', feedbackValue, { note: '首页还没出现，现有页面显示正在同步。' });
+  const skipValue = value('B · 跳过本步');
+  const recheckValue = value('A · 继续等');
+  assert.equal((await directCallback(feedbackEvent, { ...feedbackEvent.headers, 'x-lark-signature': '0'.repeat(64) })).status, 403);
+  assert.equal((await directCallback(press('wrong-app', skipValue, { app: 'cli_other' }))).status, 403);
+  for (const actor of [{ openId: 'ou_batch_operator' }, { tenant: 'other-team' }]) {
+    assert.match((await (await directCallback(press('wrong-actor', skipValue, actor))).json()).toast.content, /发起人/);
+  }
+  reviewAuthorized = false;
+  assert.match((await (await directCallback(press('revoked', skipValue))).json()).toast.content, /无法处理/);
+  reviewAuthorized = true;
+  assert.match((await (await directCallback(press('unsupported-choice', { ...skipValue, decision: 'attested' }))).json()).toast.content, /待办已更新/);
+  assert.match((await (await directCallback(press('sensitive-feedback', feedbackValue, { note: '验证码是 123456' }))).json()).toast.content, /省略/);
+  for (let retry = 0; retry < 2; retry++) {
+    assert.equal((await (await directCallback(feedbackEvent)).json()).toast.type, 'success');
+    assert.equal((await (await directCallback(press('private-recheck', recheckValue))).json()).toast.type, 'success');
+  }
+  const fetched = await app.request(url('/handoffs/' + reviewHandoff.requestId + '/observations'), {
+    headers: { cookie: reviewCookie },
+  });
+  assert.equal(fetched.status, 200);
+  const saved = await fetched.json();
+  assert.equal(saved.observations.length, 1);
+  assert.equal(saved.observations[0].note, '首页还没出现，现有页面显示正在同步。');
+  assert.equal(saved.request.recheckRevision, 2);
+  assert.equal((await (await directCallback(press('skip-assertion', skipValue))).json()).toast.type, 'success');
+  assert.match((await (await directCallback(press('late-stop', value('C · 终止本条用例')))).json()).toast.content, /已结束/);
+  const runnerReply = await (await run('handoff', openReview, controls)).json();
+  assert.equal(runnerReply.handoff.state, 'completed');
+  assert.deepEqual(runnerReply.handoff.reply, { source: 'admin', decision: 'skipped' });
+  assert.equal((await run('events', {
+    runId: openReview.runId, leaseToken: openReview.leaseToken,
+    event: { sequence: 1, stepId: 'check-home', kind: 'step', message: '测试员跳过本步', completionSource: 'operator-skipped' },
+  })).status, 200);
 });

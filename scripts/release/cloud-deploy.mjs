@@ -9,7 +9,16 @@ const operation = readFileSync(new URL('./import-image.sh', import.meta.url), 'u
   + readFileSync(new URL('./deploy-test.sh', import.meta.url), 'utf8').trimEnd() + '\n';
 const operationHash = createHash('sha256').update(operation).digest('hex');
 const revision = process.env.GITHUB_SHA;
-const enableFeishuDirect = process.env.HARNESS_ENABLE_FEISHU_DIRECT === '1' ? '1' : '0';
+const enableFeishuCards = process.env.HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS === '1';
+const enableFeishuImages = process.env.HARNESS_ENABLE_FEISHU_HANDOFF_IMAGES === '1';
+const enableFeishuDirect = enableFeishuCards || enableFeishuImages || process.env.HARNESS_ENABLE_FEISHU_DIRECT === '1' ? '1' : '0';
+const feishuCallback = enableFeishuCards ? {
+  encryptKey: process.env.HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY,
+  token: process.env.HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN,
+} : undefined;
+if (feishuCallback && Object.values(feishuCallback).some(value => !value || !/^\S{1,512}$/u.test(value))) {
+  throw new Error('FEISHU_CALLBACK_SECRETS_MISSING_OR_INVALID');
+}
 if (!/^[a-f0-9]{40}$/.test(revision || '')) throw new Error('INVALID_TEST_RELEASE');
 const transfer = JSON.parse(readFileSync(process.env.HARNESS_TRANSFER_FILE, 'utf8'));
 if (!/^[a-f0-9]{64}$/.test(transfer.sha || '')) throw new Error('INVALID_TRANSFER');
@@ -55,7 +64,7 @@ async function onNode(script, label) {
     if (result?.InvocationStatus === 'Success' && result.ExitCode === 0) return String(result.Output ?? '').trim();
     if (result && !['Pending', 'Running', 'Stopping', 'Scheduled', 'Waiting', 'Registering'].includes(result.InvocationStatus)) {
       for (const entry of String(result.Output ?? '').split('\n')) {
-        if (/^HARNESS_RELEASE_CHECK (?:auth_mount|deployment_read|deployment_patch|rollout|health|overview|feishu_config|feishu_api|feishu_ready|rollback)(?: [0-9]{1,10})?$/u.test(entry)
+        if (/^HARNESS_RELEASE_CHECK (?:auth_mount|deployment_read|deployment_patch|rollout|health|overview|feishu_config|feishu_api|feishu_ready|feishu_callback_secret|feishu_callback|feishu_screenshots|rollback)(?: [0-9]{1,10})?$/u.test(entry)
           || /^HARNESS_RELEASE_NETWORK (?:feishu|accounts) (?:dns|connect|ipv4|proxy) (?:[A-Z][A-Z_0-9]{1,38}|[0-9]{1,3})$/u.test(entry)) {
           log('release.check', { detail: entry });
         }
@@ -89,7 +98,7 @@ base64 -w0 "$d/transfer.crt"
     '--PrivateIpAddress', 'true', '--TemporaryDurationMinutes', '30']);
   if (typeof access.config !== 'string') throw new Error('TEMPORARY_KUBECONFIG_MISSING');
   const sealed = spawnSync('openssl', ['smime', '-encrypt', '-binary', '-aes256', '-outform', 'DER', certPath], {
-    input: JSON.stringify({ kubeconfig: access.config, transfer }), maxBuffer: 1_000_000,
+    input: JSON.stringify({ kubeconfig: access.config, transfer, feishuCallback }), maxBuffer: 1_000_000,
   });
   if (sealed.status !== 0) throw new Error('KUBECONFIG_SEAL_FAILED');
   if (cancelled) throw new Error('TRIAL_CANCELLED');
@@ -100,6 +109,10 @@ dir='${remote}'
 printf '%s' '${sealed.stdout.toString('base64')}' | base64 -d | openssl smime -decrypt -inform DER -recip "$dir/transfer.crt" -inkey "$dir/transfer.key" -out "$dir/bundle.json"
 jq -er '.kubeconfig' "$dir/bundle.json" > "$dir/kubeconfig"
 jq -e '.transfer' "$dir/bundle.json" > "$dir/transfer.json"
+if [ '${enableFeishuCards ? '1' : '0'}' = '1' ]; then
+  jq -erj '.feishuCallback.encryptKey' "$dir/bundle.json" > "$dir/feishu-callback-encrypt-key"
+  jq -erj '.feishuCallback.token' "$dir/bundle.json" > "$dir/feishu-callback-token"
+fi
 rm -f "$dir/transfer.key" "$dir/transfer.crt" "$dir/bundle.json"
 [ "$(/usr/bin/kubectl --kubeconfig="$dir/kubeconfig" config view --minify -o jsonpath='{.clusters[0].cluster.server}')" = '${server}' ]
 [ "$(/usr/bin/kubectl --kubeconfig="$dir/kubeconfig" get namespace ns-applications -o jsonpath='{.status.phase}')" = Active ]
@@ -107,6 +120,8 @@ k() { /usr/bin/kubectl --kubeconfig="$dir/kubeconfig" "$@"; }
 printf '%s  %s\\n' '${operationHash}' "$dir/operation.sh" | sha256sum --check --status
 export KUBECONFIG="$dir/kubeconfig" GITHUB_SHA='${revision}' GITHUB_STEP_SUMMARY="$dir/summary"
 export HARNESS_ENABLE_FEISHU_DIRECT='${enableFeishuDirect}'
+export HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS='${enableFeishuCards ? '1' : '0'}'
+export HARNESS_ENABLE_FEISHU_HANDOFF_IMAGES='${enableFeishuImages ? '1' : '0'}'
 ln -s /usr/bin/kubectl "$dir/kubectl"
 cd "$dir"
 source "$dir/operation.sh"
@@ -125,6 +140,7 @@ printf 'Harness test release verified\n'
 set -eu
 d='${remote}'
 rm -f -- "$d/image.tar.gz" "$d/image.tar" "$d/download.cfg" "$d/regctl.json" "$d/import-errors" "$d/transfer.json" "$d/kubectl" "$d/summary" "$d/transfer.key" "$d/transfer.crt" "$d/kubeconfig" "$d/bundle.json" "$d/operation.sh"
+rm -f -- "$d/feishu-callback-encrypt-key" "$d/feishu-callback-token"
 rmdir -- "$d"
 [ ! -e "$d" ]
 `, 'huahuo-harness-release-session-cleanup');
