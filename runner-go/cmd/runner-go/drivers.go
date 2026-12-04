@@ -577,7 +577,8 @@ func mapIOSError(err error) error {
 		// requires operator action, not another timed transport attempt.
 		return ios.ErrWDABridgeMissing
 	}
-	if ios.IsSessionLost(err) || errors.Is(err, ios.ErrEndpointUnavailable) {
+	var unavailable interface{ WDARecoveryReason() string }
+	if errors.As(err, &unavailable) || ios.IsSessionLost(err) || errors.Is(err, ios.ErrEndpointUnavailable) {
 		return errors.Join(runner.ErrSessionLost, err)
 	}
 	// A severed WDA transport can lose the acknowledgement for a completed

@@ -124,3 +124,118 @@ func TestIOSRecoveredWindowPreservesPendingTapReceipt(t *testing.T) {
 		t.Fatal("window confirmation must only resume the original pending postcondition", j.Result, err, phone)
 	}
 }
+
+type temporaryWDA503 string
+
+func (e temporaryWDA503) Error() string             { return string(e) }
+func (e temporaryWDA503) WDARecoveryReason() string { return string(e) }
+func (e temporaryWDA503) Unwrap() error             { return ErrSessionLost }
+
+type interruptedWindow struct {
+	*simulatedSession
+	failures int
+}
+
+func (s *interruptedWindow) Find(ctx context.Context, loc protocol.Locator) ([]Element, error) {
+	if loc == targetWindowLocator && s.failures > 0 {
+		s.failures--
+		return nil, temporaryWDA503("WDA 读取界面遇到 HTTP 503，助手等待本机 WDA 响应超时。")
+	}
+	return s.simulatedSession.Find(ctx, loc)
+}
+
+func TestWDA503SessionAndWindowRecoverAtPendingTap(t *testing.T) {
+	j, s, d, _ := iosWindowCheckpoint(t)
+	save := step("remaining", "tap")
+	save.After = &protocol.Locator{Using: "id", Value: "saved"}
+	j.Assignment.Job.Steps[1] = save
+	j.PendingStep, j.PendingTapProof = save.ID, true
+	deadline := j.WindowRecoveryUntil
+	phone := &interruptedWindow{simulatedSession: &simulatedSession{state: map[string]string{targetWindowLocator.Value: "window", "saved": "visible"}}, failures: 1}
+	calls, published := 0, 0
+	s.Drivers[protocol.IOS] = buildDriverFixture{open: func(launch bool) (Session, error) {
+		calls++
+		if launch {
+			t.Fatal("resumed pending mutation relaunched the app")
+		}
+		if calls <= 2 {
+			return nil, temporaryWDA503("WDA 创建会话遇到 HTTP 503，响应未提供底层原因。")
+		}
+		return phone, nil
+	}}
+	for i := 0; i < 3; i++ {
+		out, err := s.executeAssignment(t.Context(), j, d, true, &published)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i < 2 && (out.Result != nil || out.Checkpoint != 1 || out.WindowRecoveryUntil != deadline || out.PendingStep != save.ID) {
+			t.Fatal("lost pending checkpoint", out)
+		}
+		stored, err := s.Store.Load()
+		if err != nil || len(stored) != 1 {
+			t.Fatal(err, stored)
+		}
+		j = stored[0]
+	}
+	var diagnostics int
+	for _, e := range j.Events {
+		if e.Diagnostic != nil && e.Diagnostic.Code == "session-lost" {
+			diagnostics++
+		}
+	}
+	if diagnostics != 2 || j.Result == nil || j.Result.Verdict != "passed" || j.Checkpoint != 2 || len(phone.taps) != 0 {
+		t.Fatal(j, phone.taps)
+	}
+}
+func TestWDA503FirstOpenPreservesLaunchAndDeadline(t *testing.T) {
+	j, s, d, _ := iosWindowCheckpoint(t)
+	j.Checkpoint, j.Events, j.WindowRecoveryUntil, j.PausedFor = 0, nil, 0, ""
+	published, calls := 0, 0
+	phone := &simulatedSession{state: map[string]string{targetWindowLocator.Value: "window", "earlier": "visible", "remaining": "visible"}}
+	s.Drivers[protocol.IOS] = buildDriverFixture{open: func(launch bool) (Session, error) {
+		calls++
+		if !launch {
+			t.Fatal("original launch lost")
+		}
+		if calls == 1 {
+			return nil, temporaryWDA503("WDA 创建会话遇到 HTTP 503。")
+		}
+		return phone, nil
+	}}
+	j, err := s.executeAssignment(t.Context(), j, d, false, &published)
+	if err != nil || j.Result != nil || !j.InitialWindowLaunch || j.WindowRecoveryUntil == 0 {
+		t.Fatal(j, err)
+	}
+	expired := j
+	expired.WindowRecoveryUntil = time.Now().Add(-time.Second).UnixMilli()
+	expired, err = s.executeAssignment(t.Context(), expired, d, true, &published)
+	if err != nil || calls != 1 || expired.Result == nil || expired.Result.Verdict != "blocked" {
+		t.Fatal(expired, err, calls)
+	}
+	j, err = s.executeAssignment(t.Context(), j, d, true, &published)
+	if err != nil || calls != 2 || j.InitialWindowLaunch || j.Result == nil || j.Result.Verdict != "passed" {
+		t.Fatal(j, err, calls)
+	}
+	if !slices.ContainsFunc(j.Events, func(e protocol.Event) bool { return e.Kind == "started" }) {
+		t.Fatal("missing started event", j.Events)
+	}
+
+}
+
+func TestRepeatedWindow503StopsAtDurableDeadline(t *testing.T) {
+	j, s, d, _ := iosWindowCheckpoint(t)
+	until := time.Now().Add(150 * time.Millisecond).UnixMilli()
+	j.WindowRecoveryUntil = until
+	phone := &interruptedWindow{simulatedSession: &simulatedSession{}, failures: 100}
+	s.Drivers[protocol.IOS] = buildDriverFixture{open: func(bool) (Session, error) { return phone, nil }}
+	published := 0
+	j, err := s.executeAssignment(t.Context(), j, d, true, &published)
+	if err != nil || j.Result == nil || j.Result.Verdict != "blocked" || j.Checkpoint != 1 || j.WindowRecoveryUntil != until || len(phone.taps) != 0 {
+		t.Fatal(err, j, phone)
+	}
+	if !slices.ContainsFunc(j.Events, func(e protocol.Event) bool {
+		return e.Diagnostic != nil && e.Message == temporaryWDA503("WDA 读取界面遇到 HTTP 503，助手等待本机 WDA 响应超时。").Error()
+	}) {
+		t.Fatal("lost the concrete last recovery reason", j.Events)
+	}
+}

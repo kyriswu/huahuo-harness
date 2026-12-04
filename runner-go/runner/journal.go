@@ -22,6 +22,7 @@ type Journal struct {
 	ExternalBaseline    *externalBaseline `json:"externalBaseline,omitempty"`
 	ResumeID            string            `json:"resumeId,omitempty"` // Persisted before lease rotation so a lost response can be retried.
 	PausedFor           string            `json:"pausedFor,omitempty"`
+	InitialWindowLaunch bool              `json:"initialWindowLaunch,omitempty"` // Session creation failed before the initial app launch.
 	WindowRecoveryUntil int64             `json:"windowRecoveryUntil,omitempty"`
 	CheckpointSettled   bool              `json:"checkpointSettled,omitempty"` // Cloud confirmed the lost grant has no execution or review left.
 
@@ -100,6 +101,9 @@ func (j *Journal) validate() error {
 		(j.ResumeID != "" && !leaseToken.MatchString(j.ResumeID)) || (j.PausedFor != "" && j.PausedFor != "locked" && j.PausedFor != "disconnected" && j.PausedFor != "window") ||
 		j.WindowRecoveryUntil < 0 || (j.WindowRecoveryUntil != 0 && a.Job.Platform != protocol.IOS) || (j.PausedFor == "window" && j.WindowRecoveryUntil == 0) {
 		return errors.New("journal checkpoint recovery is inconsistent")
+	}
+	if j.InitialWindowLaunch && (j.WindowRecoveryUntil == 0 || j.Checkpoint != 0 || j.PendingStep != "" || j.SessionID != "") {
+		return errors.New("invalid initial launch recovery")
 	}
 	if j.SessionID != "" && !safeID.MatchString(j.SessionID) {
 		return errors.New("journal session ID is inconsistent")

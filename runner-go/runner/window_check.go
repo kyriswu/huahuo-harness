@@ -77,12 +77,12 @@ func (e Executor) readWindow(ctx context.Context, session Session, j *Journal, m
 // The signed WDA process can inherit the open context for its lifetime.
 // Stop the deadline timer after positive proof and let the owner cancel it
 // only after the recovered session has finished running the original case.
-func openRecoveredWindow(ctx context.Context, until int64, appID string, open func(context.Context) (Session, error)) (Session, context.CancelFunc, error) {
+func openRecoveredWindow(ctx context.Context, until int64, appID string, open func(context.Context) (Session, error), report func(error)) (Session, context.CancelFunc, error) {
 	live, cancel := context.WithCancel(ctx)
 	timer := time.AfterFunc(time.Until(time.UnixMilli(until)), cancel)
 	session, err := open(live)
 	if err == nil {
-		err = waitForRecoveredWindow(live, session, appID)
+		err = waitForRecoveredWindow(live, session, appID, report)
 	}
 	timerStopped := timer.Stop()
 	if err == nil && (!timerStopped || live.Err() != nil || time.Now().UnixMilli() >= until) {
@@ -106,15 +106,17 @@ func closeWindowSession(session Session) {
 
 // Wait on the live, device-bound session. A successful WDA status request or
 // a visible window owned by SpringBoard/another app cannot satisfy this gate.
-func waitForRecoveredWindow(ctx context.Context, session Session, appID string) error {
+func waitForRecoveredWindow(ctx context.Context, session Session, appID string, report func(error)) error {
 	for ctx.Err() == nil {
-		read, stop := context.WithTimeout(ctx, 5*time.Second)
+		read, stop := context.WithTimeout(ctx, 30*time.Second)
 		window, err := observeTarget(read, session, appID, targetWindowLocator, nil, false)
 		stop()
 		if err == nil && window != nil {
 			return nil
 		}
-		if err != nil && !errors.Is(err, ErrAppNotForeground) && !errors.Is(err, ErrUIUnavailable) {
+		if wdaRecoveryReason(err) != "" {
+			report(err)
+		} else if err != nil && !errors.Is(err, ErrAppNotForeground) && !errors.Is(err, ErrUIUnavailable) {
 			return err
 		}
 		if err := wait(ctx, time.Second); err != nil {

@@ -130,7 +130,24 @@ static BOOL HHRouteAllowed(NSString *method, NSString *path)
           if (!error && body.length && body.length <= (6U << 20)) json = [NSJSONSerialization JSONObjectWithData:body options:0 error:NULL];
           BOOL received = !error && [resp isKindOfClass:NSHTTPURLResponse.class] && (!body.length || json);
           NSNumber *status = received ? @(((NSHTTPURLResponse *)resp).statusCode) : @503;
-          NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"status":status, @"body":json ?: NSNull.null} options:0 error:NULL];
+          NSMutableDictionary *result = [@{@"status":status, @"body":json ?: NSNull.null} mutableCopy];
+          if (status.integerValue == 503) {
+            NSString *reason = @"upstream-503";
+            if (error) {
+              reason = @"transport-error";
+              if ([error.domain isEqual:NSURLErrorDomain]) {
+                switch (error.code) {
+                  case NSURLErrorTimedOut: reason = @"timeout"; break;
+                  case NSURLErrorCannotConnectToHost: reason = @"connection-refused"; break;
+                  case NSURLErrorNetworkConnectionLost: reason = @"connection-lost"; break;
+                }
+              }
+            } else if (![resp isKindOfClass:NSHTTPURLResponse.class]) reason = @"non-http";
+            else if (body.length > (6U << 20)) reason = @"oversize";
+            else if (body.length && !json) reason = @"invalid-json";
+            result[@"reason"] = reason;
+          }
+          NSData *data = [NSJSONSerialization dataWithJSONObject:result options:0 error:NULL];
           [data writeToURL:reply options:NSDataWritingAtomic | NSDataWritingFileProtectionComplete error:NULL];
         }
         self.busy = NO;

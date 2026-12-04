@@ -280,9 +280,12 @@ func (s *Session) request(ctx context.Context, method, route string, body any) (
 	if len(data) > responseLimit {
 		return envelope{}, errors.New("WDA response exceeds the size limit")
 	}
+	failureFor := func(code string) error {
+		return wdaResponseError(method, route, res.StatusCode, code, res.Header.Get("X-Harness-WDA-Reason"))
+	}
 	var output envelope
 	if err := json.Unmarshal(data, &output); err != nil || output.Value == nil {
-		return envelope{}, &CommandError{Code: "invalid response", Status: res.StatusCode}
+		return envelope{}, failureFor("invalid response")
 	}
 	var failure struct{ Error string }
 	if len(output.Value) > 0 && output.Value[0] == '{' {
@@ -293,7 +296,7 @@ func (s *Session) request(ctx context.Context, method, route string, body any) (
 		if !codePattern.MatchString(code) {
 			code = "request failed"
 		}
-		return envelope{}, &CommandError{Code: code, Status: res.StatusCode}
+		return envelope{}, failureFor(code)
 	}
 	return output, nil
 }

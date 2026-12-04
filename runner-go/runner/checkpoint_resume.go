@@ -85,7 +85,7 @@ func runningIOSCase(j *Journal) bool {
 	if j.Assignment.Job.Platform != protocol.IOS || j.Checkpoint >= len(j.Assignment.Job.Steps) {
 		return false
 	}
-	if j.SessionID != "" || j.Checkpoint > 0 {
+	if j.SessionID != "" || j.Checkpoint > 0 || j.WindowRecoveryUntil != 0 {
 		return true
 	}
 	for _, event := range j.Events {

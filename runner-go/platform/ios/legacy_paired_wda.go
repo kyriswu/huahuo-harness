@@ -281,12 +281,17 @@ func pairedWDARequest(ctx context.Context, c wdaContainer, r *http.Request) (*ht
 			c.remove(base + ".response")
 			var reply struct {
 				Status int
+				Reason string
 				Body   json.RawMessage
 			}
 			if err := json.Unmarshal(raw, &reply); err != nil || reply.Status < 200 || reply.Status > 599 || len(reply.Body) == 0 {
 				return nil, errors.New("invalid paired WDA response")
 			}
-			return &http.Response{StatusCode: reply.Status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewReader(reply.Body)), Request: r}, nil
+			header := http.Header{"Content-Type": {"application/json"}}
+			if reply.Status == http.StatusServiceUnavailable {
+				header.Set("X-Harness-WDA-Reason", reply.Reason)
+			}
+			return &http.Response{StatusCode: reply.Status, Header: header, Body: io.NopCloser(bytes.NewReader(reply.Body)), Request: r}, nil
 		}
 	}
 }

@@ -435,7 +435,15 @@ func (s Service) executeAssignment(leaseCtx context.Context, j Journal, device p
 			if openStage == "reopen" {
 				return reopener.Reopen(ctx, device, job.AppID, j.SessionID)
 			}
-			return driver.Open(ctx, device, job.AppID, !resume && windowMode == "" && j.PausedFor != "window")
+			session, err := driver.Open(ctx, device, job.AppID, j.InitialWindowLaunch || (!resume && windowMode == "" && j.PausedFor != "window"))
+			if err == nil && j.InitialWindowLaunch {
+				j.InitialWindowLaunch = false
+				if saveErr := s.Store.Save(&j); saveErr != nil {
+					closeWindowSession(session)
+					return nil, saveErr
+				}
+			}
+			return session, err
 		}
 		if j.PausedFor == "window" {
 			executor.Publish(j.Events)
@@ -443,15 +451,26 @@ func (s Service) executeAssignment(leaseCtx context.Context, j Journal, device p
 				return finish(result)
 			}
 			var stop context.CancelFunc
-			session, stop, err = openRecoveredWindow(leaseCtx, j.WindowRecoveryUntil, job.AppID, open)
+			session, stop, err = openRecoveredWindow(leaseCtx, j.WindowRecoveryUntil, job.AppID, open, func(cause error) {
+				_ = executor.failureWarning(&j, stepID, "reopen", cause, "")
+			})
 			if err == nil {
 				defer stop() // WDA's process context remains valid through cleanup.
+				if j.Checkpoint == 0 {
+					if startErr := executor.start(&j); startErr != nil {
+						closeWindowSession(session)
+						return j, startErr
+					}
+				}
 				j.PausedFor = ""
 				if saveErr := executor.append(&j, "recovery", stepID, windowRestoredMessage, false); saveErr != nil {
 					closeWindowSession(session)
 					return j, saveErr
 				}
 			} else if leaseCtx.Err() == nil {
+				if wdaRecoveryReason(err) != "" {
+					_ = executor.failureWarning(&j, stepID, openStage, err, "")
+				}
 				if result := expiredWindowRecovery(&j); result != nil {
 					return finish(result)
 				}
@@ -466,6 +485,16 @@ func (s Service) executeAssignment(leaseCtx context.Context, j Journal, device p
 		}
 		if err != nil {
 			if leaseCtx.Err() != nil {
+				return j, nil
+			}
+			if job.Platform == protocol.IOS && wdaRecoveryReason(err) != "" {
+				startWindowRecovery(&j)
+				j.InitialWindowLaunch = !resume && windowMode == "" && j.Checkpoint == 0 && j.PendingStep == ""
+				j.PausedFor = "window"
+				if saveErr := s.Store.Save(&j); saveErr != nil {
+					return j, saveErr
+				}
+				_ = executor.failureWarning(&j, stepID, openStage, err, "")
 				return j, nil
 			}
 			if !errors.Is(err, ErrDeviceDisconnected) {

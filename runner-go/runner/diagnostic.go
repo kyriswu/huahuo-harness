@@ -21,6 +21,15 @@ var wdaSignals = []string{
 
 var wdaRouteSignals = []string{"mac-network-change", "device-route-unknown", "device-usb", "device-wifi", "device-offline", "device-tunnel-changed", "xctest-launch", "xctest-launch-usb", "xctest-launch-wifi"}
 
+// The iOS driver supplies only classified, bounded labels, never raw WDA payloads.
+func wdaRecoveryReason(err error) string {
+	var unavailable interface{ WDARecoveryReason() string }
+	if errors.As(err, &unavailable) {
+		return unavailable.WDARecoveryReason()
+	}
+	return ""
+}
+
 func classifyFailure(platform, stage string, err error) (*protocol.Diagnostic, string) {
 	if err == nil {
 		return nil, ""
@@ -31,8 +40,11 @@ func classifyFailure(platform, stage string, err error) (*protocol.Diagnostic, s
 		error
 		AndroidDiagnosticCode() string
 	}
+	reason := wdaRecoveryReason(err)
 	var message string
 	switch {
+	case platform == protocol.IOS && reason != "":
+		d.Code, message = "session-lost", reason
 	case platform == protocol.IOS && errors.As(err, &wda):
 		d.Component, d.Code, message = "wda", "xctest-exit-74", "XCTest 控制会话未建立，WDA 退出 74。"
 		id, signals := wda.WDADiagnostic()
@@ -105,13 +117,14 @@ func (e Executor) failureWarning(j *Journal, step, stage string, cause error, me
 	d, label := classifyFailure(j.Assignment.Job.Platform, stage, cause)
 	if d != nil {
 		count := 0
+		distinguishReason := wdaRecoveryReason(cause) != ""
 		for _, ev := range j.Events {
 			prior := ev.Diagnostic
 			if prior == nil {
 				continue
 			}
 			count++
-			if count >= maxCaseDiagnostics || (step == ev.StepID && prior.Stage == d.Stage && prior.Component == d.Component && prior.Code == d.Code && prior.EvidenceID == d.EvidenceID && slices.Equal(prior.Signals, d.Signals) && slices.Equal(prior.NativeErrors, d.NativeErrors)) {
+			if count >= maxCaseDiagnostics || (step == ev.StepID && prior.Stage == d.Stage && prior.Component == d.Component && prior.Code == d.Code && (!distinguishReason || ev.Message == label) && prior.EvidenceID == d.EvidenceID && slices.Equal(prior.Signals, d.Signals) && slices.Equal(prior.NativeErrors, d.NativeErrors)) {
 				d = nil
 				break
 			}

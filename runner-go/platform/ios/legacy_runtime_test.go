@@ -163,7 +163,7 @@ func TestLegacyWDAStartupTimeoutCleansItsProcessAndReservation(t *testing.T) {
 		started = exec.CommandContext(ctx, "/bin/sleep", "60")
 		return started
 	}
-	process, err := driver.startLegacyWDA(t.Context(), device, WDALaunchOptions{BundleID: fixtureInstalledWDA, Timeout: 100 * time.Millisecond}, command)
+	process, err := driver.startLegacyWDA(t.Context(), device, WDALaunchOptions{BundleID: fixtureInstalledWDA, Timeout: time.Second}, command)
 	if process != nil || !errors.Is(err, context.DeadlineExceeded) || started == nil || started.ProcessState == nil {
 		t.Fatalf("startup deadline must return after the owned process has been reaped: process=%+v command=%+v error=%v", process, started, err)
 	}
