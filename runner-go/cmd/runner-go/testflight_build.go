@@ -28,7 +28,7 @@ func (iosTestFlightBuild) PrepareVersionBuild(ctx context.Context, device protoc
 		canOpen = false
 		waitDeadline = time.Time{}
 	}
-	target := ios.Device{UDID: device.ConnectionID, HardwareHash: device.HardwareHash, Connection: device.Connection}
+	target := ios.Device{UDID: device.ConnectionID, HardwareHash: device.HardwareHash, Connection: device.Connection, OSVersion: device.OSVersion}
 	err := ios.EnsureTestFlightBuild(ctx, target, ios.TestFlightOptions{
 		AppID: job.AppID, InviteURL: build.TestFlightURL, ExpectedVersion: build.ExpectedVersion, ExpectedBuild: build.ExpectedBuild,
 		Timeout: time.Duration(build.InstallTimeoutMs) * time.Millisecond, CanOpen: canOpen, WaitDeadline: waitDeadline, Report: report,

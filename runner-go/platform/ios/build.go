@@ -36,6 +36,9 @@ func readInstalledBuild(ctx context.Context, device Device, bundleID string, run
 	if !isConnectedDevice(device) || !installedBundleID.MatchString(bundleID) {
 		return nil, errors.New("iOS app inventory requires the verified device and bundle ID")
 	}
+	if legacyVersion(device.OSVersion) {
+		return legacyApps(ctx, device, bundleID)
+	}
 	output, err := coreDeviceJSON(ctx, run, "device", "info", "apps", "--device", device.UDID, "--include-all-apps", "--bundle-id", bundleID)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -91,6 +94,9 @@ func OpenTestFlight(ctx context.Context, device Device, invite string) error {
 func openTestFlight(ctx context.Context, device Device, invite string, run runCommand) error {
 	if !isConnectedDevice(device) || !validTestFlightInvite(invite) {
 		return errors.New("TestFlight requires a verified iOS device and an official HTTPS invitation")
+	}
+	if legacyVersion(device.OSVersion) {
+		return errors.New("请在这台 iPhone 手动打开任务中的 TestFlight 邀请，随后自动核对安装版本。")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

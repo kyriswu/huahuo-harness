@@ -176,6 +176,12 @@ func (d Driver) endpoint(device Device) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if legacyVersion(device.OSVersion) {
+		if configured != nil {
+			return "", errors.New("iOS 15/16 使用按 UDID 绑定的系统连接，请移除此手机的手动 WDA 地址。")
+		}
+		return "http://127.0.0.1:8100", nil
+	}
 	raw := device.WDAEndpoint
 	if configured != nil {
 		raw = configured.String()
@@ -214,7 +220,11 @@ func (d Driver) connection(device Device) (*Session, error) {
 	}
 	transport := d.transport
 	if transport == nil {
-		transport = wdaHTTPTransport
+		if legacyVersion(device.OSVersion) {
+			transport = legacyHTTPTransport(device)
+		} else {
+			transport = wdaHTTPTransport
+		}
 	}
 	client := &http.Client{
 		Transport: transport,

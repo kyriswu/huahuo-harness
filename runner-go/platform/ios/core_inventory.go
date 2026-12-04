@@ -115,13 +115,17 @@ func (c *CoreDeviceInventory) SetReconnectPolicy(hold, requested []string) {
 }
 
 func (c *CoreDeviceInventory) DiscoverFresh(ctx context.Context) ([]Device, error) {
+	if !CoreDeviceAvailable(ctx) && LegacyToolAvailable() {
+		return withLegacyDevices(ctx, nil, nil)
+	}
 	// Snapshot the selection; task workers must not serialize their device reads.
 	c.policyMu.Lock()
 	hold, requested, turn := c.hold, c.requested, c.nextProbe
 	c.nextProbe++
 	wait := c.WaitForReconnectPolicy || (!c.policyUntil.IsZero() && time.Now().After(c.policyUntil))
 	c.policyMu.Unlock()
-	return discoverWithPolicy(ctx, runCoreDevice, hold, requested, turn, wait)
+	devices, err := discoverWithPolicy(ctx, runCoreDevice, hold, requested, turn, wait)
+	return withLegacyDevices(ctx, devices, err)
 }
 
 func (c *CoreDeviceInventory) discover(ctx context.Context, now func() time.Time, hints func(context.Context) (muxTransports, error), full func(context.Context) ([]Device, error), probe wirelessProbe) ([]Device, error) {

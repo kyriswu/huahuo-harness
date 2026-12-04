@@ -122,6 +122,9 @@ func ensureTestFlightBuild(ctx context.Context, device Device, opts TestFlightOp
 		// A command failure does not prove the invitation did not open. Keep
 		// waiting for the operator even when CoreDevice reports an error.
 		_ = openTestFlight(wait, device, opts.InviteURL, run)
+		if legacyVersion(device.OSVersion) && opts.Report != nil {
+			opts.Report("请在这台 iPhone 上打开任务提供的 TestFlight 邀请并确认安装；保留当前 iOS 系统。")
+		}
 		if err := checkDeadline(); err != nil {
 			return err
 		}

@@ -105,7 +105,12 @@ func (d Driver) prepareWDABuild(ctx context.Context, device Device, run runComma
 		run(ctx, "/usr/bin/codesign", "--verify", "--deep", "--strict", "-R=identifier \""+o.BundleID+"\"", o.SignedAppPath) != nil {
 		return errors.New("请在这台 Mac 上重新选择为该 iPhone 签名的测试助手")
 	}
-	installErr := run(ctx, "xcrun", "devicectl", "device", "install", "app", "--device", device.UDID, o.SignedAppPath)
+	var installErr error
+	if legacyVersion(device.OSVersion) {
+		_, installErr = runLegacy(ctx, "install", "--udid="+device.UDID, "--path="+o.SignedAppPath)
+	} else {
+		installErr = run(ctx, "xcrun", "devicectl", "device", "install", "app", "--device", device.UDID, o.SignedAppPath)
+	}
 	build, err = readInstalledBuild(ctx, device, o.BundleID, run)
 	if err != nil {
 		return err
@@ -117,6 +122,12 @@ func (d Driver) prepareWDABuild(ctx context.Context, device Device, run runComma
 }
 
 func (d Driver) probeInstalledWDA(ctx context.Context, device Device, opts WDALaunchOptions, run runCommand) error {
+	if legacyVersion(device.OSVersion) {
+		if _, _, err := d.lifecycleRoute(device, opts); err != nil {
+			return err
+		}
+		return legacyMissingWDA(ctx, device, opts.BundleID)
+	}
 	// A newly attached USB device can appear before its CoreDevice tunnel is active.
 	// Resolve it once during preparation, while preserving normal wireless discovery.
 	if device.prepareViaUSB && isConnectedDevice(device) {
@@ -241,6 +252,9 @@ func (output *wdaOutput) failureSummary() string {
 
 func (d Driver) startInstalledWDA(ctx context.Context, device Device, opts WDALaunchOptions, run runCommand,
 	command commandContext) (*WDAProcess, error) {
+	if legacyVersion(device.OSVersion) {
+		return d.startLegacyWDA(ctx, device, opts, command)
+	}
 	s, bind, err := d.lifecycleRoute(device, opts)
 	if err != nil {
 		return nil, err

@@ -31,6 +31,10 @@ func (d androidDriver) ReadScreen(ctx context.Context, device protocol.Device) (
 }
 
 func (d iosDriver) WatchScreen(ctx context.Context, device protocol.Device, notify func()) error {
+	if ios.UsesLegacyProtocol(device.OSVersion) {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if d.wifi != nil || ios.HardwareHash(device.ConnectionID) != device.HardwareHash {
 		<-ctx.Done()
 		return ctx.Err()
@@ -42,7 +46,11 @@ func (d iosDriver) ReadScreen(ctx context.Context, device protocol.Device) (*pro
 	if d.wifi != nil || ios.HardwareHash(device.ConnectionID) != device.HardwareHash {
 		return nil, errors.New("CoreDevice unavailable")
 	}
-	state, err := ios.ReadLockState(ctx, device.ConnectionID)
+	var state ios.LockState
+	var err error
+	if !ios.UsesLegacyProtocol(device.OSVersion) {
+		state, err = ios.ReadLockState(ctx, device.ConnectionID)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -36,6 +36,20 @@ func (d Driver) resolveSessionDevice(ctx context.Context, device Device, run run
 }
 
 func WindowCheckRoute(ctx context.Context, udid, requested string) (Device, error) {
+	if legacyTool() != "" {
+		device, err := legacyWindowRoute(ctx, udid, requested)
+		if err == nil {
+			return device, nil
+		}
+		if !errors.Is(err, errNotLegacyIOS) {
+			// Modern devices still use their attested CoreDevice route. A failed
+			// legacy lookup must never authorize an arbitrary WDA endpoint.
+			if modern, modernErr := windowCheckRoute(ctx, udid, requested, runCoreDevice); modernErr == nil {
+				return modern, nil
+			}
+			return Device{}, err
+		}
+	}
 	return windowCheckRoute(ctx, udid, requested, runCoreDevice)
 }
 
@@ -122,6 +136,16 @@ func (s *Session) confirmWindowTransport(ctx context.Context, run runCommand) (s
 	before := s.windowRoute
 	if before == nil || before.WDAEndpoint != s.base || s.ID == "" {
 		return "", errWindowRoute
+	}
+	if legacyVersion(before.OSVersion) {
+		after, err := legacyWindowRoute(ctx, before.UDID, before.windowTransport)
+		if err != nil {
+			return "", err
+		}
+		if after.DebugTransport != before.DebugTransport {
+			return "", errWindowRoute
+		}
+		return after.windowTransport, nil
 	}
 	after, err := windowCheckRoute(ctx, before.UDID, before.windowTransport, run)
 	if err != nil {

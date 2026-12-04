@@ -221,7 +221,11 @@ func coreOSVersion(value json.RawMessage) string {
 type runCommand func(ctx context.Context, name string, args ...string) error
 
 func Discover(ctx context.Context) ([]Device, error) {
-	return discover(ctx, runCoreDevice)
+	if !CoreDeviceAvailable(ctx) && LegacyToolAvailable() {
+		return withLegacyDevices(ctx, nil, nil)
+	}
+	devices, err := discover(ctx, runCoreDevice)
+	return withLegacyDevices(ctx, devices, err)
 }
 
 func discover(ctx context.Context, run runCommand) ([]Device, error) {

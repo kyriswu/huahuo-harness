@@ -278,7 +278,7 @@ func executeMonitored(args []string, menu *runner.MenuMonitor, watch func(contex
 			driver.raw.RouteHistory = &ios.WDARouteHistory{}
 			driver.raw.DiagnosticDir = filepath.Join(cfg.StateDir, "wda-diagnostics")
 		}
-		if hasCoreDevice {
+		if hasCoreDevice || ios.LegacyToolAvailable() {
 			driver.coreDisplay = &ios.CoreDeviceInventory{WaitForReconnectPolicy: args[0] == "run"}
 		} else {
 			driver.wifi = &ios.PairedWiFiInventory{}
@@ -296,7 +296,7 @@ func executeMonitored(args []string, menu *runner.MenuMonitor, watch func(contex
 	service := runner.Service{AllowedHardware: allowed, Drivers: drivers, NodeName: host, Screenshots: cfg.Screenshots, Vision: cfg.visionRecoveryEnabled(), AppIDs: map[string]string{
 		protocol.Android: cfg.AndroidAppID, protocol.IOS: cfg.IOSAppID,
 	}, Builds: make(map[string]runner.VersionBuildPreparer)}
-	if hasCoreDevice && cfg.IOSAppID != "" {
+	if (hasCoreDevice || ios.LegacyToolAvailable()) && cfg.IOSAppID != "" {
 		service.Builds[protocol.IOS] = iosTestFlightBuild{}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
