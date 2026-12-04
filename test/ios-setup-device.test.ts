@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { iosSetupMajor } from '../scripts/ios-setup-device.mjs';
+
+test('offline WDA preflight checks developer signing against one selected device', { skip: process.platform !== 'darwin' }, () => {
+  execFileSync('/usr/bin/python3', ['-B', fileURLToPath(new URL('./ios_wda_signing_test.py', import.meta.url))]);
+});
 
 const udid = '00008020-001A2C881108002E';
 test('setup accepts modern and legacy CoreDevice JSON without changing the device system', () => {

@@ -37,6 +37,8 @@ test('the iPhone setup option copies a wired first-use checklist with a real win
     assert.match(prompt, /最低支持 iOS 15/);
     assert.match(prompt, /保留.*系统/);
     assert.match(prompt, /不要.*升级/);
+    assert.ok(prompt.includes('Hangzhou Keyouxiang Network Technology Co., Ltd.（Team ID TU57A9P2RU）'));
+    assert.match(prompt, /Apple 设备清单确认未登记.*年度名额.*取得本次确认.*只登记这台手机/);
   }
   assert.match(macSetupGuide, /iOS 15\/16/);
   assert.match(copied[1], /描述文件/);
@@ -45,6 +47,9 @@ test('the iPhone setup option copies a wired first-use checklist with a real win
   assert.ok(copied[1].includes('「' + recoverySection + '」'));
   assert.ok(macSetupGuide.includes('### ' + recoverySection));
   assert.match(copied[1], /读到目标 App 窗口/);
+  assert.match(copied[1], /通过 USB.*拔线后单独验证 Wi-Fi 读窗/);
+  assert.match(macSetupGuide, /已登记但描述文件缺少 UDID 时，更新描述文件并重新签名/);
+  assert.match(macSetupGuide, /已启用则复用登记.*处于处理中时保留进度/);
   assert.ok(copied[1].endsWith('https://harness.hzkeyouxiang.cn/api/harness/v1/setup/mac.md'));
   assert.match(copied[1], /团队账号确认绑定/);
 

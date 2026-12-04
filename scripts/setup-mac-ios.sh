@@ -50,7 +50,8 @@ umask 077
 mkdir -p .harness
 ensure_node
 if [[ -n "$device_id" ]]; then
-  node --env-file-if-exists=.env --input-type=module -e '
+  signing_team=$(node --env-file-if-exists=.env --input-type=module -e '
+    import defaultTeam from "./src/shared/ios-signing-team.json" with {type: "json"};
     const { HARNESS_CLOUD_URL, HARNESS_NODE_ID, HARNESS_RUNNER_TOKEN } = process.env;
     const cloud = URL.parse(HARNESS_CLOUD_URL ?? "");
     const local = cloud?.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(cloud.hostname);
@@ -59,7 +60,9 @@ if [[ -n "$device_id" ]]; then
       || !/^\S{32,}$/.test(HARNESS_RUNNER_TOKEN ?? "")) {
       throw new Error("请先在私有 .env 中配置团队提供的云端地址、此 Mac 的节点 ID 和执行器令牌。");
     }
-  '
+    console.log(process.env.HARNESS_IOS_SIGNING_TEAM_ID ?? defaultTeam.id);
+  ')
+  /usr/bin/python3 scripts/check-ios-wda-signing.py --app "$wda_app" --udid "$device_id" --team "$signing_team"
 fi
 
 
@@ -76,7 +79,6 @@ if [[ -n "$device_id" ]]; then
     os_major=$(node scripts/ios-setup-device.mjs "$device_info" "$device_id")
     [[ "$os_major" == 15 || "$os_major" == 16 ]] || fail '未核实这台手机的 CoreDevice 连接；请保留系统并检查配对状态。'
   fi
-  /usr/bin/codesign --verify --deep --strict "$wda_app" || fail '团队 WDA 签名校验失败。'
   if [[ -n "$legacy_ios" ]]; then
     "$legacy_ios" install --udid="$device_id" --path="$wda_app" || fail '旧版 iOS WDA 安装失败，请核对签名描述文件、最低系统版本与设备 UDID。'
     "$legacy_ios" image auto --udid="$device_id" --basedir="$PWD/.harness/ios-developer-images" || fail '请为所选手机准备对应的开发者调试镜像；保留手机系统。'

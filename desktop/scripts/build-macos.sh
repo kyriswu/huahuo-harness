@@ -91,6 +91,7 @@ copy_arch "$runner" "$bundle/MacOS/HuahuoRunner"
 sips -z 72 72 "$desktop/assets/MenuTemplate.png" --out "$bundle/Resources/MenuTemplate.png" >/dev/null
 copy_arch "$adb" "$bundle/Resources/bin/adb"
 copy_arch "$legacy_ios" "$bundle/Resources/bin/ios"
+install -m 0755 "$desktop/../scripts/check-ios-wda-signing.py" "$bundle/Resources/bin/check-ios-wda-signing.py"
 install -m 0644 "$(dirname "$legacy_ios")/LICENSE" "$bundle/Resources/go-ios-LICENSE.txt"
 copy_arch "$aapt2" "$bundle/Resources/bin/aapt2"
 install -m 0644 "$(dirname "$aapt2")/NOTICE.txt" "$bundle/Resources/Android-build-tools-NOTICE.txt"

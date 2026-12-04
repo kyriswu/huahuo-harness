@@ -1,4 +1,5 @@
 import { apiPrefix } from '../shared/protocol.js';
+import { firstIphoneSigning } from './mac-setup-guide.js';
 
 export const deviceOnboardingStyles = String.raw`
     .device-onboarding {
@@ -40,12 +41,21 @@ const firstMacBinding = '已绑定的 Mac 直接复用。新 Mac 请从已登录
 
 const iosCompatibilityPrompt = '最低支持 iOS 15。保留测试手机当前系统；iOS 15/16 使用旧协议接入，iOS 16 及以上才按需开启开发者模式。不要因工具或模拟器不可用要求升级手机或系统；没有对应真机时说明未验证的范围。';
 
+const generalSetupPrompt = [
+  '请把我的测试手机接入花火 Harness。先检查这台 Mac 的 Runner 和已连接的手机。', firstMacBinding,
+  '只补齐这部手机需要的工具。Mac 推荐用数据线，也支持无线。已连接的设备直接复用。用数据线接 Android 时，按需提示开启 USB 调试，用无线时才引导配对。',
+  iosCompatibilityPrompt, firstIphoneSigning,
+  '首次接入 iPhone 时按接入说明实际读到目标 App 窗口。需要我解锁、点信任或确认权限时，一次只告诉我当前这一步，等我操作后继续。',
+  '最后在后台按 Mac 名称核对手机型号和设备状态。如果受阻，说明卡在哪一步，以及接下来怎么处理。',
+].join(' ');
+
 const firstIOSSetupPrompt = [
   '请在这台 Mac 上首次接入我的 iPhone 到花火 Harness。', firstMacBinding, iosCompatibilityPrompt, '识别我刚插线的那台手机，核对机型、设备码和实际 USB 连接。',
-  '按接入说明检查系统版本、配对、适用于该版本的开发设置、目标 App 和 WDA。若缺 WDA，先核对现有团队签名及描述文件是否覆盖这台手机。需要登记时，沿用 Xcode 已登录的团队，只登记这台 iPhone，再安装签好的 WDA。只为这台手机增加 Runner 配置。',
+  firstIphoneSigning,
+  '按接入说明核对配对、开发设置、描述文件和目标 App。需要时补签或安装这台手机的 WDA，保存到原 Runner。以后重连复用这份配置。',
   '需要我解锁、确认信任或在手机上处理 XCTest 授权时，一次只提示眼下的操作。',
   '若 XCTest 测试连接报 74，请按接入说明的「XCTest 测试连接未建立（74）」一节引导，每次重试后先看结果。',
-  '最后在后台找到同一台设备，针对已装的目标 App 跑一次只读检查。以实际读到目标 App 窗口为验收结果。遇到问题请说清卡在设备连接、签名、安装、XCTest 握手还是读窗。',
+  '最后在后台按 Mac 名称找到同一台设备，通过 USB 针对已装的目标 App 跑一次只读检查。以实际读到目标 App 窗口为验收结果。需要无线时，拔线后单独验证 Wi-Fi 读窗。遇到问题请说清当前卡点及下一步。',
 ].join(' ');
 
 export const firstSetupHtml = `<section class="panel device-onboarding" id="mac-first-setup" aria-labelledby="mac-setup-title">
@@ -136,11 +146,10 @@ export const deviceOnboardingHtml = String.raw`      <script>
         const setupKind = document.getElementById('mac-setup-kind');
         const iosSetupNote = document.getElementById('mac-setup-ios-note');
         const setupStatus = document.getElementById('mac-setup-status');
-        const generalSetupPrompt = '请把我的测试手机接入花火 Harness。先检查这台 Mac 的 Runner 和已连接的手机。${firstMacBinding} 只补齐这部手机需要的工具。Mac 推荐用数据线，也支持无线。已连接的设备直接复用。用数据线接 Android 时，按需提示开启 USB 调试，用无线时才引导配对。${iosCompatibilityPrompt} 首次接入 iPhone 时，请按接入说明核对签名并实际读到目标 App 窗口。需要我解锁、点信任或确认权限时，一次只告诉我当前这一步，等我操作后继续。最后在后台按 Mac 名称核对手机型号和设备状态。如果受阻，说明卡在哪一步，以及接下来怎么处理。';
         function showMacSetupPrompt() {
           const firstIOS = setupKind.value === 'ios';
           iosSetupNote.hidden = !firstIOS;
-          macSetupPrompt.value = (firstIOS ? ${JSON.stringify(firstIOSSetupPrompt)} : generalSetupPrompt) + '\n接入说明：${teamSetupGuideUrl}';
+          macSetupPrompt.value = (firstIOS ? ${JSON.stringify(firstIOSSetupPrompt)} : ${JSON.stringify(generalSetupPrompt)}) + '\n接入说明：${teamSetupGuideUrl}';
           setupStatus.textContent = '';
         }
         showMacSetupPrompt();
