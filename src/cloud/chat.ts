@@ -80,7 +80,7 @@ function availableDevices(store: HarnessStore, options: DraftOptions) {
   });
 }
 
-function configuredApp(platform: Platform) {
+export function configuredApp(platform: Platform) {
   return appIdSchema.parse((platform === 'ios' ? process.env.HARNESS_IOS_APP_ID : process.env.HARNESS_ANDROID_APP_ID)
     || defaultAppIds[platform]);
 }

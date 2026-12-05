@@ -2069,9 +2069,11 @@ ${buildVersionFields('batch')}
       const select = byId(prefix + '-install-mode');
       if (prefix === 'batch') {
         const platform = byId('platform').value;
+        const migratedBuild = Boolean(regression?.source.versionConfig && regression.appId !== regression.source.appId);
         for (const option of select.options) {
           const buildPlatform = option.value === 'local' || option.value.startsWith('hosted:') ? 'android' : externalBuildPlatform(option.value);
-          option.hidden = option.disabled = Boolean(buildPlatform && buildPlatform !== platform);
+          option.hidden = Boolean(buildPlatform && buildPlatform !== platform);
+          option.disabled = option.hidden || (option.value === 'original' && migratedBuild);
         }
         if (select.selectedOptions[0]?.disabled) select.value = '';
         const local = select.value === 'local';
@@ -3466,17 +3468,32 @@ ${buildVersionFields('batch')}
 
     function prepareVersionChoices(source) {
       const select = byId('batch-install-mode');
+      const mode = select.value;
       select.querySelector('optgroup[data-previous]')?.remove();
+      updateBuildFields('batch');
       const group = element('optgroup'); group.dataset.previous = ''; group.label = '这个应用测过的版本';
-      const seen = new Set([buildLabel(source)]);
-      for (const batch of regression?.versions || []) {
+      const original = select.querySelector('[value="original"]');
+      const seen = new Set(original.disabled ? [] : [buildLabel(source)]);
+      for (const batch of regression.versions) {
         const label = buildLabel(batch);
         if (seen.has(label)) continue;
         seen.add(label);
         group.append(new Option(label, 'previous:' + batch.batchId));
       }
       if (group.childElementCount) select.insertBefore(group, select.querySelector('[value="local"]'));
-      select.options[0].textContent = '沿用原批次 · ' + buildLabel(source);
+      original.textContent = original.disabled ? '原构建属于迁移前的应用' : '沿用原批次 · ' + buildLabel(source);
+      if (mode !== select.value) {
+        deviceOptions();
+        const device = byId('device');
+        if (!device.value) device.value = source.deviceId;
+      }
+    }
+
+    function renderRegressionSource(draft) {
+      const { source, appId } = draft;
+      byId('regression-source').textContent = source.title + ' · ' + platformName(source.platform) + ' · 按原顺序执行 ' + source.total + ' 条用例'
+        + (appId !== source.appId ? ' · 测试应用已迁移至 ' + appId : '');
+      byId('regression-source').title = source.batchId;
     }
 
     function openRegression(source) {
@@ -3484,20 +3501,18 @@ ${buildVersionFields('batch')}
       const modal = byId('regression-dialog');
       // Keep the form and retry ID if the operator closes and reopens this source.
       if (regression?.source.batchId !== source.batchId) {
-        regression = { source, versions: [], sending: false, signature: '', id: '' };
+        regression = { source, appId: source.appId, versions: [], sending: false, signature: '', id: '' };
         byId('regression-form').reset();
         byId('platform').value = source.platform;
-        prepareVersionChoices(source);
         byId('batch-install-mode').value = (source.versionConfig || source.apkId) && !source.versionConfig?.clearData ? 'original' : '';
-        updateBuildFields('batch');
+        prepareVersionChoices(source);
         deviceOptions();
         if ([...byId('device').options].some((o) => o.value === source.deviceId)) byId('device').value = source.deviceId;
         note('regression-note', '');
       }
       if (source.platform === 'android') void loadBuildLibrary('batch', source.appId);
       const id = source.batchId;
-      byId('regression-source').textContent = source.title + ' · ' + platformName(source.platform) + ' · 按原顺序执行 ' + source.total + ' 条用例';
-      byId('regression-source').title = id;
+      renderRegressionSource(regression);
       byId('regression-fields').disabled = regression.sending;
       if (!byId('device').options.length || byId('device').options.length === 1) note('regression-note', '当前没有可选的同平台真机。请在首页检查设备状态。');
       const draft = regression;
@@ -3506,8 +3521,10 @@ ${buildVersionFields('batch')}
         api('/batches/' + encodeURIComponent(source.batchId) + '/versions' + (desktopNode ? '?nodeId=' + encodeURIComponent(desktopNode) : '')).then(result => {
           if (draft !== regression || !state.authenticated) return;
           draft.versions = result.versions;
+          draft.appId = result.appId || source.appId;
           draft.versionsLoaded = true;
           prepareVersionChoices(source);
+          renderRegressionSource(draft);
         }).catch(error => {
           if (draft === regression && state.authenticated) note('regression-note', '读取历史版本失败。' + errorMessage(error), 'error');
         }).finally(() => { draft.loadingVersions = false; });
@@ -3923,8 +3940,10 @@ ${buildVersionFields('batch')}
       for (const field of run.timing || []) detailField(fields, field.label, field.value);
       panel.replaceChildren(fields);
 
-      panel.append(actionButton('执行流程图', '查看用例执行流程图', () => openFlow(run.job.runId, null, run.job.caseId)));
-      if (run.batchId) panel.append(batchLink('查看所属批次', run.batchId));
+      const actions = element('div', undefined, 'toolbar');
+      actions.append(actionButton('执行流程图', '查看用例执行流程图', () => openFlow(run.job.runId, null, run.job.caseId)));
+      if (run.batchId) actions.append(batchLink('查看所属批次', run.batchId));
+      panel.append(actions);
       const business = run.job.businessContext;
       if (business) {
         const basis = element('details', undefined, 'detail-block');

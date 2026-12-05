@@ -14,6 +14,7 @@ test('regressions reuse the original ordered definitions, choose a build, and re
     HARNESS_PROJECT_ROOT: directory, HARNESS_DB_PATH: join(directory, 'batches.sqlite'),
     HARNESS_REPORT_DIR: join(directory, 'reports'), HARNESS_OPERATOR_TOKEN: operator,
     HARNESS_RUNNER_TOKEN: runner, HARNESS_NODE_ID: 'test-mac', HARNESS_RUNNER_NODES: '', HARNESS_ALLOW_SCREENSHOTS: '0',
+    HARNESS_IOS_APP_ID: 'com.keyouxiang.huahuoai',
   };
   const old = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
   Object.assign(process.env, env);
@@ -123,7 +124,58 @@ test('regressions reuse the original ordered definitions, choose a build, and re
   assert.equal((await regress('ios-parent', { batchId: 'wrong-app-build', deviceId: c, versionMode: 'previous', versionBatchId: 'other-build' })).status, 400);
   const ios = await regress('ios-parent', { batchId: 'ios-child', deviceId: c, versionMode: 'configured', versionConfig: tf });
   assert.equal(ios.status, 202);
-  assert.equal((await ios.json()).batch.runs[0].job.versionConfig.expectedBuild, '10');
+  const iosChild = (await ios.json()).batch;
+  assert.equal(iosChild.runs[0].job.versionConfig.expectedBuild, '10');
+  assert.equal(iosChild.appId, iosParent.appId);
+
+  await t.test('historical iOS regressions target the migrated app and only reuse builds from that app', async () => {
+    const oldApp = 'com.hangzhouchuda.huahuoai', newApp = env.HARNESS_IOS_APP_ID;
+    const legacy = { ...iosParent, batchId: 'legacy-ios', appId: oldApp };
+    const legacyBuild = { ...legacy, batchId: 'legacy-ios-build', versionConfig: tf };
+    const currentBuild = { ...legacy, batchId: 'current-ios-build', appId: newApp, versionConfig: { ...tf, expectedBuild: '11' } };
+    for (const batch of [legacy, legacyBuild, currentBuild]) {
+      assert.equal((await call('/batches', batch)).status, 202);
+    }
+    const current = await regress(legacyBuild.batchId, { batchId: 'migrated-installed', deviceId: c, versionMode: 'installed' });
+    assert.equal(current.status, 202);
+    const child = (await current.json()).batch;
+    assert.equal(child.appId, newApp);
+    assert.equal(child.runs[0].job.appId, newApp);
+    assert.equal(child.parentBatchId, legacyBuild.batchId);
+    assert.equal(child.versionConfig, undefined);
+    const savedParent = (await (await call('/batches/' + legacyBuild.batchId)).json()).batch;
+    assert.equal(savedParent.appId, oldApp);
+    assert.deepEqual(savedParent.versionConfig, tf);
+    assert.deepEqual(child.cases.map((entry: { case: object }) => entry.case), savedParent.cases.map((entry: { case: object }) => entry.case));
+
+    const originalInstalled = await regress(legacy.batchId, { batchId: 'migrated-original-installed', deviceId: c, versionMode: 'original' });
+    assert.equal(originalInstalled.status, 202);
+    assert.equal((await originalInstalled.json()).batch.appId, newApp);
+
+    const versions = await (await call('/batches/' + legacyBuild.batchId + '/versions')).json();
+    assert.equal(versions.appId, newApp);
+    assert.deepEqual(versions.versions.map((entry: { batchId: string }) => entry.batchId), [currentBuild.batchId]);
+    const reuseNew = await regress(legacyBuild.batchId, { batchId: 'migrated-previous', deviceId: c, versionMode: 'previous', versionBatchId: currentBuild.batchId });
+    assert.equal(reuseNew.status, 202);
+    const previous = (await reuseNew.json()).batch;
+    assert.equal(previous.appId, newApp);
+    assert.equal(previous.runs[0].job.versionConfig.expectedBuild, '11');
+
+    const reuseOld = await regress(legacyBuild.batchId, { batchId: 'migrated-old-build', deviceId: c, versionMode: 'original' });
+    assert.equal(reuseOld.status, 409);
+    assert.match((await reuseOld.json()).error, /设备已安装版本/);
+    const oldPrevious = await regress(legacyBuild.batchId, { batchId: 'migrated-old-previous', deviceId: c, versionMode: 'previous', versionBatchId: legacyBuild.batchId });
+    assert.equal(oldPrevious.status, 400);
+
+    process.env.HARNESS_IOS_APP_ID = oldApp;
+    try {
+      const retained = await regress(legacyBuild.batchId, { batchId: 'legacy-still-approved', deviceId: c, versionMode: 'original' });
+      assert.equal(retained.status, 202);
+      assert.equal((await retained.json()).batch.appId, oldApp);
+    } finally {
+      process.env.HARNESS_IOS_APP_ID = newApp;
+    }
+  });
 
   const surfaceCases = [{ caseId: 'permission-and-picker', steps: [
     { id: 'record', action: 'tap', target: { using: 'id', value: 'record' }, after: { using: 'id', value: 'denied' },

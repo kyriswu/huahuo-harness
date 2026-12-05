@@ -986,14 +986,14 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     });
   }
 
-  previousBatchBuilds(batchId: string, nodeId?: string) {
+  previousBatchBuilds(appId: string, platform: Platform, nodeId?: string) {
     const rows = this.db.prepare(`SELECT batch.batch_id, json_extract(batch.batch_json,'$.apkId') AS apk,
       json_extract(batch.batch_json,'$.versionConfig') AS config, max(batch.rowid) AS newest
-      FROM harness_batches source JOIN harness_batches batch
-        ON json_extract(batch.batch_json,'$.appId')=json_extract(source.batch_json,'$.appId')
-        AND json_extract(batch.batch_json,'$.platform')=json_extract(source.batch_json,'$.platform')
-      WHERE source.batch_id=:id AND ${batchNodeFilter} AND (apk IS NOT NULL OR config IS NOT NULL)
-      GROUP BY apk,config ORDER BY newest DESC`).all({ id: batchId, node: nodeId ?? null }) as {
+      FROM harness_batches batch
+      WHERE json_extract(batch.batch_json,'$.appId')=:appId
+        AND json_extract(batch.batch_json,'$.platform')=:platform
+        AND ${batchNodeFilter} AND (apk IS NOT NULL OR config IS NOT NULL)
+      GROUP BY apk,config ORDER BY newest DESC`).all({ appId, platform, node: nodeId ?? null }) as {
         batch_id: string; apk: string | null; config: string | null }[];
     return rows.map(row => ({ batchId: row.batch_id,
       ...(row.apk && { apkId: row.apk, hostedBuild: this.androidBuildById(row.apk) }),

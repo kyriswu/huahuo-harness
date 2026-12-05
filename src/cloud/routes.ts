@@ -9,7 +9,7 @@ import { z } from 'zod';
 import {
   apiPrefix, allowsLiveNavigation, androidBuildChoice, appIdSchema, apkIdSchema, batchSchema, versionConfigSchema, claimRequestSchema, connectionIdSchema, deviceReportSchema, diagnosticCodeSchema, diagnosticComponentSchema, eventRequestSchema, hardwareHashSchema, heartbeatSchema, screenUpdateSchema, idSchema, isReadOnlyStep, platformSchema,
   handoffReplySchema, handoffRequestSchema, handoffVisionGuidance, handoffVisionRequestSchema, leaseSchema, normalizeBatchSchema, reconnectRequestSchema, resumeCheckpointSchema, resultRequestSchema, screenRestoreRequestSchema, visualRequestSchema,
-  defaultAppIds,
+  defaultAppIds, type Batch,
 } from '../shared/protocol.js';
 import {
   adminSession, browserMutationOrigin, endAdminSession, startAdminSession, verifyAdminCredentials,
@@ -27,7 +27,7 @@ import { adminHtml } from './admin.js';
 import { macSetupPath } from './device-onboarding.js';
 import { macSetupGuide } from './mac-setup-guide.js';
 import { apkPublisherGuide } from './apk-publisher-guide.js';
-import { chatRequestSchema, HarnessChat } from './chat.js';
+import { chatRequestSchema, configuredApp, HarnessChat } from './chat.js';
 import { desktopReleaseHeaders, serveDesktopRelease } from './desktop-release.js';
 import { normalizeCases } from './normalize.js';
 import { visionRecoveryEnabled } from './model-selection.js';
@@ -470,6 +470,14 @@ export const batchWorkflow = createWorkflow({
   id: 'prepare-huahuo-batch', inputSchema: batchSchema, outputSchema: batchSchema,
   options: { shouldPersistSnapshot: () => false },
 }).then(prepareBatch).commit();
+
+function regressionAppId(batch: Pick<Batch, 'platform' | 'appId'>) {
+  // Only the retired iOS identity of this app is eligible for migration.
+  if (batch.platform === 'ios' && batch.appId === 'com.hangzhouchuda.huahuoai' && configuredApp('ios') === defaultAppIds.ios) {
+    return defaultAppIds.ios;
+  }
+  return batch.appId;
+}
 
 const regressionTarget = { batchId: idSchema, deviceId: hardwareHashSchema };
 const diagnosticQuery = z.strictObject({
@@ -941,7 +949,11 @@ export const harnessRoutes = [
   get('/batches/:id/versions', (id, request) => {
     const node = new URL(request.url).searchParams.get('nodeId');
     if (!idSchema.safeParse(id).success || (node !== null && !idSchema.safeParse(node).success)) return json({ error: 'Invalid ID' }, 400);
-    return json({ versions: getStore().previousBatchBuilds(id, node ?? undefined) });
+    const store = getStore();
+    const source = store.getBatchDefinition(id);
+    if (!source) return json({ versions: [] });
+    const appId = regressionAppId(source);
+    return json({ appId, versions: store.previousBatchBuilds(appId, source.platform, node ?? undefined) });
   }),
   get('/batches/:id/report', (batchId) => {
     if (!idSchema.safeParse(batchId).success) return json({ error: 'Invalid batch ID' }, 400);
@@ -969,11 +981,12 @@ export const harnessRoutes = [
     const store = getStore();
     const original = store.getBatchDefinition(parentId);
     if (!original) return json({ error: '原批次不存在。' }, 404);
+    const appId = regressionAppId(original);
     let apkId, versionConfig, androidBuild;
     switch (input.versionMode) {
       case 'previous': {
         const source = store.getBatchDefinition(input.versionBatchId);
-        if (!source || source.appId !== original.appId || source.platform !== original.platform || !(source.apkId || source.versionConfig)) {
+        if (!source || source.appId !== appId || source.platform !== original.platform || !(source.apkId || source.versionConfig)) {
           return json({ error: '请选择同一应用、同一平台已指定过的构建。' }, 400);
         }
         if (source.androidBuild) androidBuild = source.apkId;
@@ -981,6 +994,9 @@ export const harnessRoutes = [
         break;
       }
       case 'original':
+        if (appId !== original.appId && original.versionConfig) {
+          return json({ error: '原批次指定的构建属于迁移前的应用。请选设备已安装版本，或为新应用指定构建。' }, 409);
+        }
         if (original.androidBuild) androidBuild = original.apkId;
         else ({ apkId, versionConfig } = original);
         break;
@@ -988,7 +1004,7 @@ export const harnessRoutes = [
       case 'apk': apkId = input.apkId; break;
       case 'configured': versionConfig = input.versionConfig; break;
     }
-    const batch = batchSchema.safeParse({ ...original, apkId, versionConfig, androidBuild, batchId: input.batchId, deviceId: input.deviceId });
+    const batch = batchSchema.safeParse({ ...original, appId, apkId, versionConfig, androidBuild, batchId: input.batchId, deviceId: input.deviceId });
     if (!batch.success) return json({ error: '测试版本与原批次的平台或用例不匹配。' }, 400);
     await requireTaskApk(batch.data.apkId);
     store.enqueueBatch(batch.data, parentId, recipient);
