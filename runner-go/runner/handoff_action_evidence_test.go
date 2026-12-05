@@ -353,3 +353,67 @@ func TestHandoffCrossPageReconnectKeepsFirstOpenBoundary(t *testing.T) {
 		})
 	}
 }
+
+// A numbered Flutter tab is visible to the semantic reader but not Find's
+// literal XPath. Only the selected member proves arrival on its page.
+type handoffTabPhone struct {
+	explicitHandoffPhone
+	selected map[string]bool
+}
+
+func (p *handoffTabPhone) ReadProofTarget(_ context.Context, target protocol.Locator) ([]Element, error) {
+	_, label := exactPageXPath(target.Value)
+	if p.selected[label] {
+		return []Element{{Ref: label, Visible: true, Text: label}}, nil
+	}
+	return nil, nil
+}
+func TestCrossPageHandoffUsesSelectedTabForBothFrames(t *testing.T) {
+	const src = "//*[@label='目录' or @name='目录' or @value='目录']"
+	const dst = "//*[@label='书架' or @name='书架' or @value='书架']"
+	start, action := step("source", "assertVisible"), step("destination", "handoff")
+	start.Target = protocol.Locator{Using: "xpath", Value: src}
+	action.Target = protocol.Locator{Using: "xpath", Value: dst + "[count(" + dst + ")=1]"}
+	action.VerifyAction, action.WaitMs = true, 5000
+	j := journal(start, action)
+	j.Checkpoint = 1
+	j.Events = []protocol.Event{{Sequence: 1, Kind: "step", StepID: start.ID, Message: "Step completed."}}
+	p := &handoffTabPhone{selected: map[string]bool{"目录": true, "书架": true}}
+	p.foreground = fixtureApp
+	atStart := func() bool {
+		got, err := handoffActionFrame(t.Context(), p, &j, start, &action.Target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if atStart() {
+		t.Fatal("a selected destination was mistaken for an absent label")
+	}
+	delete(p.selected, "书架")
+	if !atStart() {
+		t.Fatal("missed the selected source tab")
+	}
+	p.locked = true
+	if atStart() {
+		t.Fatal("read a tab behind the lock screen")
+	}
+	p.locked = false
+	p.alert = &Alert{Kind: "permission"}
+	if atStart() {
+		t.Fatal("read a tab covered by a permission prompt")
+	}
+	p.alert = nil
+	e := Executor{Store: recoveryStore(t), Handoff: func(_ context.Context, _, mode string) (protocol.Handoff, int64, error) {
+		h, now := challengeReceipt(&j, mode)
+		if mode == "open" {
+			p.selected = map[string]bool{"书架": true}
+			h.Reply = &protocol.HandoffReply{Decision: "recheck", Source: "admin"}
+		}
+		return h, now, nil
+	}}
+	result, err := e.Execute(t.Context(), p, &j)
+	if result == nil || err != nil || result.Verdict != "passed" || j.Events[len(j.Events)-1].CompletionSource != "observed-transition" {
+		t.Fatalf("result=%+v err=%v events=%+v", result, err, j.Events)
+	}
+}

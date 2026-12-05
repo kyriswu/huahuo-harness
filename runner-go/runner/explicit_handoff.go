@@ -81,10 +81,12 @@ func actionPageMarker(target protocol.Locator) (protocol.Locator, string) {
 // frame must also establish that the signed destination isn't already present.
 func handoffActionFrame(ctx context.Context, session Session, j *Journal, anchor protocol.Step, absent *protocol.Locator) (bool, error) {
 	budget := time.Duration(anchor.TimeoutMs) * time.Millisecond
+	reader := session
 	if j.Assignment.Job.Steps[j.Checkpoint-1].Target != j.Assignment.Job.Steps[j.Checkpoint].Target {
 		// A cross-page sample brackets multiple WDA lookups. Keep each sample
 		// bounded independently of a long human wait and its outer deadline.
 		budget = max(budget, 30*time.Second)
+		reader = proofSession(session)
 	}
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -93,7 +95,7 @@ func handoffActionFrame(ctx context.Context, session Session, j *Journal, anchor
 		raw, _ := actionPageMarker(*absent)
 		locators = append(locators, raw)
 	}
-	frame, err := markerFrame(ctx, session, j, locators, anchor.ExpectedText)
+	frame, err := markerFrameWithReader(ctx, session, reader, j, locators, anchor.ExpectedText)
 	if err != nil || ctx.Err() != nil || len(frame) != len(locators) || absent != nil && len(frame[1]) != 0 {
 		return false, err
 	}

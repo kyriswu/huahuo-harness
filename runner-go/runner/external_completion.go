@@ -165,6 +165,10 @@ type stateMarkerReader interface {
 }
 
 func markerFrame(ctx context.Context, session Session, j *Journal, locators []protocol.Locator, anchorText *string) ([][]Element, error) {
+	return markerFrameWithReader(ctx, session, session, j, locators, anchorText)
+}
+
+func markerFrameWithReader(ctx context.Context, session, reader Session, j *Journal, locators []protocol.Locator, anchorText *string) ([][]Element, error) {
 	app := j.Assignment.Job.AppID
 	if bulk, ok := session.(stateMarkerReader); ok && !slices.ContainsFunc(locators, func(l protocol.Locator) bool { return l.Using != "id" }) {
 		return bulk.StateMarkerFrame(ctx, locators)
@@ -174,13 +178,13 @@ func markerFrame(ctx context.Context, session Session, j *Journal, locators []pr
 	}
 	parts := make([][]Element, len(locators))
 	for i, loc := range locators {
-		elements, err := session.Find(ctx, loc)
+		elements, err := reader.Find(ctx, loc)
 		if err != nil {
 			return nil, err
 		}
 		parts[i] = elements
 	}
-	anchor, err := readProof(ctx, session, app, locators[0], anchorText, true)
+	anchor, err := readProof(ctx, reader, app, locators[0], anchorText, true)
 	if err != nil || anchor == nil || len(parts[0]) != 1 || anchor.Ref == "" || anchor.Ref != parts[0][0].Ref {
 		return nil, err
 	}
