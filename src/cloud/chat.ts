@@ -10,7 +10,7 @@ import {
 import { isChatCaseDocument, maxChatCaseDocumentChars, readChatCaseDocument, renderChatCaseDocument, type ChatCaseScope } from './chat-case-document.js';
 import { readChatFiles, type ChatFile } from './chat-files.js';
 import { readChatLinks, redactChatLinks } from './chat-links.js';
-import { ChatMaterialLimitError, splitChatMaterials } from './chat-materials.js';
+import { ChatMaterialLimitError, pastedCaseDocument, splitChatMaterials } from './chat-materials.js';
 import { chatHistoryTurns, isCaseAuthoring, isCaseRevision, loginResultQuestion, planChatMaterials } from './chat-planner.js';
 import { chatUtilityRequest, readChatMaterial } from './chat-utility.js';
 import { StoreConflict, type HarnessStore } from './store.js';
@@ -152,6 +152,14 @@ export class HarnessChat {
 
   accept(input: Input, recipient?: FeishuNotificationRecipient) {
     const inputHash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+    // Signed documents (including invalid ones) keep their own validation path.
+    // Store a plain pasted sheet as material so later turns also see only its
+    // external run command as the operator's instruction.
+    const pasted = !input.runDocumentFrom && !input.attachments.length && !isChatCaseDocument(input.text)
+      ? pastedCaseDocument(input.text) : undefined;
+    if (pasted) input = { ...input, text: pasted.instruction, attachments: [{
+      name: '粘贴的测试用例.md', mimeType: 'text/markdown', content: Buffer.from(pasted.markdown).toString('base64'),
+    }] };
     const pendingFiles = input.attachments.map(({ name }) => ({ name, status: 'read' as const, message: '正在读取。' }));
     this.db.prepare(`INSERT INTO harness_chat_messages
       (conversation_id,id,text,files_json,created_at,input_hash,status,reply,feishu_recipient) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)

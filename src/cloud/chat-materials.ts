@@ -131,6 +131,26 @@ function sourceLines(text: string) {
   });
 }
 
+/** A standalone unsigned case sheet can be pasted in place of uploading its .md file. */
+export function pastedCaseDocument(text: string): { instruction: string; markdown: string } | undefined {
+  if (!text.includes('##')) return;
+  const lines = sourceLines(text);
+  const first = lines[0].line;
+  let start = 0;
+  if (!/^#{1,2}[ \t]+/.test(first)) {
+    // Keep only a separate run command, never arbitrary prose, as operator authority.
+    if (!/^(?:请)?(?:在\s*(?:iOS|iPhone|Android|安卓)\s*上)?(?:直接)?(?:执行|运行)(?:附件|以下用例|下列用例)(?:[，,。；;！!].*)?$/iu.test(first)) return;
+    start = 1;
+    while (start < lines.length && !lines[start].line.trim()) start++;
+  }
+  const opening = lines[start]?.line ?? '';
+  const firstSection = /^#[ \t]+\S/.test(opening)
+    ? lines.slice(start + 1).find(({ line, code }) => !code && /^#{1,2}[ \t]+/.test(line))?.line : opening;
+  const title = /^##[ \t]+(.+)/.exec(firstSection ?? '')?.[1];
+  if (!title || !standardizedCaseHeading.test(title)) return;
+  return { instruction: start ? first : '', markdown: lines.slice(start).map(({ line }) => line).join('\n') };
+}
+
 function pipeCells(line: string) {
   const cells = [''];
   let delimiter = false;

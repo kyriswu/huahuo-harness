@@ -9,7 +9,7 @@ import { Agent } from '@mastra/core/agent';
 import { HarnessChat, chatRequestSchema } from '../src/cloud/chat.js';
 import { HarnessStore } from '../src/cloud/store.js';
 import { batchCaseSchema, type DeviceReport } from '../src/shared/protocol.js';
-import { renderChatCaseDocument } from '../src/cloud/chat-case-document.js';
+import { locatorDisplayText, renderChatCaseDocument } from '../src/cloud/chat-case-document.js';
 
 const hardwareHash = 'a'.repeat(64);
 const android = {
@@ -160,33 +160,61 @@ test('a follow-up includes twenty prior turns of the same conversation', async t
   assert.equal(model.mock.callCount(), 1);
 });
 
-test('the example copied from the admin imports as an attachment-only draft and reaches each platform in order', async (t) => {
+test('the examples copied from the admin queue on each platform from pasted Markdown or an attachment without a model', async (t) => {
   const { adminHtml } = await import('../src/cloud/admin.js');
-  const example = adminHtml.match(/<textarea id="chat-authoring-prompt"[^>]*>[\s\S]*?\n(## HH-APP-001[^\n]*\n[\s\S]*?)\n\n/);
-  assert.ok(example);
+  const prompt = adminHtml.match(/<textarea id="chat-authoring-prompt"[^>]*>([\s\S]*?)<\/textarea>/)?.[1];
+  assert.ok(prompt);
+  const examples = prompt.split(/\n\s*\n/).filter(block => /^## HH-APP-\d+/.test(block));
+  assert.equal(examples.length, 3);
+  const markdown = examples.join('\n\n').replace('1. 点击', '**前置条件**：已安装花火。\n1. 点击');
   assert.match(adminHtml, /GitHub 分支、PR 或 commit 链接（可选）/);
   assert.match(adminHtml, /相关 API 文档链接或仓库内路径（可选）/);
+  const priorModel = process.env.HARNESS_PLANNER_MODEL;
+  delete process.env.HARNESS_PLANNER_MODEL;
+  t.after(() => { if (priorModel !== undefined) process.env.HARNESS_PLANNER_MODEL = priorModel; });
   for (const platform of ['android', 'ios'] as const) {
-    const harness = new HarnessStore(':memory:');
-    t.after(() => harness.close());
-    harness.heartbeat('mac', [{ ...android, platform }]);
-    const chat = new HarnessChat(':memory:', harness, async batch => harness.enqueueBatch(batch));
-    const payload = chatRequestSchema.parse({ conversationId: randomUUID(), messageId: randomUUID(), text: '', deviceId: android.id,
-      attachments: [{ name: '搜索.md', mimeType: 'text/markdown', content: Buffer.from(example[1].replace('1. 点击', '**前置条件**：已安装花火。\n1. 点击')).toString('base64') }] });
-    chat.accept(payload);
-    const draft = await settled(chat, payload.conversationId);
-    assert.ok('document' in draft && draft.canRunDocument);
-    assert.equal(harness.listBatches().length, 0);
-    chat.accept(confirmation(payload.conversationId, payload.messageId));
-    assert.equal((await settled(chat, payload.conversationId)).status, 'queued');
-    const job = harness.claim('mac')?.job;
-    assert.ok(job);
-    assert.equal(job.platform, platform);
-    assert.deepEqual(job.steps.map(step => step.action), ['tap', 'assertVisible']);
-    assert.ok(job.steps[0].action === 'tap');
-    assert.match(job.steps[0].target.value, /搜索/);
-    assert.match(job.steps[0].after?.value ?? '', /搜索历史/);
-    assert.deepEqual(job.steps[0].after, job.steps[1].target);
+    for (const delivery of ['paste', 'attachment'] as const) {
+      await t.test(platform + ' ' + delivery, async subtest => {
+        const harness = new HarnessStore(':memory:');
+        subtest.after(() => harness.close());
+        harness.heartbeat('mac', [{ ...android, platform }]);
+        const chat = new HarnessChat(':memory:', harness, async batch => harness.enqueueBatch(batch));
+        const attachment = { name: '测试用例.md', mimeType: 'text/markdown', content: Buffer.from(markdown).toString('base64') };
+        const payload = chatRequestSchema.parse({
+          conversationId: randomUUID(), messageId: randomUUID(), deviceId: android.id,
+          text: delivery === 'paste' ? markdown : '', attachments: delivery === 'paste' ? [] : [attachment],
+        });
+        chat.accept(payload);
+        const draft = await settled(chat, payload.conversationId);
+        assert.ok('document' in draft && draft.canRunDocument);
+        assert.equal(draft.document.match(/执行就绪 · 可确认执行/g)?.length, 3);
+        assert.equal(harness.listBatches().length, 0);
+        chat.accept(confirmation(payload.conversationId, payload.messageId));
+        assert.equal((await settled(chat, payload.conversationId)).status, 'queued');
+        const batch = harness.getBatch(harness.listBatches()[0].batchId);
+        assert.ok(batch);
+        assert.deepEqual(batch.cases.map(entry => entry.case.caseId), ['HH-APP-001', 'HH-APP-002', 'HH-APP-003']);
+        const branch = batch.cases[1].case.steps;
+        assert.deepEqual(branch.map(step => step.action), ['branch', 'assertVisible', 'assertVisible', 'assertVisible']);
+        assert.ok(branch[0].action === 'branch');
+        assert.deepEqual([branch[0].firstSteps, branch[0].secondSteps], [1, 1]);
+        assert.equal(locatorDisplayText(branch[0].alternative), '设备已连接');
+        assert.deepEqual(branch.map(step => locatorDisplayText(step.target)), ['尚未绑定', '添加设备', '查看设备', '设备管理']);
+        const manual = batch.cases[2].case.steps;
+        assert.deepEqual(manual.map(step => step.action), ['handoff', 'assertVisible']);
+        assert.ok(manual[0].action === 'handoff');
+        assert.equal(manual[0].prompt, '按下测试硬件的配对键');
+        assert.deepEqual(manual.map(step => locatorDisplayText(step.target)), ['硬件已连接', '硬件已连接']);
+        const job = harness.claim('mac')?.job;
+        assert.ok(job);
+        assert.equal(job.platform, platform);
+        assert.deepEqual(job.steps.map(step => step.action), ['tap', 'assertVisible']);
+        assert.ok(job.steps[0].action === 'tap');
+        assert.match(job.steps[0].target.value, /搜索/);
+        assert.match(job.steps[0].after?.value ?? '', /搜索历史/);
+        assert.deepEqual(job.steps[0].after, job.steps[1].target);
+      });
+    }
   }
 });
 
