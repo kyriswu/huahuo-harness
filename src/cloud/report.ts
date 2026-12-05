@@ -139,8 +139,13 @@ export function caseReportEvidence(entry: BatchRecord['cases'][number]) {
         fields.push({ label: '后续步骤', value: '未记录执行 · ' + next + (subsequent.length > 1 ? ' 等 ' + subsequent.length + ' 步' : '') });
       }
     }
-    fields.push({ label: '所需操作', value: run.reviewPending
-      ? '请核对本次操作的实际结果，确认设备可以继续接单。' : '无需处理。' });
+    let next = '当前无需操作设备。可查看本步预期和执行记录，复核未确认的结果。';
+    if (run.reviewPending) {
+      next = '请核对本次操作的实际结果，确认设备可以继续接单。';
+    } else if (step && recoveryEvents?.some(event => event.stepId === step.id && event.kind === 'recovery' && event.message.includes('未能定位步骤目标'))) {
+      next = `当前无需操作设备。请检查步骤 ${step.id} 的控件定位。`;
+    }
+    fields.push({ label: '所需操作', value: next });
   }
   for (const wait of entry.waitActivity ?? []) {
     const counts = [wait.rechecks && `请求复查 ${wait.rechecks} 次`, wait.reminders && `后台提醒 ${wait.reminders} 次`].filter(Boolean);

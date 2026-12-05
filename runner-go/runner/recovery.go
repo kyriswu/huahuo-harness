@@ -178,6 +178,15 @@ func proofSession(s Session) Session {
 }
 
 func (r stepRecovery) goalSession() Session {
+	// Only a verified tap may resolve a title split from its subtitle. Its
+	// after-condition still goes through the original locator and receipt.
+	if r.step.Action == "tap" && r.step.After != nil && r.step.Permission == nil && r.step.Picker == nil && r.step.ExternalCompletion == nil {
+		if reader, ok := r.session.(interface {
+			ReadTapTarget(context.Context, protocol.Locator) ([]Element, error)
+		}); ok {
+			return proofTargetSession{r.session, reader.ReadTapTarget}
+		}
+	}
 	if reader, ok := r.session.(destinationReader); ok && r.liveNavigationEnabled() {
 		return destinationSession{r.session, reader}
 	}

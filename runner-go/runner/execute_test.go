@@ -170,3 +170,44 @@ func TestLongCaseContinuesFromSavedCheckpoint(t *testing.T) {
 		t.Fatalf("unexpected resumed steps: %v", phone.finds)
 	}
 }
+
+type mergedTitleSession struct {
+	*simulatedSession
+	titles []string
+}
+
+func (s *mergedTitleSession) ReadTapTarget(ctx context.Context, target protocol.Locator) ([]Element, error) {
+	s.titles = append(s.titles, target.Value)
+	return []Element{{Ref: "native-row", Visible: true}}, nil
+}
+
+func TestMergedTitleOnlyResolvesClickAndStillNeedsOriginalAfter(t *testing.T) {
+	for _, arrive := range []bool{true, false} {
+		store, err := NewJournalStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		open := step("open", "tap")
+		destination := step("destination", "assertVisible")
+		open.After = &destination.Target
+		open.TimeoutMs = 50
+		device := &mergedTitleSession{simulatedSession: &simulatedSession{state: map[string]string{}}}
+		device.tap = func(context.Context, string) error {
+			if arrive {
+				device.state[destination.Target.Value] = "arrived"
+			}
+			return nil
+		}
+		run := journal(open, destination)
+		result, err := (Executor{Store: store}).Execute(context.Background(), device, &run)
+		if err != nil || result == nil {
+			t.Fatalf("execution: %+v, %v", result, err)
+		}
+		if len(device.taps) != 1 || len(device.titles) != 1 || device.titles[0] != open.Target.Value || device.taps[0] != "native-row" {
+			t.Fatalf("taps %v, title lookups %v", device.taps, device.titles)
+		}
+		if (result.Verdict == "passed") != arrive {
+			t.Fatalf("arrival %v, verdict %s", arrive, result.Verdict)
+		}
+	}
+}

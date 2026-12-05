@@ -427,6 +427,9 @@ func matchVisibleNodes(nodes []Node, appID string, locator Locator) ([]Node, err
 	if !validApp(appID) || strings.TrimSpace(locator.Value) == "" || len(locator.Value) > 1000 {
 		return nil, ErrLocator
 	}
+	if locator.Using == RowTitleLocator {
+		return rowTitleMatches(nodes, appID, locator.Value), nil
+	}
 	if locator.Using == NativeTabLocator {
 		if tab, ok := NativeNavigationTabs(nodes, appID)[locator.Value]; ok {
 			return []Node{tab}, nil

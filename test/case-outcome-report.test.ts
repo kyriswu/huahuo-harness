@@ -32,8 +32,9 @@ test('finished unverified navigation records the expectation, observation and mi
   assert.match(markdown, /本步预期 · 目标控件显示「隐私政策」/);
   assert.match(markdown, /执行说明 · 已打开页面，未能读取标题控件。/);
   assert.match(markdown, /后续步骤 · 未记录执行 · 核对文字「隐私政策」 等 2 步/);
-  assert.match(markdown, /所需操作 · 无需处理。/);
+  assert.match(markdown, /所需操作 · 当前无需操作设备。可查看本步预期和执行记录/);
   assert.doesNotMatch(markdown, /需人工复核|待核对|请核对/);
+  assert.match(report({ result }, [{ sequence: 1, kind: 'recovery', stepId: 'open', message: '本轮读取未能定位步骤目标，正在检查可用的恢复方式。' }]), /请检查步骤 open 的控件定位/);
   assert.doesNotMatch(report({ result }), /后续步骤/);
   assert.doesNotMatch(report({ result }, [{ sequence: 2, kind: 'step', stepId: 'return', message: '已返回。' }]), /未记录执行/);
 });
@@ -45,7 +46,7 @@ test('an outstanding safety review, an acknowledged historical result and a runn
   assert.match(required, /所需操作 · 请核对本次操作的实际结果/);
   const released = report({ result, humanRequests: 1 });
   assert.match(released, /状态 · 已结束 · 结果未能核实/);
-  assert.match(released, /所需操作 · 无需处理。/);
+  assert.match(released, /所需操作 · 当前无需操作设备。可查看本步预期和执行记录/);
   assert.match(released, /当时记录 · 业务结果待核对。/);
   assert.doesNotMatch(released, /需人工复核|执行说明 · 业务结果待核对/);
   const active = report({ status: 'running', humanRequests: 1 });
