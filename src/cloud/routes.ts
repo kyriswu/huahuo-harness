@@ -195,7 +195,16 @@ async function handleDirectFeishuHandoff(request: Request) {
   const rawBody = await readBody(request, 65_536);
   const event = verifyFeishuDirectHandoffCallback(config, request.headers, rawBody, started,
     process.env.HUAHUO_AUTH_ENVIRONMENT === 'test'
-      ? stage => console.warn('harness.feishu.direct_callback_rejected ' + stage, 'elapsed_ms=' + (Date.now() - started))
+      ? stage => {
+        const headerLengths = stage === 'invalid-signature-headers'
+          ? ['timestamp', 'nonce', 'signature'].map((part) => {
+            const header = 'x-lark-' + (part === 'signature' ? part : 'request-' + part);
+            return part + '_length=' + (request.headers.get(header)?.length ?? 0);
+          }).join(' ')
+          : undefined;
+        console.warn('harness.feishu.direct_callback_rejected ' + stage, 'elapsed_ms=' + (Date.now() - started),
+          ...(headerLengths ? [headerLengths] : []));
+      }
       : undefined);
   if (!event) return json({ error: 'Unauthorized callback' }, 403);
   if (event.kind === 'challenge') return json({ challenge: event.challenge });

@@ -44,18 +44,16 @@ function cardLine(value: string | undefined, limit: number) {
 
 function handoffCardText(notice: FeishuHandoffNotice, details?: FeishuHandoffDetails): string {
   const model = cardLine(details?.deviceName || notice.deviceModel, 72);
-  const device = [model, notice.deviceId.slice(0, 8)].filter(Boolean).join(' · ');
+  const device = cardLine(details?.deviceName, 72) || [model, notice.deviceId.slice(0, 8)].filter(Boolean).join(' · ');
   const presentation = handoffPresentation({
     challenge: notice.challenge, prompt: cardLine(details?.prompt, 540),
-  }, cardLine(details?.completion, 220));
+  }, cardLine(details?.completion, 220), cardLine(details?.caseTitle, 100) || notice.caseId);
   const step = details?.stepNumber ? '第 ' + details.stepNumber + ' 步' : '步骤 ' + notice.stepId;
   return [
-    '设备 ' + device,
-    '用例 ' + (cardLine(details?.caseTitle, 100) || notice.caseId) + ' · ' + step,
-    '当前情况 · ' + presentation.situation,
-    '现在请 · ' + presentation.instruction,
-    ...(presentation.completion ? ['完成后核对 · ' + presentation.completion] : []),
-    '截止 ' + time.format(notice.expiresAt) + '（北京时间）',
+    presentation.instruction,
+    ...(presentation.completion ? ['完成时：' + presentation.completion] : []),
+    [presentation.caseName, step, device].filter(Boolean).join(' · '),
+    '请在 ' + time.format(notice.expiresAt) + ' 前处理（北京时间）',
   ].join('\n');
 }
 
@@ -160,10 +158,11 @@ function readFeishuCallback(config: FeishuCallbackKeys, headers: Headers, rawBod
   const signature = headers.get('x-lark-signature') || '';
   const signed = Boolean(timestamp || nonce || signature);
   if (signed) {
-    if (!/^\d{10}$/.test(timestamp) || !/^[A-Za-z0-9_-]{1,128}$/.test(nonce) || !/^[a-f0-9]{64}$/i.test(signature)) {
+    if (!/^(?:\d{10}|\d{13})$/.test(timestamp) || !/^[\x21-\x7e]{1,512}$/.test(nonce) || !/^[a-f0-9]{64}$/i.test(signature)) {
       return reject('invalid-signature-headers');
     }
-    if (Math.abs(now - Number(timestamp) * 1000) > 300_000) return reject('expired-signature');
+    const sentAt = Number(timestamp) * (timestamp.length === 10 ? 1_000 : 1);
+    if (Math.abs(now - sentAt) > 300_000) return reject('expired-signature');
     const digest = createHash('sha256').update(timestamp + nonce + config.encryptKey).update(rawBody).digest();
     if (!timingSafeEqual(Buffer.from(signature, 'hex'), digest)) return reject('signature-mismatch');
   }

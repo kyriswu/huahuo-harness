@@ -225,7 +225,7 @@ test('unexpected human action is durable on the current step and preserves the f
   assert.equal(store.handoff(nodeId, id, leaseToken, current, 'observe', 'biometric'), null);
   const first = store.handoff(nodeId, id, leaseToken, current, 'open', 'biometric')!;
   assert.equal(first.created, true);
-  assert.match(first.handoff.prompt, /本人验证/);
+  assert.match(first.handoff.prompt, /指纹或人脸验证/);
   const recovered = reopen();
   assert.deepEqual(recovered.runHandoffs(id), [first.handoff]);
   assert.deepEqual(recovered.listHandoffs(otherNode), []);

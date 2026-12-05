@@ -27,14 +27,14 @@ const recentEventLimit = 12;
 const legacyUnreadablePage = '控件读取不可用或超时，无法核实当前页面。';
 const pendingRecoveryNavigation = '中断前已记录导航操作，未能核实原步骤的目标，请人工确认。';
 const challengeInstructions: Record<HumanChallenge, string> = {
-  permission: '手机弹出了授权请求。请查看申请的权限，按本条用例要求在手机上选择。如果用例没有说明是否授权，请保留弹窗并描述现场。',
-  picker: '请查看手机上的系统选择器，按本条用例选择所需项目。Runner 会在返回被测应用后核对原定结果。',
-  biometric: '手机正在等待本人验证。请拿起测试手机，按系统提示完成指纹或人脸验证。无法验证时请反馈当前提示。',
-  membership: '出现了会员开通提示。请保留现场，核对当前测试账号及用例要求的权益，并反馈核对结果。请勿为继续测试更改权益。',
-  'manual-verification': '请查看设备，核对本步骤在手机上的实际结果。',
-  'assertion-review': '本步复核发现现场与预期不一致。',
-  'pairing-button': '请核对本用例指定的实物编号和测试手机上的设备标识。两者一致后，按一次该实物的配对键。无法确定是哪台设备时，请反馈现场。',
-  'unexpected-prompt': '当前步骤遇到了无法自动处理的弹窗。请查看测试手机，描述弹窗标题和可选操作。Runner 会保留当前步骤。',
+  permission: '请按用例要求选择是否允许。不确定时，保留弹窗并告诉我们它写了什么。',
+  picker: '请选这次测试需要的照片或文件。',
+  biometric: '请在测试手机上按提示完成指纹或人脸验证。',
+  membership: '请保持账号现状，告诉我们页面显示的会员状态。',
+  'manual-verification': '请看看手机上的结果，确认后点「确认并继续」。',
+  'assertion-review': '请看看手机现在显示什么。',
+  'pairing-button': '请核对手机上显示的设备编号。对得上，就按一次这台设备的配对键。',
+  'unexpected-prompt': '请保留弹窗，告诉我们它的标题和有哪些选项。',
 };
 const hardwareHashPattern = /^[a-f0-9]{64}$/;
 const androidOSSDeliveries: Partial<Record<RunnerBuildScope, readonly string[]>> = {

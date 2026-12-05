@@ -44,7 +44,7 @@ test('group and app cards identify the assigned phone for simultaneous same-mode
       const update = { ...notice, requestId, deviceId, reminder };
       const card = feishuHandoffAppCard(update, adminUrl);
       const text = card.body.elements[0].text.content;
-      assert.ok(text.includes('设备 iPhone 11 · ' + deviceId.slice(0, 8)));
+      assert.ok(text.includes('iPhone 11 · ' + deviceId.slice(0, 8)));
       assert.ok(!text.includes(deviceId));
       const action = card.body.elements[2].behaviors?.[0];
       assert.ok(action?.type === 'callback');
@@ -58,7 +58,7 @@ test('group and app cards identify the assigned phone for simultaneous same-mode
     }
   }
   const noModel = feishuHandoffAppCard({ ...notice, deviceModel: undefined }, adminUrl);
-  assert.ok(noModel.body.elements[0].text.content.startsWith('设备 11111111\n'));
+  assert.match(noModel.body.elements[0].text.content, / · 11111111\n/);
 });
 
 test('notification is opt-in, validates destination exactly, and sanitizes delivery failures', async () => {
@@ -261,5 +261,5 @@ test('a rejected Feishu review image leaves the decision and feedback card usabl
   assert.equal(requests[0].uuid, requests[1].uuid);
   assert.match(requests[0].content, /img_v3_fixture/);
   assert.doesNotMatch(requests[1].content, /img_v3_fixture/);
-  assert.match(requests[1].content, /打开测试待办.*继续等待复核.*补充现场情况.*提交反馈/);
+  assert.match(requests[1].content, /打开测试待办.*再检查一次.*你看到了什么.*提交反馈/);
 });

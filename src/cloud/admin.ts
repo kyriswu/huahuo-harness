@@ -1102,9 +1102,12 @@ ${buildVersionFields('batch')}
         return box;
       }
       const replied = request?.reply;
+      const presentation = request && describeHandoff(request, device.proof);
       const instruction = locked ? '请解锁 ' + device.name + ' 并回到测试页面。'
-        : request?.monitoring ? request.prompt : replied ? (replied.decision === 'blocked' ? '已告知 Runner 无法处理。' : replied.decision === 'confirmed' ? '已收到确认，等待 Runner 继续。' : 'Runner 正在核对操作结果。') : request?.prompt;
-      if (instruction) box.append(element('strong', instruction));
+        : request?.monitoring ? presentation?.instruction : replied ? (replied.decision === 'blocked' ? '已记录：处理不了。' : replied.decision === 'confirmed' ? '已确认，测试会继续。' : '正在检查手机上的结果。') : presentation?.instruction;
+      if (instruction && !locked && !replied && presentation) {
+        box.append(element('strong', presentation.title), element('p', instruction));
+      } else if (instruction) box.append(element('strong', instruction));
       if (locked) box.append(element('p', '解锁后会重新检查当前步骤。', 'subline'));
       if (!request) return box;
       if (locked) extra.append(element('p', '解锁后，' + request.prompt));
@@ -1118,7 +1121,7 @@ ${buildVersionFields('batch')}
       const evidence = locked || replied ? extra : box;
       const evidenceLinks = element('div', undefined, 'toolbar');
       appendHandoffScreenshot(evidenceLinks, request);
-      evidenceLinks.append(fieldLink(request, '反馈现场'));
+      evidenceLinks.append(fieldLink(request, '补充情况'));
       evidence.append(evidenceLinks);
       if (replied?.decision !== 'blocked' && !handoffOverdue(request)) {
         const actions = element('div', undefined, 'toolbar');
@@ -2807,18 +2810,13 @@ ${buildVersionFields('batch')}
       const requests = linked ? [linked] : [];
       const rows = requests.map((request) => {
         const row = element('article', undefined, 'summary-batch');
-        const presentation = describeHandoff(request, thread?.brief?.completion);
+        const presentation = describeHandoff(request, thread?.brief?.completion, thread?.brief?.caseTitle || request.caseId);
         const stepLabel = thread?.brief?.stepNumber ? '第 ' + thread.brief.stepNumber + ' 步' : '步骤 ' + request.stepId;
-        row.append(element('strong', (thread?.brief?.caseTitle || request.caseId) + ' · ' + stepLabel, 'entity'));
-        if (thread?.brief?.goal) row.append(element('p', '正在验证 · ' + thread.brief.goal));
-        if (thread?.brief?.latestEvent) row.append(element('p', '最近记录 · ' + thread.brief.latestEvent, 'subline'));
-        row.append(element('h3', presentation.title), element('p', presentation.situation, 'subline'),
-          element('p', presentation.instruction, 'chat-message'));
-        if (presentation.completion) row.append(element('p', '完成后核对 · ' + presentation.completion));
-        if (thread?.brief?.passCondition && thread.brief.passCondition !== thread.brief.completion) row.append(element('p', '用例通过条件 · ' + thread.brief.passCondition, 'subline'));
+        row.append(element('h3', presentation.title), element('p', presentation.instruction, 'chat-message'));
+        if (presentation.completion) row.append(element('p', '完成时：' + presentation.completion));
         const device = state.devices.find((device) => device.id === request.deviceId);
         const deadline = '截止 ' + localTime(request.expiresAt);
-        row.append(element('p', [(device && deviceLabel(device)) || request.deviceId, deadline].join(' · '), 'subline'));
+        row.append(element('p', [presentation.caseName, stepLabel, (device && deviceLabel(device)) || request.deviceId, deadline].filter(Boolean).join(' · '), 'subline'));
         row.append(element('p', [handoffStatus(request), waitActivity(request)].filter(Boolean).join(' · '), 'subline'));
         if (request.state === 'waiting' && !handoffOverdue(request) && request.reply?.decision !== 'blocked' && request.guidance) row.append(element('p', request.guidance));
         if (thread?.observations?.length) {
@@ -2845,7 +2843,7 @@ ${buildVersionFields('batch')}
           input.placeholder = presentation.feedback.placeholder;
           input.setAttribute('aria-describedby', 'field-observation-help');
           input.value = handoffs.notes.get(request.requestId) || '';
-          const send = actionButton('发送现场反馈', '发送现场反馈并获取下一步指引', () => sendObservation(request, input.value.trim()));
+          const send = actionButton('提交反馈', '提交反馈', () => sendObservation(request, input.value.trim()));
           const locked = fieldThread.posting || handoffs.sending.has(request.requestId);
           send.disabled = locked || !input.value.trim();
           input.disabled = locked;
