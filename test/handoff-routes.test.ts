@@ -352,8 +352,17 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   const feedbackEvent = press('private-feedback', feedbackValue, { note: '首页还没出现，现有页面显示正在同步。' });
   const skipValue = value('跳过本步');
   const recheckValue = value('继续等待复核');
+  const callbackWarnings: unknown[] = [];
+  const warnings = t.mock.method(console, 'warn', (message: unknown) => callbackWarnings.push(message));
+  assert.equal((await directCallback(feedbackEvent, {})).status, 403);
   assert.equal((await directCallback(feedbackEvent, { ...feedbackEvent.headers, 'x-lark-signature': '0'.repeat(64) })).status, 403);
   assert.equal((await directCallback(press('wrong-app', skipValue, { app: 'cli_other' }))).status, 403);
+  warnings.mock.restore();
+  assert.deepEqual(callbackWarnings, [
+    'harness.feishu.direct_callback_rejected missing-signature',
+    'harness.feishu.direct_callback_rejected signature-mismatch',
+    'harness.feishu.direct_callback_rejected wrong-app',
+  ]);
   const unknown = await directCallback(press('unsupported-shape', { requestId: reviewHandoff.requestId }));
   assert.equal(unknown.status, 200);
   assert.match((await unknown.json()).toast.content, /无法识别.*打开测试待办/);

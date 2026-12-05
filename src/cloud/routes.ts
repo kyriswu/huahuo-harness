@@ -191,7 +191,12 @@ function feishuToast(type: 'success' | 'info' | 'error', content: string) {
 async function handleDirectFeishuHandoff(request: Request) {
   const config = feishuDirectHandoffCallbackConfigFromEnv();
   if (!config) return json({ error: 'Feishu direct callbacks disabled' }, 404);
-  const event = verifyFeishuDirectHandoffCallback(config, request.headers, await readBody(request, 65_536));
+  const started = Date.now();
+  const rawBody = await readBody(request, 65_536);
+  const event = verifyFeishuDirectHandoffCallback(config, request.headers, rawBody, started,
+    process.env.HUAHUO_AUTH_ENVIRONMENT === 'test'
+      ? stage => console.warn('harness.feishu.direct_callback_rejected ' + stage, 'elapsed_ms=' + (Date.now() - started))
+      : undefined);
   if (!event) return json({ error: 'Unauthorized callback' }, 403);
   if (event.kind === 'challenge') return json({ challenge: event.challenge });
   if (event.kind === 'unsupported') return feishuToast('info', '无法识别这次卡片操作，请打开测试待办处理。');

@@ -148,31 +148,46 @@ const cardEventSchema = z.object({
   }),
 });
 
-function readFeishuCallback(config: FeishuCallbackKeys, headers: Headers, rawBody: string, now: number) {
+type CallbackRejection =
+  'invalid-signature-headers' | 'expired-signature' | 'signature-mismatch' | 'invalid-encrypted-envelope'
+  | 'decryption-failed' | 'challenge-token-mismatch' | 'missing-signature' | 'invalid-event-header' | 'wrong-app';
+
+function readFeishuCallback(config: FeishuCallbackKeys, headers: Headers, rawBody: string, now: number,
+  report?: (stage: CallbackRejection) => void) {
+  const reject = (stage: CallbackRejection) => { report?.(stage); return undefined; };
   const timestamp = headers.get('x-lark-request-timestamp') || '';
   const nonce = headers.get('x-lark-request-nonce') || '';
   const signature = headers.get('x-lark-signature') || '';
-  const signed = /^\d{10}$/.test(timestamp) && Math.abs(now - Number(timestamp) * 1000) <= 300_000
-    && /^[A-Za-z0-9_-]{1,128}$/.test(nonce) && /^[a-f0-9]{64}$/i.test(signature)
-    && timingSafeEqual(Buffer.from(signature, 'hex'),
-      createHash('sha256').update(timestamp + nonce + config.encryptKey).update(rawBody).digest());
-  if (!signed && (timestamp || nonce || signature)) return undefined;
+  const signed = Boolean(timestamp || nonce || signature);
+  if (signed) {
+    if (!/^\d{10}$/.test(timestamp) || !/^[A-Za-z0-9_-]{1,128}$/.test(nonce) || !/^[a-f0-9]{64}$/i.test(signature)) {
+      return reject('invalid-signature-headers');
+    }
+    if (Math.abs(now - Number(timestamp) * 1000) > 300_000) return reject('expired-signature');
+    const digest = createHash('sha256').update(timestamp + nonce + config.encryptKey).update(rawBody).digest();
+    if (!timingSafeEqual(Buffer.from(signature, 'hex'), digest)) return reject('signature-mismatch');
+  }
+  let body: unknown;
+  let encryptedBody: unknown;
+  try { encryptedBody = JSON.parse(rawBody); }
+  catch { return reject('invalid-encrypted-envelope'); }
+  const envelope = wrapperSchema.safeParse(encryptedBody);
+  if (!envelope.success) return reject('invalid-encrypted-envelope');
+  const cipher = Buffer.from(envelope.data.encrypt, 'base64');
+  if (cipher.length < 32 || cipher.length % 16 !== 0) return reject('invalid-encrypted-envelope');
   try {
-    const envelope = wrapperSchema.parse(JSON.parse(rawBody));
-    const cipher = Buffer.from(envelope.encrypt, 'base64');
-    if (cipher.length < 32 || cipher.length % 16 !== 0) return undefined;
     const key = createHash('sha256').update(config.encryptKey).digest();
     const decipher = createDecipheriv('aes-256-cbc', key, cipher.subarray(0, 16));
-    const body = JSON.parse(Buffer.concat([decipher.update(cipher.subarray(16)), decipher.final()]).toString('utf8'));
-    const challenge = challengeSchema.safeParse(body);
-    if (challenge.success) {
-      return timingSafeEqual(createHash('sha256').update(challenge.data.token).digest(), createHash('sha256').update(config.verificationToken).digest())
-        ? { kind: 'challenge' as const, challenge: challenge.data.challenge } : undefined;
-    }
-    if (signed) return { kind: 'event' as const, body: body as unknown };
+    body = JSON.parse(Buffer.concat([decipher.update(cipher.subarray(16)), decipher.final()]).toString('utf8'));
   } catch {
-    return undefined;
+    return reject('decryption-failed');
   }
+  const challenge = challengeSchema.safeParse(body);
+  if (challenge.success) {
+    return timingSafeEqual(createHash('sha256').update(challenge.data.token).digest(), createHash('sha256').update(config.verificationToken).digest())
+      ? { kind: 'challenge' as const, challenge: challenge.data.challenge } : reject('challenge-token-mismatch');
+  }
+  return signed ? { kind: 'event' as const, body } : reject('missing-signature');
 }
 
 export function verifyFeishuHandoffCallback(config: FeishuCallbackConfig, headers: Headers, rawBody: string, now = Date.now()) {
@@ -201,11 +216,13 @@ const directCardActionEvent = z.object({
   action: z.object({ tag: z.literal('button'), value: directAction, form_value: z.object({ feedback: z.unknown() }).nullish() }),
 });
 
-export function verifyFeishuDirectHandoffCallback(config: FeishuCallbackKeys, headers: Headers, rawBody: string, now = Date.now()) {
-  const callback = readFeishuCallback(config, headers, rawBody, now);
+export function verifyFeishuDirectHandoffCallback(config: FeishuCallbackKeys, headers: Headers, rawBody: string, now = Date.now(),
+  report?: (stage: CallbackRejection) => void) {
+  const callback = readFeishuCallback(config, headers, rawBody, now, report);
   if (!callback || callback.kind === 'challenge') return callback;
   const parsed = directCardEventSchema.safeParse(callback.body);
-  if (!parsed.success || parsed.data.header.app_id !== config.appId) return;
+  if (!parsed.success) { report?.('invalid-event-header'); return; }
+  if (parsed.data.header.app_id !== config.appId) { report?.('wrong-app'); return; }
   const data = directCardActionEvent.safeParse(parsed.data.event);
   if (!data.success) return { kind: 'unsupported' as const };
   const { operator, action } = data.data;
