@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { feishuDirectHandoffCard, feishuHandoffAppCard, feishuHandoffCallbackConfigFromEnv, type FeishuHandoffNotice } from './feishu-handoff.js';
+import { feishuDirectHandoffCard, feishuHandoffAppCard, feishuHandoffCallbackConfigFromEnv, type FeishuHandoffDetails, type FeishuHandoffNotice } from './feishu-handoff.js';
 
 function adminDestination(value: string | undefined) {
   const admin = URL.parse(value?.trim() || '');
@@ -39,7 +39,7 @@ class FeishuAppError extends Error {
 export async function notifyFeishuAppHandoff(
   config: { appId: string; appSecret: string; adminUrl: string; chatId?: string }, notice: FeishuHandoffNotice,
   send: typeof fetch = fetch, current: () => boolean = () => true, openId?: string,
-  direct?: { controls?: Parameters<typeof feishuDirectHandoffCard>[2]; screenshot?: string },
+  direct?: { controls?: Parameters<typeof feishuDirectHandoffCard>[2]; screenshot?: string; details?: FeishuHandoffDetails },
 ) {
   const receiveId = openId ?? config.chatId;
   if (!receiveId) throw new Error('Feishu app-bot recipient is unavailable.');
@@ -89,7 +89,7 @@ export async function notifyFeishuAppHandoff(
   }
   const sendCard = (key?: string) => {
     const card = openId
-      ? feishuDirectHandoffCard(notice, config.adminUrl, direct?.controls, key)
+      ? feishuDirectHandoffCard(notice, config.adminUrl, direct?.controls, key, direct?.details)
       : feishuHandoffAppCard(notice, config.adminUrl);
     return post('im/v1/messages?receive_id_type=' + (openId ? 'open_id' : 'chat_id'), {
       receive_id: receiveId, msg_type: 'interactive', content: JSON.stringify(card), uuid: messageId,

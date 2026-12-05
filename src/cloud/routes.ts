@@ -180,7 +180,8 @@ function json(data: unknown, status = 200, headers?: Record<string, string>) {
 
 function fieldThreadResponse(thread: FieldContext | null) {
   if (!thread) return json({ error: '找不到这条人工请求。' }, 404);
-  return json({ request: thread.request, active: thread.active, observations: thread.observations, brief: observationBrief(thread) });
+  return json({ request: thread.request, active: thread.active, observations: thread.observations,
+    brief: { ...observationBrief(thread), caseTitle: thread.caseTitle, stepNumber: thread.stepNumber } });
 }
 
 function feishuToast(type: 'success' | 'info' | 'error', content: string) {
@@ -193,6 +194,7 @@ async function handleDirectFeishuHandoff(request: Request) {
   const event = verifyFeishuDirectHandoffCallback(config, request.headers, await readBody(request, 65_536));
   if (!event) return json({ error: 'Unauthorized callback' }, 403);
   if (event.kind === 'challenge') return json({ challenge: event.challenge });
+  if (event.kind === 'unsupported') return feishuToast('info', '无法识别这次卡片操作，请打开测试待办处理。');
 
   const auth = loginSettings();
   const store = getStore();
@@ -1099,14 +1101,13 @@ export const harnessRoutes = [
         catch { console.warn('Could not persist verified handoff history'); }
       }
     }
-    if (mode === 'open' && handoff.challenge !== 'manual-verification' &&
-        handoff.state === 'waiting' && handoff.reply?.decision !== 'blocked') {
+    if (mode === 'open' && handoff.state === 'waiting' && handoff.reply?.decision !== 'blocked') {
       try {
         const recipient = store.feishuRecipientForRun(runId);
         const directConfig = feishuHandoffDirectConfigFromEnv();
         const direct = recipient && directConfig?.appId === recipient.appId ? directConfig : undefined;
         const auth = direct ? loginSettings() : undefined;
-        const allowGroup = !auth && handoff.challenge !== 'assertion-review';
+        const allowGroup = !auth && handoff.challenge !== 'assertion-review' && handoff.challenge !== 'manual-verification';
         const appConfig = allowGroup ? feishuHandoffAppConfigFromEnv() : undefined;
         const webhookConfig = allowGroup && !appConfig ? feishuHandoffConfigFromEnv() : undefined;
         const kind = (auth || appConfig || webhookConfig) && getCaseMemory().claimHandoffNotice(handoff);
@@ -1117,11 +1118,16 @@ export const harnessRoutes = [
           const notice = auth && direct && recipient
             ? currentBusinessRole(auth, feishuClient, recipient).then(() => {
               if (!current()) return false;
-              const controls = feishuDirectHandoffCallbackConfigFromEnv() ? store.handoffObservationContext(handoff.requestId)?.request : undefined;
+              const thread = store.handoffObservationContext(handoff.requestId);
+              if (!thread?.active) return false;
+              const { request: pending } = thread;
+              const controls = feishuDirectHandoffCallbackConfigFromEnv()?.appId === recipient.appId ? pending : undefined;
+              const details = { prompt: pending.monitoring ? thread.prompt : pending.prompt, completion: observationBrief(thread).completion,
+                caseTitle: thread.caseTitle, stepNumber: thread.stepNumber, deviceName: thread.deviceName };
               const screenshot = handoff.challenge === 'assertion-review'
                 && process.env.HARNESS_ALLOW_SCREENSHOTS === '1' && process.env.HARNESS_FEISHU_HANDOFF_IMAGES === '1'
                 ? store.handoffReviewScreenshot(handoff.requestId) : undefined;
-              return notifyFeishuAppHandoff(direct, payload, fetch, current, recipient.openId, { controls, screenshot });
+              return notifyFeishuAppHandoff(direct, payload, fetch, current, recipient.openId, { controls, screenshot, details });
             })
             : appConfig ? notifyFeishuAppHandoff(appConfig, payload, fetch, current)
               : webhookConfig && notifyFeishuHandoff(webhookConfig, payload);

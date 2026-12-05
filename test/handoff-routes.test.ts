@@ -272,8 +272,9 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   assert.equal(privateCards.length, 1);
   assert.equal(privateCards[0].receive_id, 'ou_batch_operator');
   assert.equal(privateCards[0].uuid, privateHandoff.requestId);
-  assert.match(privateCards[0].content, /打开测试后台/);
-  assert.doesNotMatch(privateCards[0].content, /callback|请在测试手机上登录/);
+  assert.match(privateCards[0].content, /现在请 · 请在测试手机上登录/);
+  assert.match(privateCards[0].content, /打开测试待办/);
+  assert.doesNotMatch(privateCards[0].content, /"type":"callback"/);
   assert.equal((await run('handoff', openPrivate)).status, 200);
   assert.equal(privateCards.length, 1);
 
@@ -290,7 +291,7 @@ test('the authenticated Admin and Feishu callback store on the same request, and
     { openId: 'ou_review_operator', tenantKey: 'fixture-team' }).split(';')[0];
   const reviewBatch = {
     ...batch, batchId: 'private-assertion-review', deviceId: reviewDevice,
-    cases: [{ caseId: 'review-case', steps: [{ id: 'check-home', action: 'assertVisible', target: { using: 'id', value: 'home' } }] }],
+    cases: [{ caseId: 'review-case', title: '登录后检查首页', steps: [{ id: 'check-home', action: 'assertVisible', target: { using: 'accessibility id', value: '首页' } }] }],
   };
   const createdReview = await app.request(url('/batches'), {
     method: 'POST', headers: { 'content-type': 'application/json', cookie: reviewCookie, origin: origin.origin }, body: JSON.stringify(reviewBatch),
@@ -301,7 +302,7 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   assert.ok(reviewTurn.state === 'reserved');
   assert.ok(caseMemory.finishVisualTurn(reviewRun.job, 'check-home', 1, {
     decision: 'report', disposition: 'assertion-review',
-  }, reviewTurn.token, { reason: 'Private observed page', screenshot: reviewPng }));
+  }, reviewTurn.token, { reason: '当前仍在同步。账号：operator@example.test', screenshot: reviewPng }));
   const openReview = {
     runId: reviewRun.job.runId, leaseToken: reviewRun.leaseToken, mode: 'open', stepId: 'check-home', challenge: 'assertion-review',
   };
@@ -314,10 +315,10 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   const reviewCard = privateCards[1];
   assert.equal(reviewCard.receive_id, 'ou_review_operator');
   assert.equal(reviewCard.uuid, reviewHandoff.requestId);
-  assert.match(reviewCard.content, /确认复核结果.*查看并确认/);
+  assert.match(reviewCard.content, /查看断言复核结果.*登录后检查首页 · 第 1 步.*现在请.*当前仍在同步.*完成后核对.*页面显示「首页」.*打开测试待办/);
   assert.match(reviewCard.content, new RegExp('handoff=' + reviewHandoff.requestId + '#handoff'));
-  assert.match(reviewCard.content, /A · 继续等.*B · 跳过本步.*C · 终止本条用例.*提交反馈/);
-  assert.doesNotMatch(reviewCard.content, /Private observed page|iVBOR|ou_review_operator|人工确认本步完成/);
+  assert.match(reviewCard.content, /继续等待复核.*跳过本步.*终止本条用例.*提交反馈/);
+  assert.doesNotMatch(reviewCard.content, /operator@example\.test|iVBOR|ou_review_operator|人工确认本步完成/);
   assert.equal(uploadedImages, 1);
   const reviewCardBody = JSON.parse(reviewCard.content);
   assert.equal(reviewCardBody.config.enable_forward, false);
@@ -331,12 +332,12 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   });
   const challenge = signedCallback({ type: 'url_verification', challenge: 'direct-fixture', token: 'fixture-direct-token' }, directEncryptKey);
   assert.deepEqual(await (await directCallback(challenge, {})).json(), { challenge: 'direct-fixture' });
-  const press = (eventId: string, value: object, options: { note?: string; openId?: string; tenant?: string; app?: string } = {}) =>
+  const press = (eventId: string, value: object, options: { note?: string; openId?: string; tenant?: string; app?: string; headerTenant?: string; omitOperatorTenant?: boolean } = {}) =>
     signedCallback({
       schema: '2.0',
-      header: { app_id: options.app ?? appId, event_type: 'card.action.trigger', event_id: eventId },
+      header: { app_id: options.app ?? appId, event_type: 'card.action.trigger', event_id: eventId, tenant_key: options.headerTenant },
       event: {
-        operator: { open_id: options.openId ?? 'ou_review_operator', tenant_key: options.tenant ?? 'fixture-team' },
+        operator: { open_id: options.openId ?? 'ou_review_operator', tenant_key: options.omitOperatorTenant ? undefined : options.tenant ?? 'fixture-team' },
         action: { tag: 'button', value, ...(options.note === undefined ? {} : { form_value: { feedback: options.note } }) },
       },
     }, directEncryptKey);
@@ -345,13 +346,20 @@ test('the authenticated Admin and Feishu callback store on the same request, and
     return button.behaviors[0].value as { action: string; requestId: string; decision: string };
   };
   const feedbackForm = reviewCardBody.body.elements.find((element: { tag: string }) => element.tag === 'form');
-  assert.equal(feedbackForm.elements[1].form_action_type, 'submit');
-  const feedbackValue = feedbackForm.elements[1].behaviors[0].value;
+  const submit = feedbackForm.elements.find((element: { tag: string }) => element.tag === 'button');
+  assert.equal(submit.form_action_type, 'submit');
+  const feedbackValue = submit.behaviors[0].value;
   const feedbackEvent = press('private-feedback', feedbackValue, { note: '首页还没出现，现有页面显示正在同步。' });
-  const skipValue = value('B · 跳过本步');
-  const recheckValue = value('A · 继续等');
+  const skipValue = value('跳过本步');
+  const recheckValue = value('继续等待复核');
   assert.equal((await directCallback(feedbackEvent, { ...feedbackEvent.headers, 'x-lark-signature': '0'.repeat(64) })).status, 403);
   assert.equal((await directCallback(press('wrong-app', skipValue, { app: 'cli_other' }))).status, 403);
+  const unknown = await directCallback(press('unsupported-shape', { requestId: reviewHandoff.requestId }));
+  assert.equal(unknown.status, 200);
+  assert.match((await unknown.json()).toast.content, /无法识别.*打开测试待办/);
+  const missingTenant = await directCallback(press('missing-tenant', skipValue, { omitOperatorTenant: true }));
+  assert.equal(missingTenant.status, 200);
+  assert.match((await missingTenant.json()).toast.content, /无法识别/);
   for (const actor of [{ openId: 'ou_batch_operator' }, { tenant: 'other-team' }]) {
     assert.match((await (await directCallback(press('wrong-actor', skipValue, actor))).json()).toast.content, /发起人/);
   }
@@ -362,7 +370,9 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   assert.match((await (await directCallback(press('sensitive-feedback', feedbackValue, { note: '验证码是 123456' }))).json()).toast.content, /省略/);
   for (let retry = 0; retry < 2; retry++) {
     assert.equal((await (await directCallback(feedbackEvent)).json()).toast.type, 'success');
-    assert.equal((await (await directCallback(press('private-recheck', recheckValue))).json()).toast.type, 'success');
+    assert.equal((await (await directCallback(press('private-recheck', recheckValue, {
+      omitOperatorTenant: true, headerTenant: 'fixture-team',
+    }))).json()).toast.type, 'success');
   }
   const fetched = await app.request(url('/handoffs/' + reviewHandoff.requestId + '/observations'), {
     headers: { cookie: reviewCookie },
@@ -370,10 +380,13 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   assert.equal(fetched.status, 200);
   const saved = await fetched.json();
   assert.equal(saved.observations.length, 1);
+  assert.equal(saved.brief.caseTitle, '登录后检查首页');
+  assert.equal(saved.brief.stepNumber, 1);
+  assert.equal(saved.brief.completion, '页面显示「首页」。');
   assert.equal(saved.observations[0].note, '首页还没出现，现有页面显示正在同步。');
   assert.equal(saved.request.recheckRevision, 2);
   assert.equal((await (await directCallback(press('skip-assertion', skipValue))).json()).toast.type, 'success');
-  assert.match((await (await directCallback(press('late-stop', value('C · 终止本条用例')))).json()).toast.content, /已结束/);
+  assert.match((await (await directCallback(press('late-stop', value('终止本条用例')))).json()).toast.content, /已结束/);
   const runnerReply = await (await run('handoff', openReview, controls)).json();
   assert.equal(runnerReply.handoff.state, 'completed');
   assert.deepEqual(runnerReply.handoff.reply, { source: 'admin', decision: 'skipped' });

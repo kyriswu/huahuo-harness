@@ -1,9 +1,12 @@
 import { createDecipheriv, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import type { HandoffState, HumanChallenge } from '../shared/protocol.js';
+import { handoffPresentation } from './handoff-presentation.js';
+import { modelSafeText } from './model-context.js';
 
 export type FeishuHandoffConfig = { webhookUrl: string; adminUrl: string; webhookSecret?: string };
 export type FeishuHandoffNotice = { requestId: string; caseId: string; stepId: string; deviceId: string; deviceModel?: string; expiresAt: number; challenge?: HumanChallenge; reminder?: boolean; reminderCount?: number };
+export type FeishuHandoffDetails = { prompt: string; completion?: string; caseTitle?: string; stepNumber?: number; deviceName?: string };
 
 function webhookDestination(value: string): URL {
   const url = URL.parse(value);
@@ -35,11 +38,25 @@ const time = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
 });
 
-function handoffCardText(notice: FeishuHandoffNotice): string {
-  const model = notice.deviceModel?.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
+function cardLine(value: string | undefined, limit: number) {
+  return value && modelSafeText(value).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, limit);
+}
+
+function handoffCardText(notice: FeishuHandoffNotice, details?: FeishuHandoffDetails): string {
+  const model = cardLine(details?.deviceName || notice.deviceModel, 72);
   const device = [model, notice.deviceId.slice(0, 8)].filter(Boolean).join(' · ');
-  return '设备 ' + device + '\n用例 ' + notice.caseId + ' · 步骤 ' + notice.stepId
-    + '\n截止 ' + time.format(notice.expiresAt) + '（北京时间）';
+  const presentation = handoffPresentation({
+    challenge: notice.challenge, prompt: cardLine(details?.prompt, 540),
+  }, cardLine(details?.completion, 220));
+  const step = details?.stepNumber ? '第 ' + details.stepNumber + ' 步' : '步骤 ' + notice.stepId;
+  return [
+    '设备 ' + device,
+    '用例 ' + (cardLine(details?.caseTitle, 100) || notice.caseId) + ' · ' + step,
+    '当前情况 · ' + presentation.situation,
+    '现在请 · ' + presentation.instruction,
+    ...(presentation.completion ? ['完成后核对 · ' + presentation.completion] : []),
+    '截止 ' + time.format(notice.expiresAt) + '（北京时间）',
+  ].join('\n');
 }
 
 export async function notifyFeishuHandoff(
@@ -173,13 +190,15 @@ const directAction = z.strictObject({
   requestId: z.uuid(),
   decision: z.union([directDecisions, z.literal('feedback')]),
 });
+const tenantKey = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const directCardEventSchema = z.object({
   schema: z.literal('2.0'),
-  header: cardEventHeader,
-  event: z.object({
-    operator: z.object({ open_id: z.string().regex(actorIdPattern), tenant_key: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }),
-    action: z.object({ tag: z.literal('button'), value: directAction, form_value: z.object({ feedback: z.unknown() }).nullish() }),
-  }),
+  header: cardEventHeader.extend({ tenant_key: tenantKey.nullish() }),
+  event: z.unknown(),
+});
+const directCardActionEvent = z.object({
+  operator: z.object({ open_id: z.string().regex(actorIdPattern), tenant_key: tenantKey.nullish() }),
+  action: z.object({ tag: z.literal('button'), value: directAction, form_value: z.object({ feedback: z.unknown() }).nullish() }),
 });
 
 export function verifyFeishuDirectHandoffCallback(config: FeishuCallbackKeys, headers: Headers, rawBody: string, now = Date.now()) {
@@ -187,10 +206,16 @@ export function verifyFeishuDirectHandoffCallback(config: FeishuCallbackKeys, he
   if (!callback || callback.kind === 'challenge') return callback;
   const parsed = directCardEventSchema.safeParse(callback.body);
   if (!parsed.success || parsed.data.header.app_id !== config.appId) return;
-  const { operator, action } = parsed.data.event;
+  const data = directCardActionEvent.safeParse(parsed.data.event);
+  if (!data.success) return { kind: 'unsupported' as const };
+  const { operator, action } = data.data;
+  // The SDK marks operator.tenant_key optional. The authenticated event header
+  // identifies the tenant when the card callback omits the operator's copy.
+  const tenant = operator.tenant_key ?? parsed.data.header.tenant_key;
+  if (!tenant) return { kind: 'unsupported' as const };
   return {
     kind: 'reply' as const, ...action.value, feedback: action.form_value?.feedback,
-    operatorOpenId: operator.open_id, tenantKey: operator.tenant_key, eventId: parsed.data.header.event_id,
+    operatorOpenId: operator.open_id, tenantKey: tenant, eventId: parsed.data.header.event_id,
   };
 }
 
@@ -198,15 +223,9 @@ type DirectHandoffState = Pick<HandoffState, 'challenge' | 'operatorControls' | 
 type DirectChoice = { decision: z.infer<typeof directDecisions>; label: string };
 
 export function feishuDirectHandoffChoices(handoff: DirectHandoffState): DirectChoice[] {
-  if (handoff.challenge === 'manual-verification' || handoff.reply?.decision === 'blocked') return [];
-  const review = handoff.challenge === 'assertion-review';
-  const choices: DirectChoice[] = [{ decision: 'recheck', label: review ? '继续等' : '重新检查' }];
-  if (handoff.reply) return choices;
-  if (handoff.operatorControls) {
-    if (!review) choices.push({ decision: 'attested', label: '人工确认本步完成' });
-    choices.push({ decision: 'skipped', label: '跳过本步' }, { decision: 'stopped', label: '终止本条用例' });
-  } else if (!review) choices.push({ decision: 'blocked', label: '无法处理' });
-  return choices;
+  return handoffPresentation(handoff).choices.filter(
+    (choice): choice is DirectChoice => choice.decision !== 'confirmed',
+  );
 }
 
 type CardBehavior =
@@ -225,7 +244,7 @@ export function feishuHandoffAppCard(notice: FeishuHandoffNotice, adminUrl: stri
   admin.hash = 'handoff';
   const review = notice.challenge === 'assertion-review';
   const title = review ? '花火测试需要你确认复核结果' : notice.reminder ? '花火测试仍在等待人工处理' : '花火测试等待人工处理';
-  const content = handoffCardText(notice) + (review ? '\n复核后仍未匹配原断言。打开待办并选择继续等、跳过本步或终止本条用例。' : '');
+  const content = handoffCardText(notice);
   const button = (label: string, decision: 'recheck' | 'blocked'): CardElement => ({
     tag: 'button', text: { tag: 'plain_text', content: label }, type: decision === 'recheck' ? 'primary' : 'default',
     behaviors: [{ type: 'callback', value: { action: 'harness_handoff', requestId: notice.requestId, decision } }],
@@ -245,7 +264,7 @@ export function feishuHandoffAppCard(notice: FeishuHandoffNotice, adminUrl: stri
 }
 
 export function feishuDirectHandoffCard(
-  notice: FeishuHandoffNotice, adminUrl: string, controls?: DirectHandoffState, imageKey?: string,
+  notice: FeishuHandoffNotice, adminUrl: string, controls?: DirectHandoffState, imageKey?: string, details?: FeishuHandoffDetails,
 ) {
   const card = feishuHandoffAppCard(notice, adminUrl, true);
   const [summary, link] = card.body.elements;
@@ -254,34 +273,35 @@ export function feishuDirectHandoffCard(
     type: 'callback', value: { action: 'harness_private_handoff', requestId: notice.requestId, decision },
   });
   const choices = controls ? feishuDirectHandoffChoices(controls) : [];
-  const summaryText = choices.length && notice.challenge === 'assertion-review'
-    ? plainText(handoffCardText(notice) + '\n复核后仍未匹配原断言。') : summary.text;
-  const buttons = choices.map(({ decision, label }, index) => ({
-    tag: 'button', text: plainText(String.fromCharCode(65 + index) + ' · ' + label),
-    type: decision === 'recheck' ? 'primary' : decision === 'stopped' ? 'danger' : 'default',
+  const presentation = handoffPresentation(controls ?? { challenge: notice.challenge });
+  const buttons = choices.map(({ decision, label }) => ({
+    tag: 'button', text: plainText(label),
+    type: decision === 'stopped' ? 'danger' : 'default',
     behaviors: [callback(decision)],
     ...(['attested', 'skipped', 'stopped', 'blocked'].includes(decision) ? {
       confirm: { title: plainText(label), text: plainText('确定将此操作应用到当前测试待办？') },
     } : {}),
   }));
   // https://open.feishu.cn/document/feishu-cards/card-json-v2-components/containers/form-container
-  const feedback = {
+  const feedback = presentation.feedback && {
     tag: 'form', name: 'harness_feedback',
     elements: [
-      { tag: 'input', name: 'feedback', required: true, max_length: 400, placeholder: plainText('描述手机上的现象，勿填写密码或验证码') },
+      { tag: 'div', text: plainText(presentation.feedback.label + ' · ' + presentation.feedback.help) },
+      { tag: 'input', name: 'feedback', required: true, max_length: 400, placeholder: plainText(presentation.feedback.placeholder) },
       { tag: 'button', name: 'submit_feedback', form_action_type: 'submit', type: 'default',
         text: plainText('提交反馈'), behaviors: [callback('feedback')] },
     ],
   };
   return {
     ...card,
+    header: { ...card.header, title: plainText(notice.reminder ? '仍在等待 · ' + presentation.title : presentation.title) },
     config: { enable_forward: false },
     body: { elements: [
-      { ...summary, text: summaryText },
+      { ...summary, text: plainText(handoffCardText(notice, details)) },
       ...(imageKey ? [{ tag: 'img', img_key: imageKey, alt: plainText('本次复核截图'), preview: true }] : []),
+      { ...link, type: 'primary', text: plainText('打开测试待办') },
       ...buttons,
-      ...(choices.length ? [feedback] : []),
-      link,
+      ...(choices.length && feedback ? [feedback] : []),
     ] },
   };
 }

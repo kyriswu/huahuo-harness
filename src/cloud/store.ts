@@ -2233,18 +2233,25 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
   }
 
   private readObservationContext(requestId: string): FieldContext | null {
-    const row = this.db.prepare(`SELECT h.*, r.job_json, r.status
-      FROM harness_handoffs h JOIN harness_runs r ON r.run_id=h.run_id WHERE h.request_id=?`).get(requestId) as
-      (HandoffRow & Pick<RunRow, 'job_json' | 'status'>) | undefined;
+    const row = this.db.prepare(`SELECT h.*, r.job_json, r.status, d.name AS device_name,
+      json_extract(b.batch_json, '$.cases['||e.position||'].title') AS case_title
+      FROM harness_handoffs h JOIN harness_runs r ON r.run_id=h.run_id
+      LEFT JOIN harness_batch_entries e ON e.run_id=r.run_id LEFT JOIN harness_batches b ON b.batch_id=e.batch_id
+      LEFT JOIN harness_devices d ON d.hardware_hash=h.hardware_hash
+      WHERE h.request_id=?`).get(requestId) as
+      (HandoffRow & Pick<RunRow, 'job_json' | 'status'> & { case_title: string | null; device_name: string | null }) | undefined;
     if (!row) return null;
     const job = JSON.parse(row.job_json) as Job;
-    const step = job.steps.find(step => step.id === row.step_id);
+    const stepIndex = job.steps.findIndex(step => step.id === row.step_id);
+    const step = job.steps[stepIndex];
     if (!step) return null;
     const observations = this.db.prepare(`SELECT turn_id AS turnId, note, guidance, created_at AS createdAt
       FROM harness_handoff_observations WHERE request_id=? ORDER BY rowid`).all(requestId) as FieldObservation[];
     const active = row.state === 'waiting' && row.expires_at > this.now() && row.status === 'running'
       && (!row.reply_json || JSON.parse(row.reply_json).decision !== 'blocked');
-    return { request: this.operatorHandoff(row), active, observations, business: job.businessContext, step, prompt: row.prompt, events: this.recentRunEvents(row.run_id) };
+    return { request: this.operatorHandoff(row), active, observations, business: job.businessContext, step, prompt: row.prompt,
+      events: this.recentRunEvents(row.run_id), stepNumber: stepIndex + 1,
+      caseTitle: row.case_title ?? undefined, deviceName: row.device_name ?? undefined };
   }
 
   handoffObservationContext(requestId: string) {

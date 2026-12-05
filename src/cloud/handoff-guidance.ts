@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { BusinessContext, HandoffState, JobEvent, JobStep } from '../shared/protocol.js';
 import { modelBusinessContext, modelSafeText } from './model-context.js';
 import type { CaseNotes } from './agent-memory.js';
+import { locatorDisplayText } from './chat-case-document.js';
 
 export type FieldObservation = { turnId: string; note: string; guidance: string; createdAt: number };
 export type FieldContext = {
@@ -16,6 +17,9 @@ export type FieldContext = {
   events: JobEvent[];
   observations: FieldObservation[];
   active: boolean;
+  caseTitle?: string;
+  deviceName?: string;
+  stepNumber?: number;
   agentNotes?: CaseNotes;
   operatorObservations?: string[];
 };
@@ -34,9 +38,13 @@ export function observationBrief(context: FieldContext) {
   const outcomes = { same: '应用进程仍在运行', restarted: '应用进程已重新启动', crashed: '记录到应用崩溃', unknown: '应用进程状态未能确认' };
   const labels = { started: '已开始执行', step: '已记录步骤结果', recovery: '已记录一次恢复操作', warning: '已记录一条运行告警', preparation: '正在准备测试' };
   const step = context.step;
-  const completion = step.action === 'handoff' ? step.completionDescription :
+  const resultLocator = step.action === 'tap' || step.action === 'typeText' ? step.after : step.target;
+  const label = resultLocator && locatorDisplayText(resultLocator);
+  const visible = label && '页面显示「' + label + '」。';
+  const completion = step.action === 'handoff' ? step.completionDescription || visible :
     step.action === 'assertText' ? '原步骤指定的控件显示预期文字。' :
-    step.action === 'tap' ? step.manualVerification ?? 'Runner 核对原点击步骤的现场和预期结果。' : '原步骤指定的控件可见。';
+    step.action === 'tap' ? step.manualVerification || visible || 'Runner 核对原点击步骤的现场和预期结果。'
+      : visible || '原步骤指定的控件可见。';
   return {
     ...(context.business?.goal && { goal: cleanFieldText(context.business.goal) }),
     ...(context.business?.passCondition && { passCondition: cleanFieldText(context.business.passCondition) }),

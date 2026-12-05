@@ -128,7 +128,9 @@ Admin 支持 Markdown 标题、编号列表、普通段落和结构化 JSON。�
 
 需要把人工待办私聊发给批次发起人时，设置 `HARNESS_FEISHU_LOGIN_APP_ID` 为 `huahuo-auth` 实际使用的飞书应用 ID。可用 `HARNESS_FEISHU_DIRECT_APP_SECRET` 单独配置该应用的密钥，私聊卡片链接使用 `HARNESS_ADMIN_ORIGIN`。当通知与登录共用一个应用时，也可沿用 `HARNESS_FEISHU_APP_ID`、`HARNESS_FEISHU_APP_SECRET` 和 `HARNESS_FEISHU_ADMIN_URL`。发起人须处于机器人的可用范围内。升级前的批次和用服务令牌创建的批次沿用群通知渠道。
 
-断言复核仍不一致时，也会私聊该批次的飞书发起人。卡片的「查看并确认」打开原待办，发起人可以继续等、跳过本步或终止本条用例。
+私聊卡片展示当前情况、需要执行的操作和完成条件。「打开测试待办」直接定位对应步骤，使用原有后台权限。断言复核已经保存截图且开启私聊图片时，卡片会附上截图。群卡片展示处理类型及入口，详细步骤在后台查看。
+
+开启私聊卡片原生按钮时，在发卡应用的「事件与回调 → 回调配置」选择「将回调发送至开发者服务器」，订阅 `card.action.trigger`，请求地址填写 `https://harness.hzkeyouxiang.cn/api/harness/v1/integrations/feishu/direct-handoff` 或对应环境的 HTTPS 地址。飞书验证请求地址通过后还需发布应用版本。发布后在飞书里点一次「请 Runner 复查」，以实际收到的回执验收。
 
 团队测试环境可在 `Test Harness release` 工作流中选择 `enable_feishu_direct`。工作流先检查测试集群到飞书的 HTTPS 连接，再引用统一登录的应用密钥并核验飞书应用令牌。
 

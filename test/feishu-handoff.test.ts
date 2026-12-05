@@ -261,5 +261,5 @@ test('a rejected Feishu review image leaves the decision and feedback card usabl
   assert.equal(requests[0].uuid, requests[1].uuid);
   assert.match(requests[0].content, /img_v3_fixture/);
   assert.doesNotMatch(requests[1].content, /img_v3_fixture/);
-  assert.match(requests[1].content, /A · 继续等.*提交反馈.*查看并确认/);
+  assert.match(requests[1].content, /打开测试待办.*继续等待复核.*补充现场情况.*提交反馈/);
 });
