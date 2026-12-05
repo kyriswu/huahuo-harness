@@ -224,6 +224,19 @@ func (p *handoffProgress) check(ctx context.Context, e Executor, s Session, j *J
 	if layout == nil {
 		return nil
 	}
+	if end && j.HandoffViewRevision > 0 {
+		// An operator's recheck can arrive before the action is complete.
+		// Keep observing the same step until there is proof or its deadline.
+		*p = handoffProgress{
+			next:       time.UnixMilli(j.HandoffUntil),
+			documentID: p.documentID,
+			scrolls:    p.scrolls,
+		}
+		if err := mark(false, now); err != nil {
+			return err
+		}
+		return e.append(j, "recovery", step.ID, "还没看到完成标志，继续等待。", false)
+	}
 	verifying := !p.first.IsZero()
 	if err := mark(verifying, now); err != nil {
 		return err

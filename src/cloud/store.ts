@@ -372,6 +372,7 @@ function monitoringHint(message: string) {
 }
 const partialHandoffHint = '已进入另一页面，页面上仍有输入控件。请查看当前步骤还需要完成什么。';
 const originalHandoffHint = '已回到人工操作开始时的页面。';
+const waitingAfterRecheckHint = '还没看到完成标志，继续等待。';
 const explicitOverlayCleared = '刚才的授权或验证提示已消失，继续核对原操作。';
 
 const overlayEventMessages = JSON.stringify([...explicitOverlayHints, explicitOverlayCleared]);
@@ -2317,7 +2318,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         }
         const latest = !handoff.challenge && this.db.prepare(events +
           ' AND (hint IN (SELECT value FROM json_each(?)) OR hint LIKE ? OR hint LIKE ?) ORDER BY sequence DESC LIMIT 1')
-          .get(row.run_id, row.step_id, JSON.stringify([explicitOverlayCleared, ...monitoringHints, partialHandoffHint, originalHandoffHint]),
+          .get(row.run_id, row.step_id, JSON.stringify([explicitOverlayCleared, ...monitoringHints, partialHandoffHint, originalHandoffHint, waitingAfterRecheckHint]),
             ...monitoringHints.map(hint => hint + ' 当前%')) as { hint: string } | undefined;
         if (latest && latest.hint !== explicitOverlayCleared && latest.hint !== originalHandoffHint) {
           return { ...handoff, prompt: latest.hint, guidance: handoff.prompt, ...(monitoringHint(latest.hint) ? {monitoring:true} : {}) };

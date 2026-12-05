@@ -70,6 +70,14 @@ test('home shows a blocking overlay on the original handoff and restores the sig
   assert.equal(store.listHandoffs()[0]?.prompt, microphone);
   assert.equal(event(10, '刚才的授权或验证提示已消失，继续核对原操作。'), true);
   assert.deepEqual(store.listHandoffs()[0], original);
+  assert.equal(store.requestHandoffRecheck(original.requestId, 'recheck-once')?.accepted, true);
+  const rechecked = open();
+  assert.equal(event(11, verifying), true);
+  assert.equal(store.listHandoffs()[0]?.monitoring, true);
+  const waiting = '还没看到完成标志，继续等待。';
+  assert.equal(event(12, waiting), true);
+  assert.deepEqual(store.listHandoffs()[0], { ...rechecked, prompt: waiting, guidance: step.prompt });
+  assert.deepEqual(open(), rechecked);
 });
 
 test('step evidence keeps actual receipts scoped to this run and future steps as plans', t => {

@@ -168,3 +168,73 @@ func TestChangedHandoffRechecksOriginalCondition(t *testing.T) {
 		})
 	}
 }
+
+func TestOperatorRecheckKeepsSelectionHandoffOpen(t *testing.T) {
+	for _, confirmSelection := range []bool{true, false} {
+		name := "wait until original deadline"
+		if confirmSelection {
+			name = "late selection resumes and adds once"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				selectPhoto := step("selection", "handoff")
+				selectPhoto.WaitMs = 90_000
+				selectPhoto.CompletionDescription = "已选一张照片"
+				add := step("add", "tap")
+				add.After = &protocol.Locator{Using: "id", Value: "detail"}
+				j := journal(selectPhoto, add)
+				phone := &progressPhone{}
+				phone.foreground = fixtureApp
+				phone.state = map[string]string{"add": "添加"}
+				phone.layout = HandoffLayout{Marks: []string{"album", "zero-selected"}}
+				phone.tap = func(context.Context, string) error {
+					phone.state["detail"] = "图片笔记"
+					return nil
+				}
+				start := time.Now()
+				var expiresAt int64
+				observes := 0
+				ex := Executor{Store: recoveryStore(t), Handoff: func(_ context.Context, stepID, mode string) (protocol.Handoff, int64, error) {
+					if stepID != "selection" || j.Checkpoint != 0 {
+						t.Fatalf("handoff moved before selection was verified: %s at %d", stepID, j.Checkpoint)
+					}
+					h, now := challengeReceipt(&j, mode)
+					if expiresAt == 0 {
+						expiresAt = h.ExpiresAt
+					}
+					if h.ExpiresAt != expiresAt {
+						t.Fatal("recheck changed the original deadline")
+					}
+					elapsed := time.Since(start)
+					if elapsed >= 5*time.Second {
+						h.RecheckRevision = 1
+					}
+					if elapsed >= 40*time.Second {
+						phone.layout.Marks = []string{"album", "zero-selected", "scroll-indicator"}
+					}
+					if confirmSelection && elapsed >= 65*time.Second {
+						phone.state["selection"] = "已选一张照片"
+					}
+					if mode == "observe" {
+						observes++
+						if j.HandoffID != h.RequestID || !confirmSelection || elapsed < 65*time.Second {
+							t.Fatal("completion was reported before a valid selection")
+						}
+					}
+					return h, now, nil
+				}}
+				result, err := ex.Execute(t.Context(), phone, &j)
+				if err != nil || result == nil {
+					t.Fatalf("result=%+v err=%v", result, err)
+				}
+				if confirmSelection {
+					if result.Verdict != "passed" || j.Checkpoint != 2 || observes != 1 || len(phone.taps) != 1 {
+						t.Fatalf("result=%+v checkpoint=%d observes=%d taps=%v", result, j.Checkpoint, observes, phone.taps)
+					}
+				} else if result.Verdict != "blocked" || time.Since(start) < 90*time.Second || observes != 0 || len(phone.taps) != 0 {
+					t.Fatalf("result=%+v elapsed=%s observes=%d taps=%v", result, time.Since(start), observes, phone.taps)
+				}
+			})
+		})
+	}
+}
