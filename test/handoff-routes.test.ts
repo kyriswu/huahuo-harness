@@ -332,10 +332,10 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   });
   const challenge = signedCallback({ type: 'url_verification', challenge: 'direct-fixture', token: 'fixture-direct-token' }, directEncryptKey);
   assert.deepEqual(await (await directCallback(challenge, {})).json(), { challenge: 'direct-fixture' });
-  const press = (eventId: string, value: object, options: { note?: string; openId?: string; tenant?: string; app?: string; headerTenant?: string; omitOperatorTenant?: boolean; timestamp?: string; nonce?: string } = {}) =>
+  const press = (eventId: string, value: object, options: { note?: string; openId?: string; tenant?: string; app?: string; headerTenant?: string; omitOperatorTenant?: boolean; timestamp?: string; nonce?: string; eventTime?: string } = {}) =>
     signedCallback({
       schema: '2.0',
-      header: { app_id: options.app ?? appId, event_type: 'card.action.trigger', event_id: eventId, tenant_key: options.headerTenant },
+      header: { app_id: options.app ?? appId, event_type: 'card.action.trigger', event_id: eventId, tenant_key: options.headerTenant, create_time: options.eventTime },
       event: {
         operator: { open_id: options.openId ?? 'ou_review_operator', tenant_key: options.omitOperatorTenant ? undefined : options.tenant ?? 'fixture-team' },
         action: { tag: 'button', value, ...(options.note === undefined ? {} : { form_value: { feedback: options.note } }) },
@@ -354,6 +354,13 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   const recheckValue = value('再检查一次');
   const expired = press('expired-recheck', recheckValue, { timestamp: String(Date.now() - 360_000) });
   assert.equal((await directCallback(expired)).status, 403);
+  const wireTimestamp = '2026-12-05 20:52:00.099538128 +0800 CST m=+123456.789012345';
+  const freshMicros = String(Date.now() * 1_000);
+  const staleMicros = String((Date.now() - 360_000) * 1_000);
+  for (const eventTime of [undefined, 'invalid-time', staleMicros]) {
+    const stale = press('stale-event', recheckValue, { timestamp: wireTimestamp, eventTime });
+    assert.equal((await directCallback(stale)).status, 403);
+  }
   const callbackWarnings: unknown[] = [];
   const warnings = t.mock.method(console, 'warn', (message: unknown) => callbackWarnings.push(message));
   assert.equal((await directCallback(feedbackEvent, {})).status, 403);
@@ -382,7 +389,7 @@ test('the authenticated Admin and Feishu callback store on the same request, and
   for (let retry = 0; retry < 2; retry++) {
     assert.equal((await (await directCallback(feedbackEvent)).json()).toast.type, 'success');
     assert.equal((await (await directCallback(press('private-recheck', recheckValue, {
-      omitOperatorTenant: true, headerTenant: 'fixture-team', timestamp: String(Date.now()),
+      omitOperatorTenant: true, headerTenant: 'fixture-team', timestamp: wireTimestamp, eventTime: freshMicros,
     }))).json()).toast.type, 'success');
   }
   const fetched = await app.request(url('/handoffs/' + reviewHandoff.requestId + '/observations'), {

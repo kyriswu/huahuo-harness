@@ -148,7 +148,14 @@ const cardEventSchema = z.object({
 
 type CallbackRejection =
   'invalid-signature-headers' | 'expired-signature' | 'signature-mismatch' | 'invalid-encrypted-envelope'
-  | 'decryption-failed' | 'challenge-token-mismatch' | 'missing-signature' | 'invalid-event-header' | 'wrong-app';
+  | 'decryption-failed' | 'challenge-token-mismatch' | 'missing-signature' | 'invalid-event-header' | 'invalid-event-time' | 'wrong-app';
+
+const callbackMaxAgeMs = 300_000;
+
+function callbackTimeMs(value: string | undefined) {
+  if (!value || !/^(?:\d{10}|\d{13}|\d{16})$/.test(value)) return;
+  return Number(value) * 10 ** (13 - value.length);
+}
 
 function readFeishuCallback(config: FeishuCallbackKeys, headers: Headers, rawBody: string, now: number,
   report?: (stage: CallbackRejection) => void) {
@@ -157,12 +164,12 @@ function readFeishuCallback(config: FeishuCallbackKeys, headers: Headers, rawBod
   const nonce = headers.get('x-lark-request-nonce') || '';
   const signature = headers.get('x-lark-signature') || '';
   const signed = Boolean(timestamp || nonce || signature);
+  const sentAt = callbackTimeMs(timestamp);
   if (signed) {
-    if (!/^(?:\d{10}|\d{13})$/.test(timestamp) || !/^[\x21-\x7e]{1,512}$/.test(nonce) || !/^[a-f0-9]{64}$/i.test(signature)) {
+    if (!/^[\x20-\x7e]{1,512}$/.test(timestamp) || !/^[\x21-\x7e]{1,512}$/.test(nonce) || !/^[a-f0-9]{64}$/i.test(signature)) {
       return reject('invalid-signature-headers');
     }
-    const sentAt = Number(timestamp) * (timestamp.length === 10 ? 1_000 : 1);
-    if (Math.abs(now - sentAt) > 300_000) return reject('expired-signature');
+    if (sentAt !== undefined && Math.abs(now - sentAt) > callbackMaxAgeMs) return reject('expired-signature');
     const digest = createHash('sha256').update(timestamp + nonce + config.encryptKey).update(rawBody).digest();
     if (!timingSafeEqual(Buffer.from(signature, 'hex'), digest)) return reject('signature-mismatch');
   }
@@ -186,12 +193,13 @@ function readFeishuCallback(config: FeishuCallbackKeys, headers: Headers, rawBod
     return timingSafeEqual(createHash('sha256').update(challenge.data.token).digest(), createHash('sha256').update(config.verificationToken).digest())
       ? { kind: 'challenge' as const, challenge: challenge.data.challenge } : reject('challenge-token-mismatch');
   }
-  return signed ? { kind: 'event' as const, body } : reject('missing-signature');
+  return signed ? { kind: 'event' as const, body, sentAt } : reject('missing-signature');
 }
 
 export function verifyFeishuHandoffCallback(config: FeishuCallbackConfig, headers: Headers, rawBody: string, now = Date.now()) {
   const callback = readFeishuCallback(config, headers, rawBody, now);
   if (!callback || callback.kind === 'challenge') return callback;
+  if (callback.sentAt === undefined) return;
   const parsed = cardEventSchema.safeParse(callback.body);
   if (!parsed.success || parsed.data.header.app_id !== config.appId || !config.operators.has(parsed.data.event.operator.open_id)) return;
   const { requestId, decision } = parsed.data.event.action.value;
@@ -207,7 +215,7 @@ const directAction = z.strictObject({
 const tenantKey = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const directCardEventSchema = z.object({
   schema: z.literal('2.0'),
-  header: cardEventHeader.extend({ tenant_key: tenantKey.nullish() }),
+  header: cardEventHeader.extend({ tenant_key: tenantKey.nullish(), create_time: z.string().optional() }),
   event: z.unknown(),
 });
 const directCardActionEvent = z.object({
@@ -222,6 +230,13 @@ export function verifyFeishuDirectHandoffCallback(config: FeishuCallbackKeys, he
   const parsed = directCardEventSchema.safeParse(callback.body);
   if (!parsed.success) { report?.('invalid-event-header'); return; }
   if (parsed.data.header.app_id !== config.appId) { report?.('wrong-app'); return; }
+  // Feishu signs the exact timestamp header as text. Card v2 also includes a
+  // signed create_time in microseconds, which keeps the replay window enforced
+  // when the transport timestamp is not a numeric epoch.
+  const { create_time: created } = parsed.data.header;
+  const eventTime = created === undefined ? callback.sentAt : callbackTimeMs(created);
+  if (eventTime === undefined) { report?.('invalid-event-time'); return; }
+  if (Math.abs(now - eventTime) > callbackMaxAgeMs) { report?.('expired-signature'); return; }
   const data = directCardActionEvent.safeParse(parsed.data.event);
   if (!data.success) return { kind: 'unsupported' as const };
   const { operator, action } = data.data;
