@@ -726,6 +726,12 @@ func (session iosSession) Tap(ctx context.Context, ref string) error {
 	return mapIOSError(session.Session.Tap(ctx, ref))
 }
 
+// The existing verified-tap hook also accepts a nil focus observer. XCTest
+// checks the ordinary postcondition after the single tap.
+func (session iosSession) TapWithFocusReceipt(ctx context.Context, ref string, _ protocol.Locator) (func(context.Context) bool, error) {
+	return nil, mapIOSError(session.Session.TapButton(ctx, ref))
+}
+
 func (session iosSession) Find(ctx context.Context, target protocol.Locator) ([]runner.Element, error) {
 	return session.find(ctx, target, false)
 }

@@ -37,9 +37,9 @@ static BOOL HHRouteAllowed(NSString *method, NSString *path)
   if ([method isEqual:@"GET"] && [@[@"wda/activeAppInfo", @"wda/locked", @"wda/alert/buttons", @"alert/text", @"source?format=xml", @"screenshot", @"rotation", @"wda/screen", @"wda/screens", @"window/rect"] containsObject:tail]) return YES;
   if ([method isEqual:@"POST"] && [@[@"wda/apps/activate", @"wda/apps/launch", @"wda/apps/state", @"alert/accept", @"appium/settings", @"element", @"elements"] containsObject:tail]) return YES;
   if ([method isEqual:@"POST"] && parts.count == 7 && [parts[3] isEqual:@"wda"] && [parts[4] isEqual:@"element"] &&
-      HHMatches(parts[5], @"^[A-Za-z0-9_-]{1,128}$") && [parts[6] isEqual:@"dragfromtoforduration"]) return YES;
+      HHMatches(parts[5], @"^[A-Za-z0-9_-]{1,128}$") && [@[@"dragfromtoforduration", @"tap"] containsObject:parts[6]]) return YES;
   if (parts.count != 6 || ![parts[3] isEqual:@"element"] || !HHMatches(parts[4], @"^[A-Za-z0-9_-]{1,128}$")) return NO;
-  return ([method isEqual:@"GET"] && [@[@"text", @"displayed", @"name", @"rect"] containsObject:parts[5]]) ||
+  return ([method isEqual:@"GET"] && [@[@"text", @"displayed", @"name", @"rect", @"screenshot"] containsObject:parts[5]]) ||
          ([method isEqual:@"POST"] && [@[@"click", @"value", @"elements"] containsObject:parts[5]]);
 }
 
@@ -58,7 +58,7 @@ static BOOL HHRouteAllowed(NSString *method, NSString *path)
 
   // XCTest runs one test host per bundle. Its previous process may have been
   // disconnected without a teardown. Never consume a previous generation's work.
-  NSDictionary *marker = @{@"version":@1, @"channel":generation};
+  NSDictionary *marker = @{@"version":@1, @"channel":generation, @"buttonCropTap":@YES};
   NSData *encoded = [NSJSONSerialization dataWithJSONObject:marker options:0 error:NULL];
   if (![encoded writeToURL:[self.root URLByAppendingPathComponent:@"active.json"]
                     options:NSDataWritingAtomic | NSDataWritingFileProtectionComplete error:NULL]) return;

@@ -41,7 +41,7 @@ func describedFocusNode(nodes []Node, app, label string) (Node, bool) {
 func (s *Session) TapWithFocusReceipt(ctx context.Context, app string, target, after Locator) (func(context.Context) bool, error) {
 	label := focusDescription(after)
 	if label == "" || NeedsExtendedUI(target) {
-		return nil, s.TapTarget(ctx, app, target)
+		return nil, s.tapVerifiedTarget(ctx, app, target)
 	}
 	nodes, err := s.Hierarchy(ctx, app)
 	if err != nil {

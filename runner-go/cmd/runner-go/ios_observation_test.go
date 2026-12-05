@@ -33,6 +33,8 @@ func TestIOSMissingRequiresReadableContentAndDisconnectedTapResumes(t *testing.T
 					fmt.Fprint(w, `{"value":{"ready":true,"os":{"name":"iOS"},"build":{"productBundleIdentifier":"example.wda"}}}`)
 				case path == "/session":
 					fmt.Fprint(w, `{"value":{"sessionId":"audit"}}`)
+				case path == "/session/audit/element/ui-element/rect":
+					fmt.Fprint(w, `{"value":{"x":24,"y":52,"width":60,"height":36}}`)
 				case strings.HasSuffix(path, "/activeAppInfo"):
 					fmt.Fprint(w, `{"value":{"bundleId":"com.example.app"}}`)
 				case strings.HasSuffix(path, "/alert/text"):

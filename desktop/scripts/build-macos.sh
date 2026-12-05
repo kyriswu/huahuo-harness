@@ -110,6 +110,17 @@ mkdir -p "$bundle/Resources/uiautomator2"
 install -m 0644 "$1" "$bundle/Resources/uiautomator2/server.apk"
 install -m 0644 "$uia2/apks/appium-uiautomator2-server-debug-androidTest.apk" "$bundle/Resources/uiautomator2/server-test.apk"
 install -m 0644 "$uia2/LICENSE" "$bundle/Resources/uiautomator2/LICENSE"
+# The optional, signed device-specific iOS helper is a plain resource. It
+# is never installed on an iPhone by the Mac package or updater.
+paired_wda=${HARNESS_MAC_PREVIEW_PAIRED_WDA_ZIP:-}
+if [ -n "$paired_wda" ]; then
+  if [ -n "${HARNESS_DESKTOP_APP_SIGN_IDENTITY:-}" ] || [ -n "${HARNESS_DESKTOP_PKG_SIGN_IDENTITY:-}" ] ||
+      [ ! -f "$paired_wda" ] || ! /usr/bin/unzip -tq "$paired_wda" >/dev/null; then
+    printf '%s\n' 'Provide an intact signed iOS helper archive for the team preview.' >&2
+    exit 2
+  fi
+  install -m 0644 "$paired_wda" "$bundle/Resources/HarnessPairedWDA.zip"
+fi
 sed "s/BUILD_VERSION/$version/g" "$desktop/scripts/Info.plist" > "$bundle/Info.plist"
 if [ -z "${HARNESS_DESKTOP_APP_SIGN_IDENTITY:-}" ] && [ -z "${HARNESS_DESKTOP_PKG_SIGN_IDENTITY:-}" ]; then
   plutil -insert HHInternalPreview -bool YES "$bundle/Info.plist"

@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net/http"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,6 +25,7 @@ const wdaContainerRoot = "Library/Caches/HarnessWDA/"
 const pairedRequestLimit = 1 << 20
 
 var wdaChannelID = regexp.MustCompile("^[0-9a-f]{32}$")
+var errButtonCropUnsupported = errors.New("paired WDA does not support element-local button taps")
 var wdaSourceRoute = regexp.MustCompile(`^/session/[A-Za-z0-9_.:-]{1,128}/source$`)
 var errAFCIOTimeout = fmt.Errorf("配对文件服务未在规定时间内响应：%w", context.DeadlineExceeded)
 var ErrWDABridgeMissing = errors.New("尚未找到签名测试助手的 Wi-Fi 通道。请核对该助手已启动，并使用支持配对读窗的签名版本")
@@ -220,11 +222,17 @@ func pairedWDARequest(ctx context.Context, c wdaContainer, r *http.Request) (*ht
 		return nil, err
 	}
 	var channel struct {
-		Version int
-		Channel string
+		Version       int
+		Channel       string
+		ButtonCropTap bool
 	}
 	if json.Unmarshal(raw, &channel) != nil || channel.Version != 1 || !wdaChannelID.MatchString(channel.Channel) {
 		return nil, ErrWDABridgeMissing
+	}
+	// An older paired helper silently drops unknown routes. Query capability
+	// before committing the optional element screenshot or an offset gesture.
+	if !channel.ButtonCropTap && (strings.Contains(r.URL.Path, "/element/") && (strings.HasSuffix(r.URL.Path, "/screenshot") || strings.HasSuffix(r.URL.Path, "/tap"))) {
+		return nil, errButtonCropUnsupported
 	}
 	deadline, ok := ctx.Deadline()
 	if !ok || time.Until(deadline) > 12*time.Second {

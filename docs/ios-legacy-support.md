@@ -22,6 +22,8 @@ node scripts/prepare-paired-wda.mjs /path/to/WebDriverAgent /path/to/prepared-We
 
 打开新目录中的 `WebDriverAgent.xcodeproj`，沿用团队签名，构建包含目标 iOS 版本的 `WebDriverAgentRunner`。按既有安装流程校验真机授权和签名，把签好的助手安装到目标设备，在 Runner 设置中填写该助手的实际 `.xctrunner` Bundle ID。普通 WDA 可以继续走 USB；首次启用上述无线恢复路径需要使用包含配对通道的构建。业务 App 无需重新安装。
 
+团队 Mac Runner 0.1.83 预览包内附签名助手 build 2。安装 Mac Runner 后，在访达对应用选择「显示包内容」，解压 `Contents/Resources/HarnessPairedWDA.zip`。在安装到手机前，用 `scripts/check-ios-wda-signing.py --app <助手路径> --udid <设备 UDID> --team <Team ID>` 核对描述文件。描述文件未覆盖该设备时，由构建维护人从同版源码按团队流程签名。已有旧版无线助手仍可读窗，要使用按钮内部定位，请更新到含该能力的助手。
+
 恢复时，后台首先显示设备已连接、等待目标 App 窗口。Runner 确认当前连接能读到原目标 App 的可见窗口后，才允许同一运行从断点继续。窗口未读到时保留当前步骤，最长等待五分钟；已有的人工操作期限更早时，以较早的期限为准。
 
 ## 依据
