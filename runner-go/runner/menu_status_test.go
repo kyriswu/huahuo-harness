@@ -39,6 +39,14 @@ func TestMenuFollowsRealCheckpointsAndOnlyAlertsWhenNeeded(t *testing.T) {
 		t.Fatal("missing current step")
 	}
 	j.HandoffUntil = 1
+	j.Assignment.Job.Steps[1].Action, j.Assignment.Job.Steps[1].VerifyAction = "handoff", true
+	j.HandoffActionEvidence = "before-open"
+	m.journal(&j)
+	expect("working", "2/5", "执行")
+	j.HandoffActionEvidence = "start"
+	m.journal(&j)
+	expect("working", "2/5", "执行")
+	j.HandoffID = "6fa3159b-7624-4727-bdab-20cbf1900474"
 	m.journal(&j)
 	expect("human", "!", "人工")
 	j.HandoffUntil = 0

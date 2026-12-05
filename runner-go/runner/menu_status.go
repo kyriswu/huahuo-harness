@@ -116,6 +116,10 @@ func (m *MenuMonitor) journal(j *Journal) {
 	}
 	if j.Checkpoint < t.total {
 		step := job.Steps[j.Checkpoint]
+		// Action verification must sample the phone before the operator is prompted.
+		if step.Action == "handoff" && step.VerifyAction && j.HandoffID == "" {
+			t.waiting = false
+		}
 		t.step = step.ID
 		if t.waiting {
 			t.instruction = strings.TrimSpace(step.Prompt)
