@@ -179,6 +179,12 @@ export function caseReportEvidence(entry: BatchRecord['cases'][number]) {
         const observed = event.completionSource === 'observed-transition';
         if (!observed) unverifiedAction = true;
         details.push({ label: '本次操作', value: observed ? '已核实用例约定的起点和完成状态。' : '仅核实了完成状态，本次操作经过未能核实。' });
+        const origin = entry.case.steps[index - 1];
+        if (observed && (origin?.action === 'assertText' || origin?.action === 'assertVisible')) {
+          const before = stepExpectation(origin, undefined, true);
+          const after = stepExpectation(step, undefined, true);
+          details.push({ label: '手机上的变化', value: `交接前已核实${before}，接回后已核实${after}。` });
+        }
       }
       if (step.completionDescription) details.push({ label: '约定完成标志', value: step.completionDescription });
     }

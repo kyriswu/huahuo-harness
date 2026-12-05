@@ -111,7 +111,10 @@ func numberedTabs(nodes []Node) (map[string]Node, string) {
 // An unselected entrance, ambiguous plain text, or a custom locator cannot
 // establish this fallback.
 func SelectedFlutterTabCaption(nodes []Node, app string, locator Locator) string {
-	label := exactUniqueLabelXPath(locator)
+	label, unique := exactLabelXPath(locator)
+	if !unique {
+		label = ""
+	}
 	if locator.Using == "-android uiautomator" {
 		label = exactDualLabel(locator.Value)
 	}

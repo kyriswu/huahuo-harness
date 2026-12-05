@@ -347,11 +347,11 @@ func exactDualLabel(selector string) string {
 	return ""
 }
 
-// The Chinese planner emits this exact XPath for a unique text or content
-// description. Keep other predicates on the extended interpreter.
-func exactUniqueLabelXPath(locator Locator) string {
+// Recognize the exact label XPath emitted by the planner, with or without
+// its one-match guard. Keep all other predicates on the extended interpreter.
+func exactLabelXPath(locator Locator) (string, bool) {
 	if locator.Using != "xpath" {
-		return ""
+		return "", false
 	}
 	for _, quote := range []string{"'", `"`} {
 		rest, _ := strings.CutPrefix(locator.Value, "//*[@text="+quote)
@@ -361,11 +361,14 @@ func exactUniqueLabelXPath(locator Locator) string {
 		}
 		literal := quote + label + quote
 		selector := "//*[@text=" + literal + " or @content-desc=" + literal + "]"
+		if locator.Value == selector {
+			return label, false
+		}
 		if locator.Value == selector+"[count("+selector+")=1]" {
-			return label
+			return label, true
 		}
 	}
-	return ""
+	return "", false
 }
 
 func matchUniqueLabel(nodes []Node, appID, label string) ([]Node, error) {
@@ -445,14 +448,19 @@ func matchVisibleNodes(nodes []Node, appID string, locator Locator) ([]Node, err
 		}
 		return nil, nil
 	}
-	if label := exactUniqueLabelXPath(locator); label != "" {
-		return matchUniqueLabel(nodes, appID, label)
+	xpathLabel, unique := exactLabelXPath(locator)
+	if unique {
+		return matchUniqueLabel(nodes, appID, xpathLabel)
 	}
 	var matches []Node
 	var match func(Node) bool
 	var instance int = -1
 	var label string
 	switch locator.Using {
+	case "xpath":
+		if xpathLabel != "" {
+			match = func(n Node) bool { return hasLabel(n, xpathLabel) }
+		}
 	case "id":
 		match = func(n Node) bool { return n.ResourceID == locator.Value || n.ResourceID == appID+":id/"+locator.Value }
 	case "accessibility id":

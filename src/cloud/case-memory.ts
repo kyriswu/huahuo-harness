@@ -20,6 +20,7 @@ function proofKey(job: Job, batchId: string | null, step: HandoffStep) {
   if (step.verifyAction) {
     const start = job.steps[job.steps.findIndex(s => s.id === step.id) - 1];
     proof.push('observed-transition', step.prompt, start?.action === 'assertText' ? start.expectedText : null);
+    if (start && (start.target.using !== step.target.using || start.target.value !== step.target.value)) proof.push(start.target);
   }
   return createHash('sha256').update(JSON.stringify(proof)).digest('hex');
 }

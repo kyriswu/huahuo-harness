@@ -70,7 +70,8 @@ func (s *Session) helperOwner(app, run string) string {
 var uiReference = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,100}$`)
 
 func NeedsExtendedUI(l Locator) bool {
-	return (l.Using == "xpath" && focusedInputPosition(l) == 0 && exactUniqueLabelXPath(l) == "" && focusDescription(l) == "") ||
+	label, _ := exactLabelXPath(l)
+	return (l.Using == "xpath" && focusedInputPosition(l) == 0 && label == "" && focusDescription(l) == "") ||
 		(l.Using == "-android uiautomator" && exactDualLabel(l.Value) == "" && !inputInstance.MatchString(l.Value))
 }
 

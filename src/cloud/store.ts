@@ -11,7 +11,7 @@ import type { FieldContext, FieldObservation } from './handoff-guidance.js';
 import type { FeishuNotificationRecipient } from './feishu-login.js';
 import type {
   Batch, CheckpointRequest, DeviceReport, HandoffMode, HandoffReply, HandoffReplySource, HandoffState, HumanChallenge,
-  Job, JobEvent, JobResult, Platform, RunnerBuildScope, RunnerDiagnostic, VersionConfig,
+  Job, JobEvent, JobResult, JobStep, Locator, Platform, RunnerBuildScope, RunnerDiagnostic, VersionConfig,
 } from '../shared/protocol.js';
 
 import { initializePhoneObservations, invalidateWindowObservations, recordPhoneObservations, type PhoneObservation } from './phone-observations.js';
@@ -327,6 +327,22 @@ function matchesHandoffObservation(row: HandoffRow | undefined, proof: NonNullab
   return !!row && row.request_id === proof.requestId && row.opened_at !== null && Number.isSafeInteger(proof.observedAt)
     && proof.observedAt >= row.opened_at && proof.observedAt < row.expires_at && proof.observedAt <= now
     && (row.state === 'waiting' || row.state === 'expired' || (row.state === 'completed' && row.resolved_at === proof.observedAt));
+}
+
+function declaresHandoffTransition(start: JobStep | undefined, end: JobStep) {
+  if (end.action !== 'handoff' || !end.verifyAction || (start?.action !== 'assertVisible' && start?.action !== 'assertText')) return false;
+  if (start.target.using === end.target.using && start.target.value === end.target.value) {
+    return (end.target.using === 'id' || end.target.using === 'accessibility id') && start.action === 'assertText'
+      && !!end.expectedText && start.expectedText !== end.expectedText;
+  }
+  // A unique-count XPath and its unwrapped variant identify the same marker.
+  const marker = (target: Locator) => {
+    if (target.using === 'id') return 'id:' + target.value;
+    const label = locatorDisplayText(target);
+    return label && 'label:' + label;
+  };
+  const origin = marker(start.target), destination = marker(end.target);
+  return !!origin && !!destination && origin !== destination;
 }
 
 // Go Runner recovery events update the existing picker request, including on older wire versions.
@@ -2411,12 +2427,14 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
               AND challenge='manual-verification' AND json_extract(reply_json,'$.decision')='confirmed'`).get(runId, step.id)) return false;
         } else if (event.completionSource === 'observed-transition') {
           const start = job.steps[index - 1];
-          if (step.action !== 'handoff' || !step.verifyAction || !step.expectedText || start?.action !== 'assertText' ||
-              (step.target.using !== 'id' && step.target.using !== 'accessibility id') ||
-              start.target.using !== step.target.using || start.target.value !== step.target.value ||
-              start.expectedText === step.expectedText || !this.db.prepare(`
-                SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND challenge IS NULL
-                  AND state='completed' AND opened_at IS NOT NULL`).get(runId, step.id)) return false;
+          if (!declaresHandoffTransition(start, step) || !this.db.prepare(`
+            SELECT 1 FROM harness_events WHERE run_id=? AND sequence<? AND json_extract(event_json,'$.stepId')=?
+              AND json_extract(event_json,'$.kind')='step' AND json_extract(event_json,'$.completionSource') IS NULL
+          `).get(runId, event.sequence, start.id) || !this.db.prepare(`
+            SELECT 1 FROM harness_handoffs WHERE run_id=? AND step_id=? AND hardware_hash=? AND challenge IS NULL
+              AND state='completed' AND resolved_at>=opened_at AND resolved_at<expires_at
+              AND (reply_json IS NULL OR json_extract(reply_json,'$.decision') IN ('recheck','blocked'))
+          `).get(runId, step.id, run.assigned_hardware_hash)) return false;
         } else {
           const handoff = job.steps.slice(0, index).reverse().find(item => item.action === 'handoff');
           if (step.action !== 'tap' || !step.externalCompletion || !handoff ||

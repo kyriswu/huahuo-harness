@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -19,35 +20,85 @@ const (
 	overlayCleared    = "刚才的授权或验证提示已消失，继续核对原操作。"
 )
 
-// A signed assertion immediately before the handoff can name its starting
-// value. Positions, missing elements and unrelated page text cannot identify
-// the same control across a change of state.
+// A source assertion must have actually executed in this run. Skipped branches
+// and operator attestations have step receipts too, but cannot anchor a change.
 func handoffActionStart(j *Journal) *protocol.Step {
 	steps, i := j.Assignment.Job.Steps, j.Checkpoint
 	if i <= 0 || i >= len(steps) {
 		return nil
 	}
 	before, after := &steps[i-1], &steps[i]
-	if after.Action != "handoff" || !after.VerifyAction || before.Action != "assertText" || before.Target != after.Target ||
-		(after.Target.Using != "id" && after.Target.Using != "accessibility id") ||
-		before.ExpectedText == nil || after.ExpectedText == nil || *before.ExpectedText == "" || *after.ExpectedText == "" ||
-		*before.ExpectedText == *after.ExpectedText {
+	if after.Action != "handoff" || !after.VerifyAction ||
+		(before.Action != "assertVisible" && before.Action != "assertText") ||
+		before.Action == "assertText" && (before.ExpectedText == nil || *before.ExpectedText == "") {
 		return nil
+	}
+	if !slices.ContainsFunc(j.Events, func(ev protocol.Event) bool {
+		return ev.Kind == "step" && ev.StepID == before.ID && ev.CompletionSource == ""
+	}) {
+		return nil
+	}
+	if before.Target == after.Target {
+		if before.Action != "assertText" || (after.Target.Using != "id" && after.Target.Using != "accessibility id") ||
+			after.ExpectedText == nil || *after.ExpectedText == "" || *before.ExpectedText == *after.ExpectedText {
+			return nil
+		}
+	} else {
+		_, source := actionPageMarker(before.Target)
+		_, destination := actionPageMarker(after.Target)
+		if source == "" || destination == "" || source == destination {
+			return nil
+		}
 	}
 	return before
 }
 
-// The frame reader requires an unlocked, unobscured app and a unique match.
-// Persist only the phase of the observation, never the control's contents.
-func handoffActionValue(ctx context.Context, session Session, j *Journal, step protocol.Step) bool {
-	probe, cancel := context.WithTimeout(ctx, time.Duration(step.TimeoutMs)*time.Millisecond)
-	defer cancel()
-	frame, err := markerFrame(probe, session, j, []protocol.Locator{step.Target}, step.ExpectedText)
-	if err != nil || probe.Err() != nil || len(frame) != 1 {
-		return false
+var androidActionLabel = regexp.MustCompile(`^new UiSelector\(\)\.text\("([^"\\]+)"\);new UiSelector\(\)\.description\("([^"\\]+)"\)$`)
+
+// Return a selector which exposes all matching markers. The signed XPath
+// count guard deliberately returns zero when two controls have the same label.
+func actionPageMarker(target protocol.Locator) (protocol.Locator, string) {
+	label := ""
+	switch target.Using {
+	case "id":
+		return target, "id:" + target.Value
+	case "accessibility id":
+		label = target.Value
+	case "xpath":
+		target.Value, label = exactPageXPath(target.Value)
+	case "-android uiautomator":
+		if m := androidActionLabel.FindStringSubmatch(target.Value); m != nil && m[1] == m[2] {
+			label = m[1]
+		}
 	}
-	match, err := matchingElement(frame[0], step.ExpectedText, true)
-	return err == nil && match != nil && match.Ref != ""
+	if label == "" {
+		return target, ""
+	}
+	return target, "label:" + label
+}
+
+// Probe a unique visible anchor. When opening a cross-page handoff, the same
+// frame must also establish that the signed destination isn't already present.
+func handoffActionFrame(ctx context.Context, session Session, j *Journal, anchor protocol.Step, absent *protocol.Locator) (bool, error) {
+	budget := time.Duration(anchor.TimeoutMs) * time.Millisecond
+	if j.Assignment.Job.Steps[j.Checkpoint-1].Target != j.Assignment.Job.Steps[j.Checkpoint].Target {
+		// A cross-page sample brackets multiple WDA lookups. Keep each sample
+		// bounded independently of a long human wait and its outer deadline.
+		budget = max(budget, 30*time.Second)
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	locators := []protocol.Locator{anchor.Target}
+	if absent != nil {
+		raw, _ := actionPageMarker(*absent)
+		locators = append(locators, raw)
+	}
+	frame, err := markerFrame(ctx, session, j, locators, anchor.ExpectedText)
+	if err != nil || ctx.Err() != nil || len(frame) != len(locators) || absent != nil && len(frame[1]) != 0 {
+		return false, err
+	}
+	match, err := matchingElement(frame[0], anchor.ExpectedText, true)
+	return err == nil && match != nil && match.Ref != "", nil
 }
 
 func (a Alert) overlayHint() string {

@@ -580,6 +580,51 @@ test('a signed start and end observation belongs to the same opened action check
   }
 });
 
+test('a cross-page transition requires the executed origin and an observed, opened handoff on this run', t => {
+  const marker = (label: string, unique = false) => {
+    const raw = `//*[@text='${label}' or @content-desc='${label}']`;
+    return { using: 'xpath', value: unique ? `${raw}[count(${raw})=1]` : raw };
+  };
+  for (const scenario of ['observed', 'same-marker', 'no-open', 'attested', 'skipped-origin', 'state-only'] as const) {
+    const { store } = fixture(t);
+    const start = { id: 'start', action: 'assertVisible', target: marker('领取页面') };
+    const end = { ...step, target: marker(scenario === 'same-marker' ? '领取页面' : '领取成功', true), verifyAction: true };
+    const branches = scenario === 'skipped-origin' ? [
+      { id: 'fork', action: 'branch', target: marker('第一条路径'), alternative: marker('第二条路径'), firstSteps: 1, secondSteps: 1 },
+      { id: 'selected', action: 'assertVisible', target: marker('第一条路径') },
+    ] : [];
+    const task = job(scenario, [...branches, start, end]);
+    store.enqueue(task);
+    const { leaseToken } = store.claim(nodeId, [hardwareHash], [], false, true, undefined, false, false, false, undefined, false, false, true, true, true)!;
+    const append = (event: JobEvent) => store.appendEvent(nodeId, task.runId, leaseToken, event);
+    if (scenario === 'skipped-origin') {
+      // A valid skipped assertion has a receipt but does not attest the starting screen.
+      assert.ok(append({ kind: 'step', sequence: 1, stepId: 'fork', message: '选择路径', branchPath: 'first' }));
+      assert.ok(append({ kind: 'step', sequence: 2, stepId: 'selected', message: '第一条路径' }));
+      assert.ok(append({ kind: 'step', sequence: 3, stepId: start.id, message: '本次未走', completionSource: 'branch-not-taken' }));
+    } else {
+      assert.ok(append({ kind: 'step', sequence: 1, stepId: start.id, message: '已核实起点' }));
+    }
+    if (scenario !== 'no-open') {
+      const req = store.handoff(nodeId, task.runId, leaseToken, end.id, 'open', undefined, undefined, undefined, true)!.handoff;
+      if (scenario === 'attested') assert.ok(store.replyToHandoffOutcome(req.requestId, { decision: 'attested' }, 'admin')?.accepted);
+    }
+    assert.equal(store.handoff(nodeId, task.runId, leaseToken, end.id, 'observe')?.handoff.state, 'completed');
+    const state = { kind: 'step', sequence: task.steps.length, stepId: end.id, message: '核实完成页' } as const;
+    const transition = { ...state, completionSource: 'observed-transition' } as const;
+    if (scenario !== 'state-only') assert.equal(append(transition), scenario === 'observed', scenario);
+    if (scenario !== 'observed') assert.ok(append(state));
+    assert.ok(store.complete(nodeId, task.runId, leaseToken, { verdict: 'passed', message: '完成' }));
+    const run = store.getRun(task.runId)!;
+    assert.equal(run.result?.verdict, scenario === 'observed' ? 'passed' : 'inconclusive', scenario);
+    if (scenario === 'observed') {
+      const report = caseReportEvidence({ case: batchCaseSchema.parse({ caseId: task.caseId, steps: task.steps }), run,
+        recoveryEvents: [transition] });
+      assert.ok(report.receipts[2].some(field => field.value.includes('领取页面') && field.value.includes('领取成功')));
+    }
+  }
+});
+
 test('a visual pairing request uses the approved device and expectation and only opens once', t => {
   const directory = mkdtempSync(join(tmpdir(), 'huahuo-pairing-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));

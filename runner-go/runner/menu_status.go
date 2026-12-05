@@ -226,6 +226,23 @@ func deviceLabel(d protocol.Device) string {
 var focusedInput = regexp.MustCompile(`^\(//(?:android\.widget\.EditText|XCUIElementTypeTextField|XCUIElementTypeSecureTextField)\)\[([1-9][0-9]*)\]\[@focused=(?:"true"|'true')\]$`)
 var firstLabel = regexp.MustCompile(`^//\*\[@(?:text|label)=('[^']+'|"[^"]+")`)
 
+// Only the planner's exact public label and its matching uniqueness guard are equivalent.
+func exactPageXPath(value string) (selector, label string) {
+	m := firstLabel.FindStringSubmatch(value)
+	if m != nil {
+		literal := m[1]
+		for _, selector := range []string{
+			"//*[@text=" + literal + " or @content-desc=" + literal + "]",
+			"//*[@label=" + literal + " or @name=" + literal + " or @value=" + literal + "]",
+		} {
+			if value == selector || value == selector+"[count("+selector+")=1]" {
+				return selector, literal[1 : len(literal)-1]
+			}
+		}
+	}
+	return "", ""
+}
+
 func handoffMenuProof(step protocol.Step) string {
 	if description := strings.TrimSpace(step.CompletionDescription); description != "" {
 		return description
@@ -238,18 +255,8 @@ func handoffMenuProof(step protocol.Step) string {
 		if m := focusedInput.FindStringSubmatch(value); m != nil {
 			return "第 " + m[1] + " 个输入框获得焦点，框内出现光标"
 		}
-		if m := firstLabel.FindStringSubmatch(value); m != nil {
-			// Only translate the full, known planner shape: a different predicate
-			// could require an entirely different state.
-			literal := m[1]
-			for _, selector := range []string{
-				"//*[@text=" + literal + " or @content-desc=" + literal + "]",
-				"//*[@label=" + literal + " or @name=" + literal + " or @value=" + literal + "]",
-			} {
-				if value == selector || value == selector+"[count("+selector+")=1]" {
-					return "页面上出现唯一一个标为「" + literal[1:len(literal)-1] + "」的控件"
-				}
-			}
+		if _, label := exactPageXPath(value); label != "" {
+			return "页面上出现唯一一个标为「" + label + "」的控件"
 		}
 	}
 	return "页面上有且仅有一个可见控件符合 " + step.Target.Using + "「" + value + "」"

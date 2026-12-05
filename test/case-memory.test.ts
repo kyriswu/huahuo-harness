@@ -34,6 +34,10 @@ test('verified handoff experience survives reopening SQLite and never puts anoth
   assert.equal(scoped.upcoming[0].previouslyVerifiedInThisCaseVersion, true);
   const action = { ...job, steps: [job.steps[0], { ...step, verifyAction: true as const }] };
   assert.equal(memory.context(action, 'first', []).upcoming[0].previouslyVerifiedInThisCaseVersion, undefined);
+  memory.rememberHandoff(action, { ...step, verifyAction: true }, 'cross-page', null, 'observed-transition');
+  assert.equal(memory.context(action, 'first', []).upcoming[0].previouslyVerifiedInThisCaseVersion, true);
+  const otherOrigin = { ...action, steps: [{ ...job.steps[0], target: { using: 'id' as const, value: 'preview' } }, action.steps[1]] };
+  assert.equal(memory.context(otherOrigin, 'first', []).upcoming[0].previouslyVerifiedInThisCaseVersion, undefined);
   assert.deepEqual(scoped.recentSteps, []);
   const other = memory.context({ ...job, caseId: 'case-b' }, 'first', [
     { sequence: 1, stepId: 'first', kind: 'step', message: 'Do not send this raw note to the AI.' },

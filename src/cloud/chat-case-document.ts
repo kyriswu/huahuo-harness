@@ -59,12 +59,12 @@ export function locatorDisplayText({ using, value }: Locator): string | undefine
     return /^new UiSelector\(\)\.text\("([^"\\]*)"\);new UiSelector\(\)\.description\("\1"\)$/.exec(value)?.[1];
   }
   if (using === 'xpath') {
-    const match = /^\/\/\*\[@(?:label|text)=(['"])([^'"]+)\1/.exec(value);
+    const match = /^\/\/\*\[@(?:label|text)=('([^']+)'|"([^"]+)")/.exec(value);
     if (!match) return;
     const attributes = value.startsWith('//*[@label=') ? ['label', 'name', 'value'] : ['text', 'content-desc'];
-    const literal = match[1] + match[2] + match[1];
+    const literal = match[1];
     const selector = '//*[' + attributes.map(attribute => '@' + attribute + '=' + literal).join(' or ') + ']';
-    if (value === selector || value === selector + '[count(' + selector + ')=1]') return match[2];
+    if (value === selector || value === selector + '[count(' + selector + ')=1]') return match[2] ?? match[3];
   }
 }
 

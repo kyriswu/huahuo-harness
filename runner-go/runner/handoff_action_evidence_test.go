@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -220,6 +221,134 @@ func TestHandoffActionReceiptUsesTimeOfCorroboratingFrame(t *testing.T) {
 			}
 			if result == nil || err != nil || result.Verdict != want || attempts != 2 || j.Events[len(j.Events)-1].RecoveryReceipt != nil {
 				t.Fatalf("result=%+v err=%v attempts=%d receipts=%+v", result, err, attempts, j.Events)
+			}
+		})
+	}
+}
+
+func TestHandoffCrossPageRequiresNewUniqueDestination(t *testing.T) {
+	const src = "//*[@label='准备页' or @name='准备页' or @value='准备页']"
+	const dst = "//*[@label='结果页' or @name='结果页' or @value='结果页']"
+	const uniqueDst = dst + "[count(" + dst + ")=1]"
+	for _, tc := range []struct {
+		name, source, verdict string
+		rows                  int
+	}{
+		{"cross-page", "", "passed", 0},
+		{"destination already exists", "", "inconclusive", 1},
+		{"count wrapper hides duplicate destination", "", "inconclusive", 2},
+		{"previous branch skipped", "branch-not-taken", "inconclusive", 0},
+		{"previous assertion attested", "operator-confirmed", "inconclusive", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start, action := step("from", "assertVisible"), step("until", "handoff")
+			start.Target = protocol.Locator{Using: "xpath", Value: src}
+			action.Target = protocol.Locator{Using: "xpath", Value: uniqueDst}
+			action.VerifyAction, action.WaitMs = true, 6000
+			j := journal(start, action)
+			j.Checkpoint = 1
+			j.Events = []protocol.Event{{Sequence: 1, Kind: "step", StepID: start.ID, CompletionSource: tc.source, Message: "Step completed."}}
+			p := &crossPagePhone{source: src, end: dst, guardedEnd: uniqueDst, sourceVisible: true, endCount: tc.rows}
+			p.foreground = fixtureApp
+			e := Executor{Store: recoveryStore(t), Handoff: func(_ context.Context, _, mode string) (protocol.Handoff, int64, error) {
+				h, now := challengeReceipt(&j, mode)
+				if mode == "open" {
+					p.sourceVisible, p.endCount = false, 1
+					h.Reply = &protocol.HandoffReply{Decision: "recheck", Source: "admin"}
+				}
+				return h, now, nil
+			}}
+			result, err := e.Execute(t.Context(), p, &j)
+			if err != nil || result == nil || result.Verdict != tc.verdict {
+				t.Fatalf("result=%+v err=%v events=%+v", result, err, j.Events)
+			}
+		})
+	}
+}
+
+type crossPagePhone struct {
+	explicitHandoffPhone
+	source, end, guardedEnd string
+	sourceVisible           bool
+	endCount                int
+	lost                    bool
+}
+
+func (p *crossPagePhone) Find(ctx context.Context, loc protocol.Locator) ([]Element, error) {
+	if p.lost {
+		return nil, ErrSessionLost
+	}
+	switch {
+	case loc.Value == p.source && p.sourceVisible:
+		return []Element{{Ref: "from", Visible: true}}, nil
+	case loc.Value == p.end || loc.Value == p.guardedEnd && p.endCount == 1:
+		return slices.Repeat([]Element{{Ref: "to", Visible: true}}, p.endCount), nil
+	}
+	return nil, nil
+}
+
+func TestHandoffCrossPageReconnectKeepsFirstOpenBoundary(t *testing.T) {
+	for _, loss := range []string{"before open", "after open", "lost open reply without baseline"} {
+		t.Run(loss, func(t *testing.T) {
+			start, action := step("source", "assertVisible"), step("destination", "handoff")
+			action.VerifyAction, action.WaitMs = true, 5000
+			j := journal(start, action)
+			j.Checkpoint = 1
+			j.Events = []protocol.Event{{Sequence: 1, Kind: "step", StepID: start.ID, Message: "Step completed."}}
+			p := &crossPagePhone{source: start.Target.Value, end: action.Target.Value, sourceVisible: true, lost: loss == "before open"}
+			p.foreground = fixtureApp
+			if loss == "lost open reply without baseline" {
+				p.locked = true
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var modes []string
+			disconnected := false
+			e := Executor{Store: recoveryStore(t), Handoff: func(_ context.Context, _, mode string) (protocol.Handoff, int64, error) {
+				modes = append(modes, mode)
+				h, now := challengeReceipt(&j, mode)
+				if mode == "open" {
+					if !disconnected && loss == "lost open reply without baseline" {
+						cancel()
+						return protocol.Handoff{}, 0, context.Canceled
+					}
+					p.sourceVisible, p.endCount = false, 1
+					p.lost = !disconnected && loss == "after open"
+					h.Reply = &protocol.HandoffReply{Decision: "recheck", Source: "admin"}
+				}
+				return h, now, nil
+			}}
+			result, err := e.Execute(ctx, p, &j)
+			if result != nil || loss != "lost open reply without baseline" && !errors.Is(err, ErrSessionLost) {
+				t.Fatal(result, err)
+			}
+			saved, err := e.Store.Load()
+			if err != nil || len(saved) != 1 {
+				t.Fatal(saved, err)
+			}
+			j = saved[0]
+			switch loss {
+			case "before open":
+				if len(modes) != 0 || j.HandoffID != "" || j.HandoffActionEvidence != "before-open" {
+					t.Fatalf("opened before reconnect: %+v", j)
+				}
+			case "after open":
+				if !slices.Equal(modes, []string{"open"}) || j.HandoffID == "" || j.HandoffActionEvidence != "start" {
+					t.Fatalf("lost original baseline: %+v", j)
+				}
+			case "lost open reply without baseline":
+				if len(modes) != 1 || j.HandoffID != "" || j.HandoffActionEvidence != "" {
+					t.Fatalf("possible late baseline: %+v", j)
+				}
+			}
+			disconnected, p.lost, p.locked = true, false, false
+			result, err = e.Execute(t.Context(), p, &j)
+			want := "passed"
+			if loss == "lost open reply without baseline" {
+				want = "inconclusive"
+			}
+			if err != nil || result == nil || result.Verdict != want {
+				t.Fatalf("result=%+v err=%v modes=%v", result, err, modes)
 			}
 		})
 	}

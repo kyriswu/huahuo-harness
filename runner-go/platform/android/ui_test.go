@@ -194,3 +194,16 @@ func TestPlannerExactTextRequiresOneVisibleMatchInTheTargetApp(t *testing.T) {
 		t.Fatal("planner selector was not recognized exactly")
 	}
 }
+
+func TestRawPageMarkerExposesMatchesHiddenByUniquenessGuard(t *testing.T) {
+	const app, label = "com.example.fixture", "Saved documents"
+	const raw = "//*[@text='Saved documents' or @content-desc='Saved documents']"
+	nodes := []Node{{PackageName: app, Visible: true, Text: label}, {PackageName: app, Visible: true, Description: label}}
+	for selector, want := range map[string]int{raw: 2, raw + "[count(" + raw + ")=1]": 0} {
+		loc := Locator{Using: "xpath", Value: selector}
+		got, err := Match(nodes, app, loc)
+		if err != nil || len(got) != want || NeedsExtendedUI(loc) {
+			t.Fatalf("got %d matches, want %d, err=%v", len(got), want, err)
+		}
+	}
+}

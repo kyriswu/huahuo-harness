@@ -171,7 +171,8 @@ func (j *Journal) validate() error {
 		return errors.New("journal has an inconsistent challenge checkpoint")
 	}
 	if j.HandoffActionEvidence != "" && (j.HandoffUntil == 0 || handoffActionStart(j) == nil ||
-		(j.HandoffActionEvidence != "start" && (j.HandoffActionEvidence != "transition" || j.HandoffProof == nil))) {
+		(j.HandoffActionEvidence != "start" && !(j.HandoffActionEvidence == "before-open" && j.HandoffID == "" && j.HandoffProof == nil) &&
+			(j.HandoffActionEvidence != "transition" || j.HandoffProof == nil))) {
 		return errors.New("journal has inconsistent handoff action evidence")
 	}
 	if p := j.HandoffProof; p != nil && (j.HandoffUntil <= 0 || !leaseToken.MatchString(p.RequestID) || p.RequestID != j.HandoffID || p.ObservedAt <= 0 || p.ObservedAt >= j.HandoffUntil+j.HandoffClockOffsetMs) {

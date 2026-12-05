@@ -294,9 +294,11 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 	assertionReview := j.HandoffChallenge == assertionReviewKind
 	operatorDecision := assertionReview || step.Action == "handoff" && j.HandoffChallenge == ""
 	captureOrigin := j.HandoffID == "" && j.HandoffUntil == 0 && step.Action == "handoff" && j.HandoffChallenge == ""
-	var actionStart *protocol.Step
+	actionStart := handoffActionStart(j)
 	if j.HandoffUntil == 0 {
-		actionStart = handoffActionStart(j)
+		if actionStart != nil {
+			j.HandoffActionEvidence = "before-open"
+		}
 		if err := j.startHandoffDeadline(step); err != nil {
 			return err
 		}
@@ -333,16 +335,31 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 			}
 			cancel()
 		}
-		if mode == "open" && actionStart != nil {
-			probe, cancel := context.WithDeadline(ctx, time.UnixMilli(j.HandoffUntil))
-			atStart := handoffActionValue(probe, session, j, *actionStart)
-			cancel()
-			actionStart = nil
+		if j.HandoffActionEvidence == "before-open" {
+			atStart := false
+			if mode == "open" && !deadlineReached() {
+				var absent *protocol.Locator
+				if actionStart.Target != step.Target {
+					absent = &step.Target
+				}
+				probe, cancel := context.WithDeadline(ctx, time.UnixMilli(j.HandoffUntil))
+				var err error
+				atStart, err = handoffActionFrame(probe, session, j, *actionStart, absent)
+				cancel()
+				if errors.Is(err, ErrSessionLost) || errors.Is(err, ErrDeviceDisconnected) {
+					return h, err // No request was sent; reconnect before asking the operator.
+				}
+				if ctx.Err() != nil {
+					return h, ctx.Err()
+				}
+			}
+			j.HandoffActionEvidence = ""
 			if atStart {
 				j.HandoffActionEvidence = "start"
-				if err := e.Store.Save(j); err != nil {
-					return h, err
-				}
+			}
+			// Seal the baseline before any RPC, even if an open reply gets lost.
+			if err := e.Store.Save(j); err != nil {
+				return h, err
 			}
 		}
 		for {
@@ -614,10 +631,14 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 			if observedAt >= j.HandoffUntil {
 				return false, nil
 			}
-			if j.HandoffActionEvidence == "start" && handoffActionValue(probe, session, j, step) {
+			if j.HandoffActionEvidence == "start" {
+				atEnd, err := handoffActionFrame(probe, session, j, step, nil)
+				if errors.Is(err, ErrSessionLost) || errors.Is(err, ErrDeviceDisconnected) {
+					return false, err
+				}
 				// A late corroborating frame cannot upgrade the earlier state
 				// receipt. When it is timely, record the time it actually finished.
-				if transitionAt := time.Now().UnixMilli(); transitionAt < j.HandoffUntil {
+				if transitionAt := time.Now().UnixMilli(); atEnd && transitionAt < j.HandoffUntil {
 					j.HandoffActionEvidence, observedAt = "transition", transitionAt
 				}
 			}
@@ -672,7 +693,7 @@ func (e Executor) handoff(ctx context.Context, session Session, j *Journal, step
 		}
 		var next *HumanChallenge
 		successor := j.HandoffID != "" && errors.As(observationErr, &next)
-		if observationErr != nil && !successor && (ctx.Err() != nil || j.HandoffID != "" || !errors.Is(observationErr, ErrSessionLost)) {
+		if observationErr != nil && !successor && (ctx.Err() != nil || j.HandoffID != "" || j.HandoffActionEvidence == "before-open" || !errors.Is(observationErr, ErrSessionLost)) {
 			return observationErr
 		}
 		if visible {
@@ -1203,7 +1224,7 @@ func (e Executor) Execute(ctx context.Context, session Session, j *Journal) (*pr
 			event.CompletionSource = "operator-confirmed"
 		} else if step.Action == "handoff" && step.VerifyAction {
 			if j.HandoffActionEvidence == "transition" {
-				event.CompletionSource, event.Message = "observed-transition", "已在本次人工请求前后核实同一控件由约定起点变为约定终点。"
+				event.CompletionSource, event.Message = "observed-transition", "Runner 已在交接前核实约定起点，接手后核实了本次操作的状态变化。"
 			} else {
 				event.Message = handoffStateOnly
 			}
