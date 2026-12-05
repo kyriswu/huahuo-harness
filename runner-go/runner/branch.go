@@ -43,9 +43,10 @@ func branchFrame(ctx context.Context, session Session, app string, markers []pro
 	if err != nil || !clear {
 		return nil, err
 	}
+	reader := proofSession(session)
 	parts := make([][]Element, 2)
 	for i, marker := range markers {
-		parts[i], err = session.Find(ctx, marker)
+		parts[i], err = reader.Find(ctx, marker)
 		if err != nil {
 			return nil, err
 		}
@@ -55,7 +56,7 @@ func branchFrame(ctx context.Context, session Session, app string, markers []pro
 	path := visibleBranch(parts)
 	if path == "first" || path == "second" {
 		for i := len(markers) - 1; i >= 0; i-- {
-			parts[i], err = session.Find(ctx, markers[i])
+			parts[i], err = reader.Find(ctx, markers[i])
 			if err != nil {
 				return nil, err
 			}

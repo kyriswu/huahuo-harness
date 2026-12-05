@@ -169,6 +169,11 @@ func (s *Session) StateMarkerFrame(ctx context.Context, app string, locators []L
 		if err != nil {
 			return nil, err
 		}
+		if len(result[i]) == 0 {
+			if label := SelectedFlutterTabCaption(nodes, app, l); label != "" {
+				result[i] = []Node{{Text: label, Visible: true}}
+			}
+		}
 	}
 	return result, nil
 }

@@ -1,6 +1,7 @@
 package android
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
@@ -75,6 +76,29 @@ func TestNumberedFlutterTabsRequireWholeGroupAndSelectedDestination(t *testing.T
 	const other = `<node class="android.view.View" package="com.example.library" content-desc="Q&amp;A&#10;第 2 个标签，共 2 个" enabled="true" clickable="true" selected="false" bounds="[45,10][90,20]"/>`
 	const end = `</node></hierarchy>`
 	tree := start + selected + other + end
+	t.Run("selected and unselected markers share a frame", func(t *testing.T) {
+		f := fixture{serial: testSerial, foreground: activities}
+		driver := f.driver()
+		dumps := 0
+		driver.options.Run = func(ctx context.Context, limit int, exe string, args ...string) ([]byte, error) {
+			if strings.Join(args, " ") == "-t 41 exec-out uiautomator dump --compressed /dev/stdout" {
+				dumps++
+				return []byte(strings.ReplaceAll(tree, app, appID)), nil
+			}
+			return f.run(ctx, limit, exe, args...)
+		}
+		session, err := driver.Bind(t.Context(), service, AndroidHardwareHash(testSerial))
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := session.StateMarkerFrame(t.Context(), appID, []Locator{
+			{"-android uiautomator", `new UiSelector().text("图书馆");new UiSelector().description("图书馆")`},
+			{"-android uiautomator", `new UiSelector().text("Q&A");new UiSelector().description("Q&A")`},
+		})
+		if err != nil || len(frame) != 2 || len(frame[0]) != 1 || !frame[0][0].Visible || len(frame[1]) != 0 || dumps != 1 {
+			t.Fatalf("selected and unselected markers in %d frame(s): %+v, err=%v", dumps, frame, err)
+		}
+	})
 	for _, tc := range []struct {
 		name, raw string
 		want      bool

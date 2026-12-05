@@ -123,3 +123,28 @@ func TestBusinessBranchReadsBothMarkersAndNeverDispatchesTheOtherTap(t *testing.
 		})
 	}
 }
+
+func TestBranchReadsSelectedTabThroughProofReader(t *testing.T) {
+	markers := []protocol.Locator{
+		{Using: "xpath", Value: "//*[@label='目录' or @name='目录' or @value='目录']"},
+		{Using: "xpath", Value: "//*[@label='书架' or @name='书架' or @value='书架']"},
+	}
+	phone := &handoffTabPhone{selected: map[string]bool{"目录": true}}
+	phone.foreground = fixtureApp
+	check := func(want string) {
+		t.Helper()
+		frame, err := branchFrame(t.Context(), phone, fixtureApp, markers)
+		if err != nil || visibleBranch(frame) != want {
+			t.Fatalf("selection=%q, err=%v; want %q", visibleBranch(frame), err, want)
+		}
+	}
+	check("first")
+	phone.selected["书架"] = true
+	check("both")
+	delete(phone.selected, "目录")
+	check("second")
+	phone.locked = true
+	check("")
+	phone.locked, phone.alert = false, &Alert{Kind: "permission"}
+	check("")
+}
