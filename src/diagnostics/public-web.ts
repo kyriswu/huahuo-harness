@@ -44,7 +44,13 @@ async function boundedJson(response: Response) {
 }
 
 export class DeepSeekPublicWeb implements PublicWebReader {
-  constructor(private readonly key: string, private readonly request = fetch) {}
+  private readonly key: string;
+  private readonly request: typeof fetch;
+
+  constructor(key: string, request = fetch) {
+    this.key = key;
+    this.request = request;
+  }
 
   async read(input: PublicWebInput, signal: AbortSignal) {
     const isSearch = input.tool === 'onlineSearch';
