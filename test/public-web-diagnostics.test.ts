@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { Agent } from '@mastra/core/agent';
 import { DeepSeekPublicWeb } from '../src/diagnostics/public-web.ts';
 import { diagnosticServer } from '../src/diagnostics/server.ts';
 import { configuredInvestigator } from '../src/diagnostics/investigation.ts';
+
+test('the standalone diagnostic image can import web tools with native Node TypeScript', () => {
+  const check=spawnSync(process.execPath,['--input-type=module','-e',"import './src/diagnostics/public-web.ts';"],{encoding:'utf8'});
+  assert.equal(check.status,0,check.stderr);
+});
 
 test('uses existing DeepSeek search and fetch without forwarding unsafe input', async () => {
   const sent: { url: string; body: unknown }[] = [];
