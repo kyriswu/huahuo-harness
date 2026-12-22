@@ -20,7 +20,11 @@ export REGCTL_CONFIG="$dir/regctl.json"
 regctl=/etc/huahuo-auth-release/bin/regctl
 user="$(jq -er '.user' "$dir/transfer.json")"
 jq -jer '.password' "$dir/transfer.json" | "$regctl" registry login "$registry" --user "$user" --pass-stdin >/dev/null 2>"$dir/import-errors"
-tag="$registry/huahuo/huahuo-harness:git-$GITHUB_SHA"
+case "${HARNESS_RELEASE_COMPONENT:-harness}" in
+  harness) tag="$registry/huahuo/huahuo-harness:git-$GITHUB_SHA" ;;
+  diagnostics) tag="$registry/huahuo/huahuo-harness:diagnostics-git-$GITHUB_SHA" ;;
+  *) exit 1 ;;
+esac
 "$regctl" image import "$tag" "$dir/image.tar" >/dev/null 2>"$dir/import-errors"
 digest="$("$regctl" image digest "$tag")"
 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]

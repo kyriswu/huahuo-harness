@@ -1,0 +1,108 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { environment, planInput, reportInput, type Environment } from './protocol.ts';
+import { plan, type Classifier } from './planner.ts';
+import { answer } from './report.ts';
+
+const maxBody = 16_384;
+const signatureWindowMs = 60_000;
+const routes = { plan: '/v1/diagnostics/plan', report: '/v1/diagnostics/report' } as const;
+type Keys = Partial<Record<Environment, string>>;
+
+export function loadKeys(env = process.env): Keys {
+  const keys = { test: env.DIAGNOSTICS_TEST_SIGNING_KEY, production: env.DIAGNOSTICS_PRODUCTION_SIGNING_KEY };
+  const values = Object.values(keys).filter((key): key is string => key !== undefined);
+  if (!values.length || values.some(key => !/^\S{32,256}$/.test(key)) || new Set(values).size !== values.length)
+    throw new Error('DIAGNOSTICS_SIGNING_KEYS_INVALID');
+  return keys;
+}
+
+function json(response: ServerResponse, status: number, body: unknown) {
+  if (response.destroyed) return;
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  response.end(JSON.stringify(body));
+}
+
+async function readBody(request: IncomingMessage) {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += data.length;
+    if (size > maxBody) throw new Error('BODY_TOO_LARGE');
+    parts.push(data);
+  }
+  return Buffer.concat(parts, size);
+}
+
+function header(request: IncomingMessage, name: string) {
+  const value = request.headers[name];
+  return typeof value === 'string' ? value : '';
+}
+
+interface SignedRequest {
+  env: Environment; timestamp: string; nonce: string; signature: string; key: string;
+}
+
+function signedRequest(request: IncomingMessage, keys: Keys, now: number): SignedRequest | undefined {
+  const env = environment.safeParse(header(request, 'x-diagnostics-environment'));
+  const timestamp = header(request, 'x-diagnostics-timestamp');
+  const nonce = header(request, 'x-diagnostics-nonce');
+  const signature = header(request, 'x-diagnostics-signature');
+  if (!env.success || !/^\d{13}$/.test(timestamp) || Math.abs(now - Number(timestamp)) > signatureWindowMs ||
+      !/^[a-f0-9]{32}$/.test(nonce) || !/^[a-f0-9]{64}$/.test(signature)) return;
+  const key = keys[env.data];
+  if (key) return { env: env.data, timestamp, nonce, signature, key };
+}
+
+export function diagnosticServer(keys: Keys, classifier?: Classifier, now = Date.now) {
+  const seen = new Map<string, number>();
+  let active = 0;
+  const server = createServer({ requestTimeout: 12_000, headersTimeout: 5000 }, async (request, response) => {
+    if (request.method === 'GET' && request.url === '/healthz') {
+      json(response, 200, { status: 'ready' }); return;
+    }
+    if (request.method !== 'POST' || (request.url !== routes.plan && request.url !== routes.report)) {
+      json(response, 404, { error: 'NOT_FOUND' }); return;
+    }
+    const signed = signedRequest(request, keys, now());
+    if (!signed) { json(response, 401, { error: 'UNAUTHORIZED' }); return; }
+    const size = Number(header(request, 'content-length'));
+    if (header(request, 'content-type') !== 'application/json' || !Number.isInteger(size) || size < 2 || size > maxBody) {
+      json(response, 400, { error: 'INVALID_BODY' }); return;
+    }
+    if (active >= 4) { json(response, 429, { error: 'BUSY' }); return; }
+    active++;
+    try {
+      const bytes = await readBody(request);
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      const expected = createHmac('sha256', signed.key)
+        .update(['POST', request.url, signed.env, signed.timestamp, signed.nonce, digest].join('\n')).digest();
+      if (!timingSafeEqual(expected, Buffer.from(signed.signature, 'hex')) ||
+          Math.abs(now() - Number(signed.timestamp)) > signatureWindowMs) {
+        json(response, 401, { error: 'UNAUTHORIZED' }); return;
+      }
+      for (const [id, expiry] of seen) if (expiry < now()) seen.delete(id);
+      const replay = signed.env + '/' + signed.nonce;
+      if (seen.has(replay) || seen.size >= 10_000) {
+        json(response, 429, { error: 'REQUEST_REJECTED' }); return;
+      }
+      seen.set(replay, now() + signatureWindowMs * 2);
+      const data: unknown = JSON.parse(bytes.toString('utf8'));
+      if (request.url === routes.plan) {
+        const parsed = planInput.safeParse(data);
+        if (!parsed.success) { json(response, 400, { error: 'INVALID_PLAN' }); return; }
+        json(response, 200, await plan(parsed.data, classifier));
+      } else {
+        const parsed = reportInput.safeParse(data);
+        if (!parsed.success) { json(response, 400, { error: 'INVALID_REPORT' }); return; }
+        json(response, 200, answer(parsed.data));
+      }
+    } catch {
+      json(response, 400, { error: 'REQUEST_REJECTED' });
+    } finally { active--; }
+  });
+  server.maxConnections = 32;
+  server.setTimeout(12_000, socket => socket.destroy());
+  return server;
+}

@@ -1,0 +1,107 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: huahuo-diagnostics
+  namespace: ns-applications
+  labels:
+    app.kubernetes.io/name: huahuo-diagnostics
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: huahuo-diagnostics
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: huahuo-diagnostics
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: diagnostics
+          image: registry.example.com/huahuo/huahuo-harness:replace-with-diagnostics-release
+          ports:
+            - name: http
+              containerPort: 4120
+          env:
+            - name: DIAGNOSTICS_TEST_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-diagnostics-test
+                  key: SIGNING_KEY
+            - name: DIAGNOSTICS_MODEL
+              value: openai/gpt-5.4-mini
+            - name: OPENAI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-harness-env
+                  key: OPENAI_API_KEY
+                  optional: true
+            - name: OPENAI_BASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-harness-env
+                  key: HARNESS_OPENAI_BASE_URL
+                  optional: true
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: '1'
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: huahuo-diagnostics
+  namespace: ns-applications
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: huahuo-diagnostics
+  ports:
+    - name: http
+      port: 4120
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: huahuo-diagnostics-admin-only
+  namespace: ns-applications
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: huahuo-diagnostics
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: huahuo-server
+              app.kubernetes.io/component: admin
+      ports:
+        - protocol: TCP
+          port: 4120
