@@ -143,3 +143,18 @@ test('enables graph tools only for a graph-capable client and allows ordinary re
   });
   assert.deepEqual(await agent.step({...input,question:'你好'},AbortSignal.timeout(3000)),{answer:'你好！'});
 });
+
+test('final answers can include a short, shareable flow for a visual-capable caller',async t=>{
+  const {configuredInvestigator}=await import('../src/diagnostics/investigation.ts');
+  const agent=configuredInvestigator({HARNESS_UTILITY_MODEL:'openai/gpt-4o-mini',OPENAI_API_KEY:'local-fixture'})!;
+  const flow=['提交链接','检查必填信息','请求被拒'];
+  t.mock.method(Agent.prototype,'generate',async function(this:Agent){
+    const answer='提交时少了服务器要求的内容来源，链接还没有开始处理。';
+    return {toolCalls:[],text:this.id==='diagnostics-conclusion-visual'?JSON.stringify({answer,flow}):answer};
+  });
+  const input={question:'为什么导入失败',history:[],materials:[],steps:[],finishOnly:true};
+  assert.deepEqual(await agent.step({...input,visualAnswer:true},AbortSignal.timeout(3000)),{
+    answer:'提交时少了服务器要求的内容来源，链接还没有开始处理。',flow,
+  });
+  assert.deepEqual(await agent.step(input,AbortSignal.timeout(3000)),{answer:'提交时少了服务器要求的内容来源，链接还没有开始处理。'});
+});
