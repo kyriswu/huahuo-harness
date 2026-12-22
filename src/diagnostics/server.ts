@@ -6,11 +6,12 @@ import { answer } from './report.ts';
 
 import { chatInput, reply, searchInput, searchTerms, type LogChat } from './chat.ts';
 
+import { publicWebInput, type PublicWebReader } from './public-web.ts';
 import { investigationInput, imageInput, type Investigator } from './investigation.ts';
 
 const maxBody = 128 * 1024;
 const signatureWindowMs = 60_000;
-const routes = { step: '/v1/diagnostics/step', image: '/v1/diagnostics/image', plan: '/v1/diagnostics/plan', report: '/v1/diagnostics/report', chat: '/v1/diagnostics/chat', search: '/v1/diagnostics/search' } as const;
+const routes = { web: '/v1/diagnostics/web', step: '/v1/diagnostics/step', image: '/v1/diagnostics/image', plan: '/v1/diagnostics/plan', report: '/v1/diagnostics/report', chat: '/v1/diagnostics/chat', search: '/v1/diagnostics/search' } as const;
 type Keys = Partial<Record<Environment, string>>;
 
 export function loadKeys(env = process.env): Keys {
@@ -59,14 +60,14 @@ function signedRequest(request: IncomingMessage, keys: Keys, now: number): Signe
   if (key) return { env: env.data, timestamp, nonce, signature, key };
 }
 
-export function diagnosticServer(keys: Keys, classifier?: Classifier, now = Date.now, chat?: LogChat, agent?: Investigator) {
+export function diagnosticServer(keys: Keys, classifier?: Classifier, now = Date.now, chat?: LogChat, agent?: Investigator, web?: PublicWebReader) {
   const seen = new Map<string, number>();
   let active = 0;
   const server = createServer({ requestTimeout: 12_000, headersTimeout: 5000 }, async (request, response) => {
     if (request.method === 'GET' && request.url === '/healthz') {
       json(response, 200, { status: 'ready' }); return;
     }
-    if (request.method !== 'POST' || (request.url !== routes.plan && request.url !== routes.report && request.url !== routes.chat && request.url !== routes.search && request.url !== routes.step && request.url !== routes.image)) {
+    if (request.method !== 'POST' || (request.url !== routes.plan && request.url !== routes.report && request.url !== routes.chat && request.url !== routes.search && request.url !== routes.step && request.url !== routes.image && request.url !== routes.web)) {
       json(response, 404, { error: 'NOT_FOUND' }); return;
     }
     const signed = signedRequest(request, keys, now());
@@ -94,7 +95,18 @@ export function diagnosticServer(keys: Keys, classifier?: Classifier, now = Date
       }
       seen.set(replay, now() + signatureWindowMs * 2);
       const data: unknown = JSON.parse(bytes.toString('utf8'));
-      if (request.url === routes.step || request.url === routes.image) {
+      if (request.url === routes.web) {
+        if (signed.env !== 'test' || !web) { json(response, 503, { error: 'PUBLIC_WEB_UNAVAILABLE' }); return; }
+        const parsed = publicWebInput.safeParse(data);
+        if (!parsed.success) { json(response, 400, { error: 'INVALID_PUBLIC_WEB' }); return; }
+        const controller = new AbortController();
+        const close = () => controller.abort();
+        response.once('close', close);
+        try {
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(43_000)]);
+          json(response, 200, { result: await web.read(parsed.data, signal) });
+        } finally { response.off('close', close); }
+      } else if (request.url === routes.step || request.url === routes.image) {
         if (signed.env !== 'test' || !agent) { json(response, 503, { error:'INVESTIGATOR_UNAVAILABLE' }); return; }
         const controller = new AbortController();
         const close = () => controller.abort();
