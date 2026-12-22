@@ -47,6 +47,12 @@ spec:
                   name: huahuo-harness-env
                   key: HARNESS_UTILITY_MODEL
                   optional: true
+            - name: HTTPS_PROXY
+              value: http://egress-proxy.net-ops:3128
+            - name: NODE_USE_ENV_PROXY
+              value: "1"
+            - name: NO_PROXY
+              value: localhost,127.0.0.1,.svc,.cluster.local
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -56,9 +62,8 @@ spec:
             - name: OPENAI_BASE_URL
               valueFrom:
                 secretKeyRef:
-                  name: huahuo-harness-env
-                  key: HARNESS_OPENAI_BASE_URL
-                  optional: true
+                  name: huahuo-diagnostics-test
+                  key: OPENAI_BASE_URL
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false

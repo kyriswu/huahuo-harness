@@ -9,6 +9,14 @@ export const searchInput = z.object({
 export const searchTerms = z.object({
   groups: z.array(z.array(z.string().trim().min(2).max(80)).min(1).max(8)).max(4),
 }).strict();
+// Model-generated synonyms often exceed the wire format. Retain the bounded
+// prefix of each concept instead of discarding the entire search.
+const proposedTerms = z.object({ groups: z.array(z.array(z.string())) });
+export function boundedTerms(input: z.infer<typeof proposedTerms>) {
+  const groups = input.groups.map(group => [...new Set(group.map(s => s.trim()).filter(s => s.length >= 2 && s.length <= 80))].slice(0, 8))
+    .filter(group => group.length > 0).slice(0, 4);
+  return { groups };
+}
 export const chatInput = searchInput.extend({ facts: z.array(z.string().min(1).max(2200)).max(56) });
 const responseSchema = z.object({
   answer: z.string().trim().max(1800), evidence: z.array(z.number().int().nonnegative()).max(20),
@@ -64,9 +72,9 @@ export function configuredChat(env = process.env): LogChat | undefined {
   return {
     async search(input, signal) {
       const result = await searcher.generate(JSON.stringify(input), {
-        ...options(signal), structuredOutput: { schema: searchTerms, logger: noopLogger },
+        ...options(signal), structuredOutput: { schema: proposedTerms, logger: noopLogger },
       });
-      return searchTerms.parse(result.object);
+      return boundedTerms(proposedTerms.parse(result.object));
     },
     async answer(input, signal) {
       const result = await reader.generate(JSON.stringify(input), {
