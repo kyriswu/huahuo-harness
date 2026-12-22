@@ -18,8 +18,8 @@ const root = mkdtempSync(join(tmpdir(), 'huahuo-source-sync-'));
 const prefix = 'huahuo/diagnostics/catalog/';
 const shaPattern = /^[a-f0-9]{40}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
-const selected = process.argv[2] || 'all';
-assert.ok(selected === 'all' || repositories.some(repo => repo.name === selected));
+const selected = process.argv[2] || 'backend';
+assert.ok(selected === 'all' || selected === 'backend' || repositories.some(repo => repo.name === selected));
 const environment = {
   PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_TERMINAL_PROMPT: '0', NO_COLOR: '1', DO_NOT_TRACK: '1',
@@ -112,7 +112,7 @@ async function sync(entry) {
 
 const failed = [];
 try {
-  for (const entry of repositories.filter(repo => selected === 'all' || repo.name === selected)) {
+  for (const entry of repositories.filter(repo => selected === 'all' || (selected === 'backend' && !repo.onDemand) || repo.name === selected)) {
     try { await sync(entry); } catch (error) {
       // A failed repository keeps its prior verified manifest. Never print raw
       // Git, parser, OSS request or credential details to Actions logs.

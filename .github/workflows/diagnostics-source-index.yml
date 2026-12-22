@@ -14,8 +14,8 @@ on:
       repository:
         description: Repository to refresh
         type: choice
-        default: all
-        options: [all, app, server, agent, auth, doc-parse, funasr, monitor, parse, harness]
+        default: backend
+        options: [backend, all, app, server, agent, auth, doc-parse, funasr, monitor, parse, harness]
 
 permissions:
   contents: read
@@ -45,5 +45,5 @@ jobs:
           DIAGNOSTICS_AUTH_SOURCE_SSH_KEY: ${{ secrets.DIAGNOSTICS_AUTH_SOURCE_SSH_KEY }}
           DIAGNOSTICS_SOURCE_OSS_ACCESS_KEY_ID: ${{ secrets.DIAGNOSTICS_SOURCE_OSS_ACCESS_KEY_ID }}
           DIAGNOSTICS_SOURCE_OSS_ACCESS_KEY_SECRET: ${{ secrets.DIAGNOSTICS_SOURCE_OSS_ACCESS_KEY_SECRET }}
-          SOURCE_REPOSITORY: ${{ inputs.repository || 'all' }}
+          SOURCE_REPOSITORY: ${{ inputs.repository || 'backend' }}
         run: node scripts/sync-diagnostics-sources.mjs "$SOURCE_REPOSITORY"

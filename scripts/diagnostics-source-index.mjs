@@ -8,15 +8,15 @@ import { gzipSync } from 'node:zlib';
 
 // Test releases use the test branches of the service and Agent repositories.
 export const repositories = [
-  { name: 'app', repository: 'kyriswu/huahuo-ai', branch: 'main', sshKey: 'DIAGNOSTICS_APP_SOURCE_SSH_KEY' },
+  { name: 'app', repository: 'kyriswu/huahuo-ai', branch: 'main', sshKey: 'DIAGNOSTICS_APP_SOURCE_SSH_KEY', onDemand: true },
   { name: 'server', repository: 'kyriswu/huahuo-server', branch: 'test' },
-  { name: 'agent', repository: 'kyriswu/huahuo-agent', branch: 'test' },
+  { name: 'agent', repository: 'kyriswu/huahuo-agent', branch: 'test', onDemand: true },
   { name: 'auth', repository: 'kyriswu/huahuo-auth', branch: 'main', sshKey: 'DIAGNOSTICS_AUTH_SOURCE_SSH_KEY' },
   { name: 'doc-parse', repository: 'kyriswu/huahuo-doc-parse', branch: 'main' },
   { name: 'funasr', repository: 'kyriswu/huahuo-funasr', branch: 'main' },
   { name: 'monitor', repository: 'kyriswu/huahuo-monitor', branch: 'main' },
   { name: 'parse', repository: 'kyriswu/huahuo-parse', branch: 'main' },
-  { name: 'harness', repository: 'kyriswu/huahuo-harness', branch: 'main' },
+  { name: 'harness', repository: 'kyriswu/huahuo-harness', branch: 'main', onDemand: true },
 ];
 
 export const graphFormat = 2;
