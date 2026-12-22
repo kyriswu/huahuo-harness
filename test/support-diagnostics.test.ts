@@ -128,3 +128,18 @@ test('returns a visible log hint only for a caller requesting it',async t=>{
   hint={...hint,idPrefix:'abc'};
   assert.deepEqual(await model.image({...input,includeLogHint:true},signal),{observation:'HTTP 400'});
 });
+
+test('enables graph tools only for a graph-capable client and allows ordinary replies',async t=>{
+  const {configuredInvestigator}=await import('../src/diagnostics/investigation.ts');
+  const agent=configuredInvestigator({HARNESS_UTILITY_MODEL:'openai/gpt-4o-mini',OPENAI_API_KEY:'local-fixture'})!;
+  const input={question:'看看语音服务怎么启动',history:[],materials:[],steps:[],finishOnly:false};
+  t.mock.method(Agent.prototype,'generate',async function(this:Agent){
+    if(this.id==='diagnostics-graph-investigator')
+      return {text:'',toolCalls:[{payload:{toolName:'exploreCode',args:{repo:'funasr',symbol:'start'}}}]};
+    return {text:'你好！',toolCalls:[]};
+  });
+  assert.deepEqual(await agent.step({...input,codeGraph:true},AbortSignal.timeout(3000)),{
+    calls:[{tool:'exploreCode',args:{repo:'funasr',symbol:'start',pathPrefix:'',direction:'both'}}],
+  });
+  assert.deepEqual(await agent.step({...input,question:'你好'},AbortSignal.timeout(3000)),{answer:'你好！'});
+});

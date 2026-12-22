@@ -14,7 +14,7 @@
     "start": "node scripts/cloud.mjs start",
     "diagnostics:start": "node src/diagnostics/main.ts",
     "check": "tsc --noEmit",
-    "test": "node --import tsx --test test/*.test.ts",
+    "test": "node --import tsx --test test/*.test.ts test/*.test.mjs",
     "runner": "node --env-file-if-exists=.env scripts/local.mjs --runner-only",
     "appium": "node scripts/appium.mjs",
     "appium:setup": "node scripts/appium.mjs setup"

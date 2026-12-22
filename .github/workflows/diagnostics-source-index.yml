@@ -1,0 +1,49 @@
+name: Diagnostics source index
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/diagnostics-source-index.yml'
+      - 'scripts/diagnostics-source-index.mjs'
+      - 'scripts/sync-diagnostics-sources.mjs'
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Repository to refresh
+        type: choice
+        default: all
+        options: [all, app, server, agent, auth, doc-parse, funasr, monitor, parse, harness]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: huahuo-diagnostics-source-index
+  cancel-in-progress: false
+
+jobs:
+  index:
+    if: github.repository == 'kyriswu/huahuo-harness' && github.ref == 'refs/heads/main'
+    environment: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '26.11.0'
+      - name: Install locked publisher dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Update private CodeGraph indexes from GitHub
+        env:
+          DIAGNOSTICS_APP_SOURCE_SSH_KEY: ${{ secrets.DIAGNOSTICS_APP_SOURCE_SSH_KEY }}
+          DIAGNOSTICS_AUTH_SOURCE_SSH_KEY: ${{ secrets.DIAGNOSTICS_AUTH_SOURCE_SSH_KEY }}
+          DIAGNOSTICS_SOURCE_OSS_ACCESS_KEY_ID: ${{ secrets.DIAGNOSTICS_SOURCE_OSS_ACCESS_KEY_ID }}
+          DIAGNOSTICS_SOURCE_OSS_ACCESS_KEY_SECRET: ${{ secrets.DIAGNOSTICS_SOURCE_OSS_ACCESS_KEY_SECRET }}
+          SOURCE_REPOSITORY: ${{ inputs.repository || 'all' }}
+        run: node scripts/sync-diagnostics-sources.mjs "$SOURCE_REPOSITORY"
