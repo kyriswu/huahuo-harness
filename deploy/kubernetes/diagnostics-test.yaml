@@ -40,7 +40,13 @@ spec:
                   name: huahuo-diagnostics-test
                   key: SIGNING_KEY
             - name: DIAGNOSTICS_MODEL
-              value: openai/gpt-5.4-mini
+              value: openai/openai-gpt-5.4-mini
+            - name: HARNESS_UTILITY_MODEL
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-harness-env
+                  key: HARNESS_UTILITY_MODEL
+                  optional: true
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef:
