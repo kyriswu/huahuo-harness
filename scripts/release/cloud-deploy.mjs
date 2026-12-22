@@ -147,7 +147,13 @@ printf 'Harness test release verified\n'
       await onNode(`#!/bin/bash
 set -eu
 d='${remote}'
-rm -f -- "$d/image.tar.gz" "$d/image.tar" "$d/download.cfg" "$d/regctl.json" "$d/import-errors" "$d/transfer.json" "$d/kubectl" "$d/summary" "$d/transfer.key" "$d/transfer.crt" "$d/kubeconfig" "$d/bundle.json" "$d/operation.sh"
+if [ -s "$d/image-stage" ]; then
+  image_dir="$(cat "$d/image-stage")"
+  [[ "$image_dir" =~ ^/var/tmp/huahuo-harness-image[.][a-zA-Z0-9]{8}$ ]]
+  rm -f -- "$image_dir/image.tar.gz" "$image_dir/image.tar"
+  if [ -d "$image_dir" ]; then rmdir -- "$image_dir"; fi
+fi
+rm -f -- "$d/image-stage" "$d/image.tar.gz" "$d/image.tar" "$d/download.cfg" "$d/regctl.json" "$d/import-errors" "$d/transfer.json" "$d/kubectl" "$d/summary" "$d/transfer.key" "$d/transfer.crt" "$d/kubeconfig" "$d/bundle.json" "$d/operation.sh"
 rm -f -- "$d/feishu-callback-encrypt-key" "$d/feishu-callback-token"
 rmdir -- "$d"
 [ ! -e "$d" ]
