@@ -113,3 +113,18 @@ test('investigator supplies optional search defaults and continues verified read
   assert.deepEqual(await investigator.step(next,AbortSignal.timeout(3000)),{calls:[{tool:'readCode',args:read}]});
   assert.deepEqual(generated,['diagnostics-investigator','diagnostics-investigator','diagnostics-next-reads']);
 });
+
+test('returns a visible log hint only for a caller requesting it',async t=>{
+  const {configuredInvestigator}=await import('../src/diagnostics/investigation.ts');
+  const model=configuredInvestigator({HARNESS_UTILITY_MODEL:'openai/gpt-4o-mini',OPENAI_API_KEY:'local-fixture'})!;
+  const input={mime:'image/png' as const,data:Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),Buffer.alloc(32)]).toString('base64')};
+  let hint={idPrefix:'abcdef12',date:'2026-12-22'};
+  t.mock.method(Agent.prototype,'generate',async function(this:Agent){
+    return {text:this.id==='diagnostics-image-log-reader'?JSON.stringify({observation:'HTTP 400',logHint:hint}):'HTTP 400'};
+  });
+  const signal=AbortSignal.timeout(3000);
+  assert.deepEqual(await model.image(input,signal),{observation:'HTTP 400'});
+  assert.deepEqual(await model.image({...input,includeLogHint:true},signal),{observation:'HTTP 400',logHint:hint});
+  hint={...hint,idPrefix:'abc'};
+  assert.deepEqual(await model.image({...input,includeLogHint:true},signal),{observation:'HTTP 400'});
+});
