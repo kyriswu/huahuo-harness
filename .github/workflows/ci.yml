@@ -37,6 +37,8 @@ jobs:
           npm run check
           for file in scripts/*.mjs scripts/release/*.mjs; do node --check "$file"; done
           for file in scripts/*.sh scripts/release/*.sh; do bash -n "$file"; done
+      - name: Verify read-only diagnosis contract
+        run: node --import tsx --test test/support-diagnostics.test.ts
       - name: Full cloud verification
         if: github.event_name == 'workflow_dispatch' && inputs.full_tests
         run: npm test && npm run build

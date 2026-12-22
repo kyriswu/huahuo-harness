@@ -12,6 +12,7 @@
     "local": "node --env-file=.env scripts/local.mjs",
     "build": "node scripts/cloud.mjs build",
     "start": "node scripts/cloud.mjs start",
+    "diagnostics:start": "node src/diagnostics/main.ts",
     "check": "tsc --noEmit",
     "test": "node --import tsx --test test/*.test.ts",
     "runner": "node --env-file-if-exists=.env scripts/local.mjs --runner-only",

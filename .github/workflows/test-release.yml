@@ -3,6 +3,11 @@ name: Test Harness release
 on:
   workflow_dispatch:
     inputs:
+      component:
+        description: Deployable component
+        type: choice
+        options: [harness, diagnostics]
+        default: harness
       enable_feishu_direct:
         description: Enable and verify Feishu private handoff cards
         type: boolean
@@ -28,6 +33,8 @@ jobs:
     if: github.repository == 'kyriswu/huahuo-harness' && github.ref == 'refs/heads/main'
     environment: test
     runs-on: ubuntu-24.04-arm
+    env:
+      HARNESS_RELEASE_COMPONENT: ${{ inputs.component }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -47,6 +54,9 @@ jobs:
           for file in scripts/*.sh scripts/release/*.sh; do bash -n "$file"; done
       - name: Install Alibaba Cloud CLI
         uses: aliyun/setup-aliyun-cli-action@09a5f86915bb556e27bf050e9a5e339aeb073df5
+      - name: Verify diagnosis component tests
+        if: inputs.component == 'diagnostics'
+        run: node --import tsx --test test/support-diagnostics.test.ts
       - name: Configure test RAM credentials
         env:
           ALIYUN_ACCESS_KEY_ID: ${{ secrets.ALIYUN_ACCESS_KEY_ID }}
@@ -55,8 +65,13 @@ jobs:
       - name: Build and stage immutable test image
         run: |
           set -euo pipefail
-          image="huahuo-harness:git-$GITHUB_SHA"
-          docker build --platform linux/arm64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
+          if [[ "$HARNESS_RELEASE_COMPONENT" == diagnostics ]]; then
+            image="huahuo-harness:diagnostics-git-$GITHUB_SHA"
+            docker build --platform linux/arm64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -f Dockerfile.diagnostics -t "$image" .
+          else
+            image="huahuo-harness:git-$GITHUB_SHA"
+            docker build --platform linux/arm64 --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image" .
+          fi
           docker save "$image" | gzip -1 > "$RUNNER_TEMP/harness-image.tar.gz"
           node scripts/release/transfer-image.mjs
       - name: Deploy through existing test release server

@@ -5,13 +5,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const operation = readFileSync(new URL('./import-image.sh', import.meta.url), 'utf8').trimEnd() + '\n'
-  + readFileSync(new URL('./deploy-test.sh', import.meta.url), 'utf8').trimEnd() + '\n';
+const component = process.env.HARNESS_RELEASE_COMPONENT || 'harness';
+if (!['harness', 'diagnostics'].includes(component)) throw new Error('INVALID_RELEASE_COMPONENT');
+const importScript = readFileSync(new URL('./import-image.sh', import.meta.url), 'utf8').trimEnd() + '\n';
+const operation = component === 'diagnostics'
+  ? importScript + "diagnostics_manifest=$(cat <<'DIAGNOSTICS_MANIFEST'\n"
+    + readFileSync(new URL('../../deploy/kubernetes/diagnostics-test.yaml', import.meta.url), 'utf8').trimEnd()
+    + '\nDIAGNOSTICS_MANIFEST\n)\n' + readFileSync(new URL('./deploy-diagnostics-test.sh', import.meta.url), 'utf8').trimEnd() + '\n'
+  : importScript + readFileSync(new URL('./deploy-test.sh', import.meta.url), 'utf8').trimEnd() + '\n';
 const operationHash = createHash('sha256').update(operation).digest('hex');
 const revision = process.env.GITHUB_SHA;
 const enableFeishuCards = process.env.HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS === '1';
 const enableFeishuImages = process.env.HARNESS_ENABLE_FEISHU_HANDOFF_IMAGES === '1';
 const enableFeishuDirect = enableFeishuCards || enableFeishuImages || process.env.HARNESS_ENABLE_FEISHU_DIRECT === '1' ? '1' : '0';
+if (component === 'diagnostics' && enableFeishuDirect === '1') throw new Error('DIAGNOSTICS_HAS_NO_FEISHU_RELEASE_OPTIONS');
 const feishuCallback = enableFeishuCards ? {
   encryptKey: process.env.HARNESS_FEISHU_DIRECT_CALLBACK_ENCRYPT_KEY,
   token: process.env.HARNESS_FEISHU_DIRECT_CALLBACK_TOKEN,
@@ -64,7 +71,7 @@ async function onNode(script, label) {
     if (result?.InvocationStatus === 'Success' && result.ExitCode === 0) return String(result.Output ?? '').trim();
     if (result && !['Pending', 'Running', 'Stopping', 'Scheduled', 'Waiting', 'Registering'].includes(result.InvocationStatus)) {
       for (const entry of String(result.Output ?? '').split('\n')) {
-        if (/^HARNESS_RELEASE_CHECK (?:auth_mount|deployment_read|deployment_patch|rollout|health|overview|feishu_config|feishu_api|feishu_ready|feishu_callback_secret|feishu_callback|feishu_screenshots|rollback)(?: [0-9]{1,10})?$/u.test(entry)
+        if (/^HARNESS_RELEASE_CHECK (?:auth_mount|deployment_read|deployment_patch|rollout|health|overview|feishu_config|feishu_api|feishu_ready|feishu_callback_secret|feishu_callback|feishu_screenshots|rollback|diagnostics_rollout|diagnostics_health|diagnostics_auth)(?: [0-9]{1,10})?$/u.test(entry)
           || /^HARNESS_RELEASE_NETWORK (?:feishu|accounts) (?:dns|connect|ipv4|proxy) (?:[A-Z][A-Z_0-9]{1,38}|[0-9]{1,3})$/u.test(entry)) {
           log('release.check', { detail: entry });
         }
@@ -119,6 +126,7 @@ rm -f "$dir/transfer.key" "$dir/transfer.crt" "$dir/bundle.json"
 k() { /usr/bin/kubectl --kubeconfig="$dir/kubeconfig" "$@"; }
 printf '%s  %s\\n' '${operationHash}' "$dir/operation.sh" | sha256sum --check --status
 export KUBECONFIG="$dir/kubeconfig" GITHUB_SHA='${revision}' GITHUB_STEP_SUMMARY="$dir/summary"
+export HARNESS_RELEASE_COMPONENT='${component}'
 export HARNESS_ENABLE_FEISHU_DIRECT='${enableFeishuDirect}'
 export HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS='${enableFeishuCards ? '1' : '0'}'
 export HARNESS_ENABLE_FEISHU_HANDOFF_IMAGES='${enableFeishuImages ? '1' : '0'}'
