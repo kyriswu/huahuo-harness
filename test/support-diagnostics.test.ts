@@ -6,6 +6,7 @@ import { boundedTerms, reply, type LogChat } from '../src/diagnostics/chat.ts';
 import { plan } from '../src/diagnostics/planner.ts';
 import { answer } from '../src/diagnostics/report.ts';
 import { diagnosticServer, loadKeys } from '../src/diagnostics/server.ts';
+import { Agent } from '@mastra/core/agent';
 
 test('uses explicit diagnostic vocabulary, asks about ambiguous topics, and handles action requests', async () => {
   assert.deepEqual(await plan({question:'录音上传了为什么没有文字？',previous:'unknown',clues:['upload','transcription']}),
@@ -85,4 +86,30 @@ test('validates investigator tools and screenshot requests independently of the 
   assert.ok(investigationInput.safeParse(valid).success);
   assert.ok(!investigationInput.safeParse({...valid,databaseUrl:'external'}).success);
   assert.ok(!imageInput.safeParse({mime:'image/svg+xml',data:'0'.repeat(40)}).success);
+});
+
+test('investigator supplies optional search defaults and continues verified read-only leads',async t=>{
+  const {configuredInvestigator}=await import('../src/diagnostics/investigation.ts');
+  const investigator=configuredInvestigator({HARNESS_UTILITY_MODEL:'openai/gpt-4o-mini',
+    HARNESS_PLANNER_MODEL:'openai/gpt-4o',OPENAI_API_KEY:'local-fixture'})!;
+  const search={repo:'app',term:'disconnect',pathPrefix:'',offset:0};
+  const read={repo:'app',path:'lib/controller.dart',line:240};
+  let candidate=false;
+  const generated:string[]=[];
+  t.mock.method(Agent.prototype,'generate',async function(this:Agent){
+    generated.push(this.id);
+    if(this.id==='diagnostics-next-reads') return {text:JSON.stringify({calls:[
+      {tool:'searchCode',args:search},
+      {tool:'readCode',args:read},
+      {tool:'writeCode',args:{path:'lib/controller.dart',content:'changed'}},
+    ]}),toolCalls:[]};
+    if(candidate) return {text:'暂时不能确认断开后的行为。',toolCalls:[]};
+    return {text:'',toolCalls:[{payload:{toolName:'searchCode',args:{repo:'app',term:'disconnect'}}}]};
+  });
+  const input={question:'断开后会重连吗？',history:[],materials:[],steps:[],finishOnly:false};
+  assert.deepEqual(await investigator.step(input,AbortSignal.timeout(3000)),{calls:[{tool:'searchCode',args:search}]});
+  candidate=true;
+  const next={...input,steps:[{tool:'searchCode',input:JSON.stringify(search),result:'lib/controller.dart:240'}]};
+  assert.deepEqual(await investigator.step(next,AbortSignal.timeout(3000)),{calls:[{tool:'readCode',args:read}]});
+  assert.deepEqual(generated,['diagnostics-investigator','diagnostics-investigator','diagnostics-next-reads']);
 });
