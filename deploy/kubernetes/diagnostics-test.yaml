@@ -17,6 +17,10 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: arm64
+      imagePullSecrets:
+        - name: acr-credential-secret-aggregation
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
