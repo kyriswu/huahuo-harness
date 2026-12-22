@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { once } from 'node:events';
+import { reply, type LogChat } from '../src/diagnostics/chat.ts';
 import { plan } from '../src/diagnostics/planner.ts';
 import { answer } from '../src/diagnostics/report.ts';
 import { diagnosticServer, loadKeys } from '../src/diagnostics/server.ts';
@@ -54,4 +55,21 @@ test('environment-specific HMAC protects the standalone routes and rejects repla
   assert.equal((await fetch(origin+path,{method:'POST',headers:signed('production'),body})).status,401);
   assert.equal((await fetch(origin+path,{method:'POST',headers:signed('test'),body:body.replace('文档解析','录音上传')})).status,401);
   assert.equal((await fetch(origin+'/api/harness/v1/batches',{method:'POST',headers:signed('test'),body})).status,404);
+});
+
+test('answers arbitrary log questions and follow-ups without requesting a selection or more input', async () => {
+  const signal = AbortSignal.timeout(2000);
+  const input = { question: '然后又连上了吗', history: [{ question: '蓝牙几点断开的', answer: '10 点。' }],
+    facts: ['10:00 ble.disconnect', '10:01 ble.connected'] };
+  const model: LogChat = { search: async () => ({ groups: [] }), answer: async seen => {
+    assert.deepEqual(seen, input);
+    return { answer: '10:01 重新连上了。', evidence: [1] };
+  } };
+  assert.deepEqual(await reply(input, model, signal), { answer: '10:01 重新连上了。' });
+  for (const bad of [{ answer: '你用哪种手机？', evidence: [0] }, { answer: '请补充设备型号。', evidence: [0] },
+    { answer: '电池没电了。', evidence: [] }, { answer: '硬件损坏。', evidence: [83] }]) {
+    assert.deepEqual(await reply(input, { ...model, answer: async () => bad }, signal), { answer: '现有记录里查不到。' });
+  }
+  assert.match((await reply(input, undefined, signal)).answer, /当前不可用/);
+  assert.deepEqual(await reply({ ...input, facts: [] }, model, signal), { answer: '现有记录里查不到。' });
 });

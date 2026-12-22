@@ -28,10 +28,10 @@ console.log('HARNESS_RELEASE_CHECK diagnostics_health 200');
 const path='/v1/diagnostics/plan';
 const body=JSON.stringify({question:'文档解析',previous:'unknown',clues:['document']});
 const key=process.env.DIAGNOSTICS_TEST_SIGNING_KEY;
-function headers(env) {
+function headers(env, route=path, payload=body) {
   const timestamp=String(Date.now()),nonce=randomBytes(16).toString('hex');
   const signature=createHmac('sha256',key)
-    .update(['POST',path,env,timestamp,nonce,createHash('sha256').update(body).digest('hex')].join('\n')).digest('hex');
+    .update(['POST',route,env,timestamp,nonce,createHash('sha256').update(payload).digest('hex')].join('\n')).digest('hex');
   return {'Content-Type':'application/json','x-diagnostics-environment':env,'x-diagnostics-timestamp':timestamp,
     'x-diagnostics-nonce':nonce,'x-diagnostics-signature':signature};
 }
@@ -41,6 +41,12 @@ assert.equal((await valid.json()).scenario,'document');
 const crossed=await fetch(root+path,{method:'POST',headers:headers('production'),body,signal:AbortSignal.timeout(4000)});
 assert.equal(crossed.status,401);
 console.log('HARNESS_RELEASE_CHECK diagnostics_auth 200');
+assert.ok(process.env.OPENAI_API_KEY?.trim() && process.env.DIAGNOSTICS_MODEL?.startsWith('openai/'));
+const chat='/v1/diagnostics/chat', empty=JSON.stringify({question:'蓝牙断开几次',history:[],facts:[]});
+const response=await fetch(root+chat,{method:'POST',headers:headers('test',chat,empty),body:empty,signal:AbortSignal.timeout(4000)});
+assert.equal(response.status,200);
+assert.deepEqual(await response.json(),{answer:'现有记录里查不到。'});
+console.log('HARNESS_RELEASE_CHECK diagnostics_chat 200');
 JS
 
 # Verify that the intended Admin workload can reach the private diagnostic

@@ -4,9 +4,11 @@ import { environment, planInput, reportInput, type Environment } from './protoco
 import { plan, type Classifier } from './planner.ts';
 import { answer } from './report.ts';
 
-const maxBody = 16_384;
+import { chatInput, reply, searchInput, searchTerms, type LogChat } from './chat.ts';
+
+const maxBody = 128 * 1024;
 const signatureWindowMs = 60_000;
-const routes = { plan: '/v1/diagnostics/plan', report: '/v1/diagnostics/report' } as const;
+const routes = { plan: '/v1/diagnostics/plan', report: '/v1/diagnostics/report', chat: '/v1/diagnostics/chat', search: '/v1/diagnostics/search' } as const;
 type Keys = Partial<Record<Environment, string>>;
 
 export function loadKeys(env = process.env): Keys {
@@ -55,14 +57,14 @@ function signedRequest(request: IncomingMessage, keys: Keys, now: number): Signe
   if (key) return { env: env.data, timestamp, nonce, signature, key };
 }
 
-export function diagnosticServer(keys: Keys, classifier?: Classifier, now = Date.now) {
+export function diagnosticServer(keys: Keys, classifier?: Classifier, now = Date.now, chat?: LogChat) {
   const seen = new Map<string, number>();
   let active = 0;
   const server = createServer({ requestTimeout: 12_000, headersTimeout: 5000 }, async (request, response) => {
     if (request.method === 'GET' && request.url === '/healthz') {
       json(response, 200, { status: 'ready' }); return;
     }
-    if (request.method !== 'POST' || (request.url !== routes.plan && request.url !== routes.report)) {
+    if (request.method !== 'POST' || (request.url !== routes.plan && request.url !== routes.report && request.url !== routes.chat && request.url !== routes.search)) {
       json(response, 404, { error: 'NOT_FOUND' }); return;
     }
     const signed = signedRequest(request, keys, now());
@@ -93,6 +95,23 @@ export function diagnosticServer(keys: Keys, classifier?: Classifier, now = Date
         const parsed = planInput.safeParse(data);
         if (!parsed.success) { json(response, 400, { error: 'INVALID_PLAN' }); return; }
         json(response, 200, await plan(parsed.data, classifier));
+      } else if (request.url === routes.chat || request.url === routes.search) {
+        const controller = new AbortController();
+        const cancel = () => controller.abort();
+        response.once('close', cancel);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(request.url === routes.chat ? 23_000 : 7500)]);
+        try {
+          if (request.url === routes.chat) {
+            const parsed = chatInput.safeParse(data);
+            if (!parsed.success) { json(response, 400, { error: 'INVALID_CHAT' }); return; }
+            json(response, 200, await reply(parsed.data, chat, signal));
+          } else {
+            const parsed = searchInput.safeParse(data);
+            if (!parsed.success) { json(response, 400, { error: 'INVALID_SEARCH' }); return; }
+            const terms = await chat?.search(parsed.data, signal).catch(() => undefined);
+            json(response, 200, searchTerms.safeParse(terms).data ?? { groups: [] });
+          }
+        } finally { response.removeListener('close', cancel); }
       } else {
         const parsed = reportInput.safeParse(data);
         if (!parsed.success) { json(response, 400, { error: 'INVALID_REPORT' }); return; }
@@ -103,6 +122,6 @@ export function diagnosticServer(keys: Keys, classifier?: Classifier, now = Date
     } finally { active--; }
   });
   server.maxConnections = 32;
-  server.setTimeout(12_000, socket => socket.destroy());
+  server.setTimeout(30_000, socket => socket.destroy());
   return server;
 }
