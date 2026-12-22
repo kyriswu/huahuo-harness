@@ -74,11 +74,11 @@ async function sync(entry) {
       shellQuote(knownHosts) + ' -i ' + shellQuote(privateKey);
   }
   const checkout = join(root, entry.name + '.git');
-  let revision;
+  let revision,previous;
   try {
     const head = ownCommand('git', ['ls-remote', '--exit-code', remote, 'refs/heads/' + entry.branch], gitEnv).toString().trim().split('\t')[0];
     assert.match(head, shaPattern);
-    const previous = await existingManifest(entry);
+    previous = await existingManifest(entry);
     if (previous?.revision === head) {
       try {
         await client.head(prefix + entry.name + '/' + previous.digest + '.gz');
@@ -95,6 +95,10 @@ async function sync(entry) {
   } finally { rmSync(privateKey, { force: true }); }
   try {
     const { packed, manifest } = buildSourceIndex(entry, checkout, revision, { binary: installCodeGraph(), container: true });
+    if(previous&&previous.revision!==revision)
+      manifest.previous={revision:previous.revision,digest:previous.digest,indexedAt:previous.indexedAt};
+    else if(previous?.previous&&shaPattern.test(previous.previous.revision)&&digestPattern.test(previous.previous.digest))
+      manifest.previous=previous.previous;
     const options = type => ({ headers: { 'x-oss-object-acl': 'private', 'Content-Type': type } });
     const packKey = prefix + entry.name + '/' + manifest.digest + '.gz';
     await client.put(packKey, packed, options('application/gzip'));
