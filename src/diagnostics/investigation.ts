@@ -119,7 +119,7 @@ export function configuredInvestigator(env = process.env): Investigator | undefi
       if (calls.length && !input.finishOnly) return {calls};
       if (!result.text.trim()) throw Error('INVESTIGATION_EMPTY_STEP');
       const answer = result.text.trim().slice(0,3500);
-      if (!input.finishOnly && input.steps.length && input.steps.length < 20) {
+      if (!input.finishOnly && (input.steps.length || input.materials.length) && input.steps.length < 20) {
         try {
           const remainingTime = AbortSignal.any([signal,AbortSignal.timeout(28000)]);
           const checked = await (graph?graphReview:review).generate(JSON.stringify({...input,draft:answer}),options(remainingTime));
