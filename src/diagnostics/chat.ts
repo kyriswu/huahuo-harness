@@ -36,7 +36,7 @@ export async function reply(input: Chat, model: LogChat | undefined, signal: Abo
 }
 
 export function configuredChat(env = process.env): LogChat | undefined {
-  const model = env.DIAGNOSTICS_MODEL?.trim();
+  const model = env.HARNESS_UTILITY_MODEL?.trim() || env.DIAGNOSTICS_MODEL?.trim();
   if (!model || !model.startsWith('openai/') || !env.OPENAI_API_KEY) return;
   const make = (id: string, instructions: string) => {
     const agent = new Agent({ id, name: id, model: model as `openai/${string}`, instructions });
