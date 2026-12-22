@@ -59,6 +59,12 @@ spec:
               value: "1"
             - name: NO_PROXY
               value: localhost,127.0.0.1,.svc,.cluster.local
+            - name: DEEPSEEK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: huahuo-agent-secrets
+                  key: DEEPSEEK_API_KEY
+                  optional: true
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef:
