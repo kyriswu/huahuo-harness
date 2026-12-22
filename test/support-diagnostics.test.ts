@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import { once } from 'node:events';
-import { reply, type LogChat } from '../src/diagnostics/chat.ts';
+import { boundedTerms, reply, type LogChat } from '../src/diagnostics/chat.ts';
 import { plan } from '../src/diagnostics/planner.ts';
 import { answer } from '../src/diagnostics/report.ts';
 import { diagnosticServer, loadKeys } from '../src/diagnostics/server.ts';
@@ -72,4 +72,9 @@ test('answers arbitrary log questions and follow-ups without requesting a select
   }
   assert.match((await reply(input, undefined, signal)).answer, /当前不可用/);
   assert.deepEqual(await reply({ ...input, facts: [] }, model, signal), { answer: '现有记录里查不到。' });
+});
+
+test('additional model synonyms are bounded without losing the search concepts', () => {
+  const groups = boundedTerms({groups:[[' ', '蓝牙','bluetooth','蓝牙'],Array.from({length:14},(_,i)=>'keyword'+i)]}).groups;
+  assert.deepEqual(groups[0],['蓝牙','bluetooth']); assert.equal(groups[1]?.length,8);
 });
