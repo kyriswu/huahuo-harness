@@ -13,6 +13,9 @@ const shapes = {
   searchRequests: z.object({ route:z.string().regex(/^\/api\/v1\/[A-Za-z0-9_:/.-]{1,140}$/),status:z.number().int().min(100).max(599),at:z.string().min(20).max(35) }),
   readCode: z.object({ repo, path, line:z.number().int().positive().max(100000) }),
   searchFile: z.object({ material, groups:z.array(z.array(term).min(1).max(6)).max(4) }),
+  queryMetadata: z.object({ material:z.number().int().min(0).max(12), table:z.string().max(64),
+    columns:z.array(z.string().min(1).max(64)).max(8),
+    filters:z.array(z.object({column:z.string().min(1).max(64),value:z.string().max(120)})).max(4), count:z.boolean() }),
   readBusiness: z.object({ material, dataset:z.enum(['tasks','uploads','transcriptions','documents','assets']), terms:z.array(term).max(4) }),
   readServiceLogs: z.object({ material, terms:z.array(term).max(4) }),
 };
@@ -22,6 +25,7 @@ const descriptions: Record<ToolName,string> = {
   searchRequests:'当附件没有账号或 trace 但可从截图或日志看到请求时间、状态和端点时，按明确的带时区 ISO 时间和路由查测试 API 前后十分钟的同类响应总数。不能由总数推断某人的根因。',
   readCode:'打开已查到的精确文件和行号附近的源码，理解实现、输入校验、错误映射或调用方。',
   searchFile:'通读附件。空 groups 看概况；给出关键词可查全文和时间、次数、附近事件。组内词任选，组间同时满足。',
+  queryMetadata:'查看专用只读账号实际可查询的业务表和字段：table 填空串、material 填 0、columns 和 filters 填空数组。随后可对任一已列出的表查询选定列，给出登记日志序号，按该账号和日志日期自动限定；filters 为等值条件，count 可查询总数。适用于其他业务、精确字段和统计问题。',
   readBusiness:'查该登记日志对应账号和时间内的测试业务记录。tasks 支持任意任务类型。terms 帮助关联客户端事件。',
   readServiceLogs:'查共享 Loki 的测试服务日志。沿已核对账号的 trace 或关联的数据库记录查服务端事件。terms 为客户端事件关键词。',
 };
@@ -29,7 +33,7 @@ function spec<K extends ToolName>(name: K) {
   return createTool({ id:name, description:descriptions[name], inputSchema:shapes[name] });
 }
 const tools = { searchCode:spec('searchCode'), readCode:spec('readCode'), searchRequests:spec('searchRequests'), searchFile:spec('searchFile'),
-  readBusiness:spec('readBusiness'), readServiceLogs:spec('readServiceLogs') };
+  readBusiness:spec('readBusiness'), queryMetadata:spec('queryMetadata'), readServiceLogs:spec('readServiceLogs') };
 const step = z.strictObject({ tool:z.string().max(40), input:z.string().max(1200), result:z.string().max(5200) });
 export const investigationInput = z.strictObject({
   draft:z.string().max(3500).optional(), question:z.string().min(1).max(1800), history:z.array(z.strictObject({ question:z.string().max(1800),answer:z.string().max(3500) })).max(8),
