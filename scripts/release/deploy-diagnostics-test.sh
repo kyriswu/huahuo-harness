@@ -10,6 +10,7 @@ k() { ./kubectl -n ns-applications --request-timeout=20s "$@"; }
 k get secret huahuo-diagnostics-test -o json | jq -e '
   .data.SIGNING_KEY | @base64d | test("^\\S{32,256}$")
 ' >/dev/null
+k get secret acr-credential-secret-aggregation -o json | jq -e '.type == "kubernetes.io/dockerconfigjson"' >/dev/null
 manifest="$(printf '%s\n' "$diagnostics_manifest" |
   sed "s|registry.example.com/huahuo/huahuo-harness:replace-with-diagnostics-release|$HARNESS_RELEASE_IMAGE|g")"
 printf '%s\n' "$manifest" | k apply --server-side --field-manager=harness-diagnostics-test-release --dry-run=server -f - >/dev/null
