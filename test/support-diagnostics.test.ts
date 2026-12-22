@@ -139,7 +139,7 @@ test('enables graph tools only for a graph-capable client and allows ordinary re
     return {text:'你好！',toolCalls:[]};
   });
   assert.deepEqual(await agent.step({...input,codeGraph:true},AbortSignal.timeout(3000)),{
-    calls:[{tool:'exploreCode',args:{repo:'funasr',symbol:'start',pathPrefix:'',direction:'both'}}],
+    calls:[{tool:'exploreCode',args:{repo:'funasr',symbol:'start',pathPrefix:'',direction:'both',snapshot:'latest'}}],
   });
   assert.deepEqual(await agent.step({...input,question:'你好'},AbortSignal.timeout(3000)),{answer:'你好！'});
 });
