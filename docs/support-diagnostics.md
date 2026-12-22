@@ -6,6 +6,6 @@
 
 在现有 **Test Harness release** 手动工作流中选择 `component=diagnostics`，其余选项使用默认。构建独立镜像、沿用既有测试私有镜像传输和 ACK 临时认证，部署并验证诊断 Service。诊断发布使用自己的镜像 tag 和 Deployment。健康验收包括签名请求和拒绝另一环境签名。现有真机测试的工作流默认仍选择 `harness`。
 
-签名接口 `/v1/diagnostics/chat` 接收脱敏问题、最近最多四轮对话和本轮的少量证据，其中可以包含日志摘录及已关联的测试库和 Loki 事实。较大文件通过 `/v1/diagnostics/search` 将问题转换为字面检索词，由 Admin 在整份文件中检索。优先使用测试 Harness 已配置的 `HARNESS_UTILITY_MODEL`，缺省时使用诊断 Deployment 中已验证的测试网关模型别名和既有 OpenAI 兼容服务配置，无模型工具、持久记忆或应用级正文日志。模型或服务不可用时，返回本次无法回答的原因。逐字节文件比对、业务账号、原始追踪号和查询凭据留在 Admin。
+签名接口 `/v1/diagnostics/chat` 接收脱敏问题、最近最多四轮对话和本轮的少量证据，其中可以包含日志摘录及已关联的测试库和 Loki 事实。较测试 Admin 通过签名的 `/v1/diagnostics/step` 发送当前问题、附件概况和已完成的读取。Mastra 选择下一次工具调用，Admin 保存调用、执行只读工具并返回观测，直到模型给出回答。工具包括附件全文检索、仓库搜索、按行读代码、测试业务记录、关联服务日志和按路由及时间查看请求计数。截图通过 `/v1/diagnostics/image` 读取，同一张图可以按追问重新查看。模型使用已配置的测试模型网关，应用日志只记录状态。数据库账号、OSS 授权和查询范围均由 Admin 管理。
 
 本机验证使用 `npm run check`、`node --import tsx --test test/support-diagnostics.test.ts` 和 `npm test`。对应花火 Server 管理后台负责日志包授权、实际数据库只读角色和 Loki 查询。后续接入正式环境时需为该环境登记单独签名密钥及其独立数据来源。当前只部署测试连接，未提供 IM 入口。

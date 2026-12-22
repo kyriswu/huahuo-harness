@@ -78,3 +78,11 @@ test('additional model synonyms are bounded without losing the search concepts',
   const groups = boundedTerms({groups:[[' ', '蓝牙','bluetooth','蓝牙'],Array.from({length:14},(_,i)=>'keyword'+i)]}).groups;
   assert.deepEqual(groups[0],['蓝牙','bluetooth']); assert.equal(groups[1]?.length,8);
 });
+
+test('validates investigator tools and screenshot requests independently of the legacy chat protocol',async()=>{
+  const {investigationInput,imageInput}=await import('../src/diagnostics/investigation.ts');
+  const valid={question:'帮我查',materials:['1 截图'],history:[],steps:[],finishOnly:false};
+  assert.ok(investigationInput.safeParse(valid).success);
+  assert.ok(!investigationInput.safeParse({...valid,databaseUrl:'external'}).success);
+  assert.ok(!imageInput.safeParse({mime:'image/svg+xml',data:'0'.repeat(40)}).success);
+});
