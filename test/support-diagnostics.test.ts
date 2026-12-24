@@ -144,6 +144,20 @@ test('enables graph tools only for a graph-capable client and allows ordinary re
   assert.deepEqual(await agent.step({...input,question:'你好'},AbortSignal.timeout(3000)),{answer:'你好！'});
 });
 
+test('lets a runtime-capable Admin investigate node load without an attachment', async t => {
+  const { configuredInvestigator } = await import('../src/diagnostics/investigation.ts');
+  const agent = configuredInvestigator({ HARNESS_UTILITY_MODEL: 'openai/gpt-4o-mini', OPENAI_API_KEY: 'local-fixture' })!;
+  const input = { question: '为什么服务器刚才负载升高', history: [], materials: [], steps: [], finishOnly: false };
+  const args = { topic: 'nodes', minutes: 20, node: 'node-01' };
+  t.mock.method(Agent.prototype, 'generate', async function (this: Agent) {
+    const calls = [{ payload: { toolName: 'readRuntime', args } }];
+    return { text: '现有信息还不能确定原因。', toolCalls: calls };
+  });
+  assert.deepEqual(await agent.step({ ...input, codeGraph: true, runtimeTools: true }, AbortSignal.timeout(3000)),
+    { calls: [{ tool: 'readRuntime', args }] });
+  assert.deepEqual(await agent.step(input, AbortSignal.timeout(3000)), { answer: '现有信息还不能确定原因。' });
+});
+
 test('final answers can include a short, shareable flow for a visual-capable caller',async t=>{
   const {configuredInvestigator}=await import('../src/diagnostics/investigation.ts');
   const agent=configuredInvestigator({HARNESS_UTILITY_MODEL:'openai/gpt-4o-mini',OPENAI_API_KEY:'local-fixture'})!;
