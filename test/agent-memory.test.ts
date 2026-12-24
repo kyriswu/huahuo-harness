@@ -86,10 +86,11 @@ test('native observer uses the threshold and its background model never blocks a
   const notes=await memory.context(fact.runId);
   assert.match(notes.observations,/等待本人在设备上操作/);
   assert.deepEqual(await memory.context('sibling-run'),{workingMemory:'',observations:''});
-  const normal = new CaseAgentMemory({storage:store,model:observer(calls)});
+  const normalCalls: string[] = [];
+  const normal = new CaseAgentMemory({storage:store,model:observer(normalCalls)});
   await normal.record({...fact,runId:'short-case'});
   await normal.settled();
-  assert.equal(calls.length,1,'short case at the production threshold needs no model calls');
+  assert.equal(normalCalls.length,0,'short case at the production threshold needs no model calls');
   for(let n=1;n<=50;n++) {
     await normal.record({runId:'long-case',stepId:'step-'+n,eventId:'vision-'+n,kind:'visual-observed'});
     await normal.record({runId:'long-case',stepId:'step-'+n,eventId:'passed-'+n,kind:'step-verified'});
@@ -97,6 +98,6 @@ test('native observer uses the threshold and its background model never blocks a
   await normal.settled();
   const long=await normal.context('long-case');
   assert.match(long.observations,/等待本人在设备上操作/);
-  assert.ok(calls.length > 1,'long case calls the native Observer at the production threshold');
+  assert.ok(normalCalls.length > 0,'long case calls the native Observer at the production threshold');
   await normal.settled();
 });
