@@ -12,7 +12,7 @@ import { describeCheck, type Finding } from './goal/report.js';
 import { goalProgram, instructions } from './goal-program.js';
 
 export function goalEnabled() {
-  return !process.env.HARNESS_GOAL_DEVICE && !!process.env.HARNESS_GOAL_ANDROID && (process.env.HARNESS_BIND_HOST || '127.0.0.1') === '127.0.0.1'
+  return process.env.NODE_ENV === 'test' && !process.env.HARNESS_GOAL_DEVICE && !!process.env.HARNESS_GOAL_ANDROID && (process.env.HARNESS_BIND_HOST || '127.0.0.1') === '127.0.0.1'
     && !process.env.HUAHUO_AUTH_URL;
 }
 

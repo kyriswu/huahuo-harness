@@ -19,13 +19,14 @@ type GoalAction struct {
 }
 
 type GoalObservation struct {
-	Seq     int           `json:"seq"`
-	Frame   int           `json:"frame"`
-	Items   []GoalControl `json:"items"`
-	Version string        `json:"version"`
-	Error   string        `json:"error,omitempty"`
-	Shot    string        `json:"shot,omitempty"`
-	Applied bool          `json:"applied,omitempty"`
+	Assistance string        `json:"assistance,omitempty"`
+	Seq        int           `json:"seq"`
+	Frame      int           `json:"frame"`
+	Items      []GoalControl `json:"items"`
+	Version    string        `json:"version"`
+	Error      string        `json:"error,omitempty"`
+	Shot       string        `json:"shot,omitempty"`
+	Applied    bool          `json:"applied,omitempty"`
 }
 
 type GoalExchange struct {

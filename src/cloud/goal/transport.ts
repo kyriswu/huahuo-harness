@@ -15,6 +15,7 @@ const receipt = z.strictObject({
   seq: z.int().nonnegative(), frame: z.int().positive(), items: z.array(control).max(100),
   version: z.string().min(1).max(128), applied: z.boolean().optional(), error: z.string().max(160),
   shot: z.string().max(5_500_000).optional(),
+  assistance: z.enum(['unlock','login']).optional(),
 }).partial({error:true});
 export const exchangeSchema = leaseSchema.extend({ hardwareHash: hardwareHashSchema, connectionId: connectionIdSchema, receipt });
 export type Receipt = z.infer<typeof receipt>;
@@ -28,6 +29,24 @@ export function exchange(missions: Missions, input: Request) {
   const frame = input.receipt;
   if (state.status === 'finished' || state.status === 'stopping' || state.deadline <= Date.now()) return { stop: true };
   if (state.version && state.version !== frame.version) return;
+  if (frame.assistance) {
+    if (state.pending || frame.seq !== (state.page?.seq ?? 0)) return;
+    if (state.status !== 'waiting') missions.update(state.id, revision, data => {
+      data.status = 'waiting';
+      data.progress = frame.assistance === 'unlock' ? '请解锁测试手机，解锁后会自动继续。' : '请在手机完成测试账号登录，回到首页后自动继续。';
+      data.history.push(data.progress);
+    });
+    return {};
+  }
+  if (state.status === 'waiting' && state.page && state.page.seq === frame.seq && frame.frame > state.page.frame) {
+    missions.update(state.id, revision, data => {
+      data.status = 'running';
+      data.page = frame;
+      data.progress = '已恢复，重新核对手机现场';
+      data.history.push(data.progress);
+    });
+    return {};
+  }
   if (state.page && state.page.seq === frame.seq) return { action: state.pending };
   if (state.page ? !state.pending || frame.seq !== state.pending.seq || frame.frame <= state.page.frame : frame.seq !== 0) return;
   const next = missions.update(state.id, revision, data => {

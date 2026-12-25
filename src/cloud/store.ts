@@ -1,3 +1,4 @@
+import { render } from './goal/runtime.js';
 import { Missions, type Mission } from './goal/state.js';
 import { goalJobSchema } from '../shared/protocol.js';
 import { summarizeExecutions, type ExecutionSample } from './execution-summary.js';
@@ -1715,7 +1716,8 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (!this.hasActiveLease(row, this.now())) return false;
       if (goal.state.status !== 'finished') this.goals.update(id, goal.revision, state => {
         state.status = 'finished';
-        state.report = state.reason ?? '未核实 · 执行端已结束';
+        state.reason ??= review ? '未核实 · 操作结果待核对' : '未核实 · 执行端已结束';
+        state.report ??= render(state);
       });
       this.db.prepare("UPDATE harness_runs SET status='completed',review_state=?,updated_at=? WHERE run_id=?")
         .run(review ? 'required' : 'clear', this.now(), id);
@@ -3101,7 +3103,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       const goal = this.goals.load(id)!;
       this.goals.update(id, goal.revision, state => {
         state.status = 'finished';
-        state.report = state.reason ?? '环境受阻 · 等待设备超时';
+        state.report ??= state.reason ?? '环境受阻 · 等待设备超时';
       });
       this.db.prepare("UPDATE harness_runs SET status='completed',updated_at=? WHERE run_id=?").run(now, id);
     }
