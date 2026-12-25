@@ -498,3 +498,9 @@ func (c *Client) FinishGoal(ctx context.Context, lease protocol.Lease, review bo
 		Review bool `json:"review"`
 	}{lease, review}, nil)
 }
+
+func (c *Client) GoalExchange(ctx context.Context, in protocol.GoalExchange) (protocol.GoalReply, error) {
+	var out protocol.GoalReply
+	err := c.post(ctx, "goal-exchange", in, &out)
+	return out, err
+}

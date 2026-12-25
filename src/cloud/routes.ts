@@ -31,7 +31,8 @@ import { macSetupPath } from './device-onboarding.js';
 import { macSetupGuide } from './mac-setup-guide.js';
 import { apkPublisherGuide } from './apk-publisher-guide.js';
 import { chatRequestSchema, configuredApp, HarnessChat } from './chat.js';
-import { goalTarget } from './goal/runtime.js';
+import { exchange, exchangeSchema } from './goal/transport.js';
+import { goalTarget, startGoal } from './goal/runtime.js';
 import { goalScreenshot } from './goal-test.js';
 import { desktopReleaseHeaders, serveDesktopRelease } from './desktop-release.js';
 import { normalizeCases } from './normalize.js';
@@ -1212,6 +1213,13 @@ export const harnessRoutes = [
     const token = store.grantScreenRestore(nodeId, runId, hardwareHash, connectionId);
     return token ? json({ token }) : json({ error: 'Device settings cannot be restored while another operation owns the device' }, 409);
   }),
+  post('/runner/goal-exchange', 'runner', exchangeSchema, input => {
+    const store = getStore();
+    const job = store.goalLease(input.nodeId, input.runId, input.leaseToken, input.hardwareHash, input.connectionId);
+    const reply = job && exchange(store.goals, input);
+    if (reply) startGoal(store.goals, input.runId);
+    return reply ? json(reply) : json({error:'Goal receipt does not match'},409);
+  }, 6_000_000),
   post('/runner/goal-finish', 'runner', leaseSchema.extend({ review: z.boolean() }),
     ({nodeId, runId, leaseToken, review}) => getStore().finishGoal(nodeId, runId, leaseToken, review)
       ? json({accepted: true}) : json({error: 'Goal lease expired'}, 409)),

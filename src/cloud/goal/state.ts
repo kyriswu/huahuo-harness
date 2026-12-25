@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Fact } from './verdict.js';
+import type { Receipt, Command } from './transport.js';
 import type { Finding } from './report.js';
 
 export type Mission = {
@@ -11,6 +12,7 @@ export type Mission = {
   rounds: number; actions: number; reads: number; facts: Fact[]; checks: Finding[];
   branches: Record<string, { risk: string; status: 'active' | 'blocked' | 'done' }>;
   history: string[];
+  page?: Receipt; pending?: Command;
 };
 
 export function newMission(input: Pick<Mission, 'id' | 'conversation' | 'goal' | 'device' | 'app' | 'platform'>, now: number): Mission {
