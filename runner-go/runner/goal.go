@@ -17,9 +17,11 @@ var restrictedGoal = regexp.MustCompile("(?i)删除|清空|移除|注销|登录|
 var commitGoal = regexp.MustCompile("(?i)保存|提交|确认|确定|完成|save|submit|confirm|done")
 
 type GoalCheckpoint struct {
-	Version string                   `json:"version"`
-	Receipt protocol.GoalObservation `json:"receipt"`
-	Pending *protocol.GoalAction     `json:"pending,omitempty"`
+	Version  string                   `json:"version"`
+	Receipt  protocol.GoalObservation `json:"receipt"`
+	Inputs   []string                 `json:"inputs,omitempty"`
+	LastSave string                   `json:"lastSave,omitempty"`
+	Pending  *protocol.GoalAction     `json:"pending,omitempty"`
 }
 type goalCloud interface {
 	FinishGoal(context.Context, protocol.Lease, bool) error
@@ -38,7 +40,7 @@ func publicGoal(items []protocol.GoalControl, tag string, frame int) []protocol.
 	out := make([]protocol.GoalControl, len(items))
 	for i, c := range items {
 		c.ID = strconv.Itoa(frame) + "." + strconv.Itoa(i+1)
-		if privateGoal.MatchString(c.Label) {
+		if privateGoal.MatchString(c.Label) && !strings.HasPrefix(c.Label, tag) {
 			c.Label = "已隐藏"
 			c.Tap = false
 		} else if strings.Contains(c.Label, tag) {
@@ -106,7 +108,12 @@ func (s Service) runGoal(ctx context.Context, j Journal, device protocol.Device,
 	}
 	tag := a.Job.Goal.Tag
 	if cp.Pending != nil {
-		return finish("操作回执缺失", true)
+		if err := reconcileGoal(ctx, session, phone, cp, tag); err != nil {
+			return finish("操作回执缺失", true)
+		}
+		if err := s.Store.Save(&j); err != nil {
+			return j, err
+		}
 	}
 	if cp.Receipt.Frame == 0 {
 		if err := readGoal(ctx, session, phone, cp, tag, true); err != nil {
@@ -146,7 +153,12 @@ func (s Service) runGoal(ctx context.Context, j Journal, device protocol.Device,
 			return j, err
 		}
 		if err := applyGoal(ctx, session, phone, cp, tag); err != nil {
-			return finish("操作结果待确认", true)
+			if ctx.Err() != nil {
+				return j, nil
+			}
+			if err := reconcileGoal(ctx, session, phone, cp, tag); err != nil {
+				return finish("操作结果待确认", true)
+			}
 		}
 		cp.Pending = nil
 		if err := s.Store.Save(&j); err != nil {
@@ -220,7 +232,7 @@ func applyGoal(ctx context.Context, session Session, phone goalPhone, cp *GoalCh
 		}
 		cp.Receipt.Shot = shot
 		return nil
-	case "tap":
+	case "type", "tap":
 		for i, c := range prev.Items {
 			if c.ID != cmd.ID {
 				continue
@@ -230,19 +242,130 @@ func applyGoal(ctx context.Context, session Session, phone goalPhone, cp *GoalCh
 			}
 			current := cp.Receipt.Items[i]
 			current.ID = c.ID
-			if c != current || !c.Tap || c.Label == "" || commitGoal.MatchString(c.Label) {
+			if c != current || c.Disabled {
 				break
 			}
-			if err := phone.GoalTap(ctx, c); err != nil {
-				return err
+			if cmd.Op == "type" {
+				if !canType(cp, c, cmd.Value, tag) {
+					break
+				}
+				typed, ok := phone.(interface {
+					GoalType(context.Context, protocol.GoalControl, string) error
+				})
+				if !ok {
+					break
+				}
+				if err := typed.GoalType(ctx, c, cmd.Value); err != nil {
+					return err
+				}
+				cp.Inputs = append(cp.Inputs, cmd.Value)
+			} else {
+				if !c.Tap || c.Label == "" || !canTap(cp, c, tag) {
+					break
+				}
+				if err := phone.GoalTap(ctx, c); err != nil {
+					return err
+				}
 			}
 			cp.Receipt.Applied = true
 			if err := wait(ctx, 180*time.Millisecond); err != nil {
 				return err
 			}
-			return readGoal(ctx, session, phone, cp, tag, false)
+			if err := readGoal(ctx, session, phone, cp, tag, false); err != nil {
+				return err
+			}
+			if cmd.Op == "type" && !containsValue(cp.Receipt.Items, cmd.Value) {
+				cp.Receipt.Error = "未能核对写入值"
+			}
+			return nil
 		}
 	}
 	cp.Receipt.Error = "控件变化或不可操作"
+	return nil
+}
+
+var goalValue = regexp.MustCompile("^QA[a-f0-9]{8}-[a-zA-Z0-9-]{1,64}$")
+
+func containsValue(items []protocol.GoalControl, value string) bool {
+	for _, c := range items {
+		if c.Label == value {
+			return true
+		}
+	}
+	return false
+}
+
+func canType(cp *GoalCheckpoint, c protocol.GoalControl, value, tag string) bool {
+	if !goalValue.MatchString(value) || !strings.HasPrefix(value, tag+"-") || containsValue(cp.Receipt.Items, value) {
+		return false
+	}
+	if c.Kind != "input" && c.Kind != "custom" {
+		return false
+	}
+	if c.Label != "" && c.Label != "正文" && !strings.HasPrefix(c.Label, tag+"-") {
+		return false
+	}
+	for _, n := range cp.Receipt.Items {
+		if n.Kind == "input" && n.Label == "已隐藏" {
+			return false
+		}
+		if n.Kind == "custom" && n.Label != "正文" && n.Label != "" && !strings.HasPrefix(n.Label, tag+"-") {
+			return false
+		}
+	}
+	return true
+}
+
+func canTap(cp *GoalCheckpoint, c protocol.GoalControl, tag string) bool {
+	if !commitGoal.MatchString(c.Label) {
+		return true
+	}
+	if c.Label != "保存" && c.Label != "Save" {
+		return false
+	}
+	if len(cp.Inputs) == 0 {
+		return false
+	}
+	var seen []string
+	for _, n := range cp.Receipt.Items {
+		if strings.HasPrefix(n.Label, tag+"-") {
+			seen = append(seen, n.Label)
+		}
+	}
+	key := strings.Join(seen, "|")
+	if key == "" || key == cp.LastSave {
+		return false
+	}
+	cp.LastSave = key
+	return true
+}
+
+// A lost receipt is settled by observation, never by replaying the command.
+func reconcileGoal(ctx context.Context, session Session, phone goalPhone, cp *GoalCheckpoint, tag string) error {
+	cmd := cp.Pending
+	if cmd == nil {
+		return errors.New("缺少待核对操作")
+	}
+	if err := readGoal(ctx, session, phone, cp, tag, false); err != nil {
+		return err
+	}
+	cp.Receipt.Seq = cmd.Seq
+	cp.Receipt.Shot = ""
+	cp.Receipt.Applied = false
+	cp.Receipt.Error = "已重新读取，原操作未核实"
+	if cmd.Op == "type" {
+		if !containsValue(cp.Receipt.Items, cmd.Value) {
+			return errors.New("原输入未核实")
+		}
+		cp.Receipt.Error = "已读回本轮输入，原动作回执缺失"
+	}
+	if cmd.Op == "tap" {
+		if cp.LastSave != "" {
+			if !containsValue(cp.Receipt.Items, cp.LastSave) {
+				return errors.New("提交结果未核实")
+			}
+		}
+	}
+	cp.Pending = nil
 	return nil
 }

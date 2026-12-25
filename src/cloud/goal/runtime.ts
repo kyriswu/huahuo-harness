@@ -33,6 +33,7 @@ export function goalMessage(missions: Missions, id: string, conversation: string
 const action = z.discriminatedUnion('op', [
   z.object({ op: z.literal('scenario'), name: z.string().trim().min(1).max(64), risk: z.string().trim().min(1).max(140) }),
   z.object({ op: z.literal('tap'), id: z.string().regex(/^\d+\.\d+$/) }),
+  z.object({ op: z.literal('type'), id:z.string().regex(/^\d+\.\d+$/), value:z.string().regex(/^QA[a-f0-9]{8}-[a-zA-Z0-9-]{1,64}$/) }),
   z.object({ op: z.enum(['observe','wait','capture']) }),
   z.object({ op: z.literal('check'), expected: z.string().trim().min(1).max(96), id: z.string().optional(),
     match: z.enum(['present','absent','exact']), reason: z.string().trim().min(1).max(100) }),
@@ -105,6 +106,7 @@ async function explore(missions: Missions, id: string, signal: AbortSignal) {
           return {page,check};
         }
         if (input.op === 'tap' && !page.items.some(c=>c.id===input.id && c.tap)) return {page,error:'当前控件不可操作'};
+        if (input.op === 'type' && !input.value.startsWith(state.tag + '-')) return {page,error:'仅限本轮数据'};
         const result = await dispatch(missions,id,input,signal);
         return {page:result, error:result.error};
       } finally { inFlight=false; }
@@ -122,7 +124,7 @@ async function explore(missions: Missions, id: string, signal: AbortSignal) {
     }
     const next = missions.update(id,current.revision,data=>{data.rounds++;});
     if (!next || next.state.status !== 'running') return;
-    const prompt = JSON.stringify({ goal:state.goal,tag:state.tag,page:state.page,checks:state.checks,
+    const prompt = JSON.stringify({ goal:state.goal,tag:state.tag,page:state.page,checks:state.checks,inputs:state.facts.filter(f=>f.action==='write').map(f=>f.value),
       history:state.history.slice(-10),scenarios:state.branches,roundsLeft:28-state.rounds,
       secondsLeft:Math.floor((state.deadline-Date.now())/1000), feedback });
     const selected = state.rounds && !feedback.includes('error') ? fast : agent;

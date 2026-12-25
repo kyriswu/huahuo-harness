@@ -126,3 +126,32 @@ func (s *GoalSurface) GoalShot(ctx context.Context) (string, error) {
 	return base64.StdEncoding.EncodeToString(raw), nil
 }
 func (s *GoalSurface) GoalApp() string { return s.App }
+
+func (s *GoalSurface) GoalType(ctx context.Context, c protocol.GoalControl, value string) error {
+	if !c.Focus {
+		if err := s.GoalTap(ctx, c); err != nil {
+			return err
+		}
+		items, err := s.GoalFrame(ctx)
+		if err != nil {
+			return err
+		}
+		matching := 0
+		for _, item := range items {
+			if item.Focus && item.Kind == c.Kind && item.Label == c.Label {
+				matching++
+			}
+		}
+		if matching != 1 {
+			return errors.New("无法核对输入焦点")
+		}
+	}
+	if err := s.GoalTouch(ctx); err != nil {
+		return err
+	}
+	if err := s.goalFocus(ctx); err != nil {
+		return err
+	}
+	_, err := s.command(ctx, smallLimit, commandTimeout, "shell", "input", "text", value)
+	return err
+}
