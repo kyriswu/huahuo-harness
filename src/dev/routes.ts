@@ -3,15 +3,16 @@ import { dirname } from 'node:path';
 import { z } from 'zod';
 import { adminSession } from '../cloud/admin-auth.js';
 import { ownerId, projectOptions, taskId, taskInput } from './contracts.js';
+import { createDevTasks } from './workflow.js';
 import { DevStore, TaskError } from './store.js';
 
-let store: DevStore | undefined;
-export function devStore(path: string) {
-  if (!store) {
+let service: ReturnType<typeof createDevTasks> | undefined;
+export function devTasks(path: string) {
+  if (!service) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    store = new DevStore(path);
+    service = createDevTasks(new DevStore(path));
   }
-  return store;
+  return service;
 }
 
 export function devEnabled() {

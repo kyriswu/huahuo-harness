@@ -5,7 +5,7 @@ import bundled from './registry.json' with { type: 'json' };
 
 function loadRegistry() {
   const path = process.env.HARNESS_DEV_REGISTRY_PATH;
-  if (!path) return bundled;
+  if (!path || process.env.HARNESS_DEV_ENABLED !== 'true') return bundled;
   const valid = z.strictObject({
     version: z.literal(1),
     repositories: z.array(z.strictObject({

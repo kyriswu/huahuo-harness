@@ -15,14 +15,14 @@ test('pins projects, preserves the task across reopen and scopes access by owner
   const dir = mkdtempSync(join(tmpdir(), 'dev-store-'));
   const path = join(dir, 'tasks.sqlite');
   const first = new DevStore(path);
-  const created = first.create('alice', input, 'turn');
+  const { task: created } = first.create('alice', input, 'turn');
   first.close();
   const store = new DevStore(path);
   t.after(() => { store.close(); rmSync(dir, { recursive: true }); });
   assert.equal(projectOptions.length, 10);
   assert.equal(created.context.projects.length, 2);
   assert.match(created.context.projects[0].revision, /^[a-f0-9]{40}$/);
-  assert.deepEqual(store.create('alice', input, 'turn'), created);
+  assert.deepEqual(store.create('alice', input, 'turn'), { task: created, inserted: false });
   assert.equal(store.list('bob').length, 0);
   assert.throws(() => store.get('bob', created.id), { status: 404 });
   assert.throws(() => store.transition('alice', created.id, 'completed'), { status: 409 });
