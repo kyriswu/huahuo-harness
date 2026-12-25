@@ -875,3 +875,7 @@ func (s *androidSession) PressAlertButton(ctx context.Context, label, expected s
 type goalDriver struct{ androidDriver }
 
 func (goalDriver) PreparationKey(protocol.Device) string { return "" }
+
+func (s *androidSession) GoalSurface() *android.GoalSurface {
+	return &android.GoalSurface{Session: s.Session, App: s.appID}
+}

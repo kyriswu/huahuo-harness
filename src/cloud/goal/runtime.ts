@@ -1,4 +1,12 @@
-import type { Missions } from './state.js';
+import type { Missions, Mission } from './state.js';
+import { Agent } from '@mastra/core/agent';
+import { createTool, createCodeMode } from '@mastra/core/tools';
+import { QuickJsCodeModeTransport } from '@mastra/quickjs';
+import { z } from 'zod';
+import { goalProgram, instructions } from '../goal-program.js';
+import { harnessModels } from '../model-selection.js';
+import { dispatch } from './transport.js';
+import { describeCheck } from './report.js';
 
 export function goalPlatform() {
   return process.env.HARNESS_GOAL_PLATFORM === 'ios' ? 'ios' : 'android';
@@ -20,4 +28,114 @@ export function goalMessage(missions: Missions, id: string, conversation: string
   if (!state || state.conversation !== conversation) return;
   return { status: state.status === 'finished' ? 'completed' : 'planning',
     reply: state.report ?? state.progress, goalStatus: state.status };
+}
+
+const action = z.discriminatedUnion('op', [
+  z.object({ op: z.literal('scenario'), name: z.string().trim().min(1).max(64), risk: z.string().trim().min(1).max(140) }),
+  z.object({ op: z.literal('tap'), id: z.string().regex(/^\d+\.\d+$/) }),
+  z.object({ op: z.enum(['observe','wait','capture']) }),
+  z.object({ op: z.literal('check'), expected: z.string().trim().min(1).max(96), id: z.string().optional(),
+    match: z.enum(['present','absent','exact']), reason: z.string().trim().min(1).max(100) }),
+  z.object({ op: z.literal('finish'), summary: z.string().max(300) }),
+]);
+
+function render(state: Mission) {
+  return [state.reason || '探索结束', state.version, state.tag, ...state.checks.map(describeCheck),
+    '操作记录', ...state.history].filter(Boolean).join('\n');
+}
+
+const workers = new Map<string, AbortController>();
+export function startGoal(missions: Missions, id: string) {
+  const state = missions.load(id)?.state;
+  if (!state || workers.has(id) || state.status !== 'running') return;
+  const controller = new AbortController();
+  workers.set(id, controller);
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(1, state.deadline - Date.now()))]);
+  void explore(missions, id, signal).catch(() => {
+    const current = missions.load(id);
+    if (current?.state.status === 'running') missions.update(id, current.revision, data => {
+      data.status = 'stopping';
+      data.reason = '未核实 · 测试中断';
+      data.report = render(data);
+    });
+  }).finally(() => workers.delete(id));
+}
+
+async function explore(missions: Missions, id: string, signal: AbortSignal) {
+  const { planner, utility } = harnessModels();
+  if (!planner?.startsWith('openai/') || !process.env.OPENAI_API_KEY) throw Error('未配置模型');
+  const agent = new Agent({ id:'goal-tester',name:'真机测试',model:planner as `openai/${string}`,instructions });
+  const fast = utility?.startsWith('openai/') && process.env.HARNESS_UTILITY_MODEL && utility !== planner
+    ? new Agent({ id:'goal-navigation', name:'真机操作', model:utility as `openai/${string}`, instructions }) : agent;
+  let running = false;
+  let feedback = '';
+  let calls = 0;
+  let inFlight = false;
+  const tool = createTool({
+    id:'phone', description:'执行单个真机操作并取回当前页面', inputSchema:action,
+    execute:async input => {
+      signal.throwIfAborted();
+      if (!running || inFlight || ++calls > 12) throw Error('操作已过期');
+      inFlight = true;
+      try {
+        const current = missions.load(id)!;
+        const state = current.state;
+        const page = state.page!;
+        if (state.status !== 'running' || state.pending) throw Error('任务已暂停');
+        if (input.op === 'finish') {
+          missions.update(id, current.revision, data => {
+            data.status = 'stopping';
+            data.report = render(data);
+          });
+          return {page};
+        }
+        if (input.op === 'scenario') {
+          missions.update(id, current.revision, data => {
+            data.branches[input.name] = { risk: input.risk, status: 'active' };
+            data.progress = '正在验证 · ' + input.risk;
+          });
+          return {page};
+        }
+        if (input.op === 'check') {
+          const labels = page.items.filter(c => !input.id || c.id === input.id).map(c => c.label);
+          const found = labels.find(s => input.match === 'exact' ? s === input.expected : s.includes(input.expected));
+          const check = {scenario:'',frame:page.frame,reason:input.reason,match:input.match,expected:input.expected,
+            actual:found || '当前画面未见',ok:input.match === 'absent' ? !found : !!found};
+          missions.update(id, current.revision, data => { data.checks.push(check); });
+          return {page,check};
+        }
+        if (input.op === 'tap' && !page.items.some(c=>c.id===input.id && c.tap)) return {page,error:'当前控件不可操作'};
+        const result = await dispatch(missions,id,input,signal);
+        return {page:result, error:result.error};
+      } finally { inFlight=false; }
+    },
+  });
+  const code = createCodeMode({tools:{phone:tool},timeout:65_000,maxCalls:12,maxConcurrentCalls:1,maxResultBytes:24_000,maxLogBytes:0},
+    new QuickJsCodeModeTransport({memoryLimitMb:48}));
+  while (!signal.aborted) {
+    const current = missions.load(id)!;
+    const state = current.state;
+    if (state.status !== 'running' || !state.page || state.pending) return;
+    if (state.rounds >= 28 || Date.now() >= state.deadline - 20_000) {
+      missions.update(id, current.revision, data => {data.status='stopping';data.reason='到达探索预算';data.report=render(data);});
+      return;
+    }
+    const next = missions.update(id,current.revision,data=>{data.rounds++;});
+    if (!next || next.state.status !== 'running') return;
+    const prompt = JSON.stringify({ goal:state.goal,tag:state.tag,page:state.page,checks:state.checks,
+      history:state.history.slice(-10),scenarios:state.branches,roundsLeft:28-state.rounds,
+      secondsLeft:Math.floor((state.deadline-Date.now())/1000), feedback });
+    const selected = state.rounds && !feedback.includes('error') ? fast : agent;
+    const response = await selected.generate(prompt,{maxSteps:1,abortSignal:signal,modelSettings:{maxRetries:0,timeout:{totalMs:45_000}},
+      providerOptions:{openai:{store:false}},tracingOptions:{hideInput:true,hideOutput:true}});
+    if (missions.load(id)?.revision !== next.revision) return;
+    const program = response.text.trim().replace(/^\x60{3}(?:javascript|js|typescript|ts)?\s*|\s*\x60{3}$/g,'');
+    if (!program || !code.tool.execute) throw Error('缺少可执行程序');
+    running=true;
+    calls=0;
+    try {
+      const result = await code.tool.execute({code:goalProgram(program,state.page,state.tag)},{abortSignal:signal});
+      feedback=JSON.stringify(result).slice(0,1200);
+    } finally {running=false;}
+  }
 }
