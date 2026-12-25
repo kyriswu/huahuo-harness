@@ -1,0 +1,211 @@
+{
+  "version": 1,
+  "repositories": [
+    {
+      "id": "huahuo-ai",
+      "alias": "app",
+      "repository": "kyriswu/huahuo-ai",
+      "referenceBranch": "main",
+      "revision": "babb37415775b06d8bd040d7312e88e391e0d444",
+      "runtime": "flutter",
+      "instructions": [
+        "AGENTS.md"
+      ],
+      "dependencies": [
+        "server",
+        "agent"
+      ],
+      "checks": [
+        "flutter-analyze",
+        "flutter-test",
+        "recorder-sync-test"
+      ],
+      "capabilities": [
+        "read",
+        "patch",
+        "test",
+        "android-build"
+      ],
+      "sdkVersionFile": ".fvmrc"
+    },
+    {
+      "id": "huahuo-server",
+      "alias": "server",
+      "repository": "kyriswu/huahuo-server",
+      "referenceBranch": "test",
+      "revision": "023da9c7b96e05691851ec2bc3252c0fc0e2d9fd",
+      "runtime": "node",
+      "instructions": [
+        "AGENTS.md"
+      ],
+      "dependencies": [
+        "agent",
+        "auth",
+        "funasr",
+        "doc-parse",
+        "parse"
+      ],
+      "checks": [
+        "server-typecheck",
+        "server-test"
+      ],
+      "capabilities": [
+        "read"
+      ]
+    },
+    {
+      "id": "huahuo-agent",
+      "alias": "agent",
+      "repository": "kyriswu/huahuo-agent",
+      "referenceBranch": "test",
+      "revision": "01b7019fa9645044fcb51ffc28c5bd710891fa4f",
+      "runtime": "node",
+      "instructions": [
+        "AGENTS.md"
+      ],
+      "dependencies": [],
+      "checks": [
+        "agent-typecheck",
+        "agent-test"
+      ],
+      "capabilities": [
+        "read"
+      ]
+    },
+    {
+      "id": "huahuo-auth",
+      "alias": "auth",
+      "repository": "kyriswu/huahuo-auth",
+      "referenceBranch": "main",
+      "revision": "16702624336c7b742bb32c82e51d613b594e9f6c",
+      "runtime": "go",
+      "instructions": [
+        "README.md"
+      ],
+      "dependencies": [],
+      "checks": [
+        "auth-test"
+      ],
+      "capabilities": [
+        "read"
+      ]
+    },
+    {
+      "id": "huahuo-harness",
+      "alias": "harness",
+      "repository": "kyriswu/huahuo-harness",
+      "referenceBranch": "main",
+      "revision": "f4a5e339c99ad64bf4f8d6ebfe515f8404e21879",
+      "runtime": "node",
+      "instructions": [
+        "AGENTS.md"
+      ],
+      "dependencies": [
+        "app",
+        "server",
+        "auth",
+        "ai-tooling"
+      ],
+      "checks": [
+        "harness-check",
+        "harness-test"
+      ],
+      "capabilities": [
+        "read"
+      ]
+    },
+    {
+      "id": "huahuo-monitor",
+      "alias": "monitor",
+      "repository": "kyriswu/huahuo-monitor",
+      "referenceBranch": "main",
+      "revision": "749a07e89fbfd77f71d798bb5ffc00e24bcfe1ee",
+      "runtime": "node-python",
+      "instructions": [
+        "README.md"
+      ],
+      "dependencies": [
+        "server",
+        "agent"
+      ],
+      "checks": [
+        "monitor-notifications-test"
+      ],
+      "capabilities": [
+        "read"
+      ]
+    },
+    {
+      "id": "huahuo-funasr",
+      "alias": "funasr",
+      "repository": "kyriswu/huahuo-funasr",
+      "referenceBranch": "main",
+      "revision": "b2e68178ebf3aa2c1e162aa2a7ea64ec8d8c7e6d",
+      "runtime": "python",
+      "instructions": [
+        "README.md"
+      ],
+      "dependencies": [],
+      "checks": [
+        "funasr-test"
+      ],
+      "capabilities": [
+        "read"
+      ]
+    },
+    {
+      "id": "huahuo-doc-parse",
+      "alias": "doc-parse",
+      "repository": "kyriswu/huahuo-doc-parse",
+      "referenceBranch": "main",
+      "revision": "d8b318e93a46fc0fa698ad3d6be825b5d7e0c67d",
+      "runtime": "python",
+      "instructions": [
+        "README.md"
+      ],
+      "dependencies": [],
+      "checks": [
+        "doc-parse-test"
+      ],
+      "capabilities": [
+        "read"
+      ]
+    },
+    {
+      "id": "huahuo-parse",
+      "alias": "parse",
+      "repository": "kyriswu/huahuo-parse",
+      "referenceBranch": "main",
+      "revision": "4cdce1ba4f8a16bf044521c33793155d9d897435",
+      "runtime": "python",
+      "instructions": [
+        "README.md"
+      ],
+      "dependencies": [],
+      "checks": [
+        "parse-test"
+      ],
+      "capabilities": [
+        "read"
+      ]
+    },
+    {
+      "id": "huahuo-ai-tooling",
+      "alias": "ai-tooling",
+      "repository": "kyriswu/huahuo-ai-tooling",
+      "referenceBranch": "main",
+      "revision": "531c4349b9d04fd79fff20087e20d45094ad0537",
+      "runtime": "python",
+      "instructions": [
+        "README.md"
+      ],
+      "dependencies": [],
+      "checks": [
+        "tooling-validate"
+      ],
+      "capabilities": [
+        "read"
+      ]
+    }
+  ]
+}

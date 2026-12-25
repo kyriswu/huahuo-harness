@@ -23,6 +23,8 @@ import {
   feishuHandoffConfigFromEnv, notifyFeishuHandoff, verifyFeishuDirectHandoffCallback, verifyFeishuHandoffCallback,
 } from './feishu-handoff.js';
 import { feishuHandoffAppConfigFromEnv, feishuHandoffDirectConfigFromEnv, notifyFeishuAppHandoff } from './feishu-handoff-app.js';
+import { devEnabled, devId, devOwner, devSchemas, devStore, projectOptions } from '../dev/routes.js';
+import { TaskError } from '../dev/store.js';
 import { adminHtml } from './admin.js';
 import { macSetupPath } from './device-onboarding.js';
 import { macSetupGuide } from './mac-setup-guide.js';
@@ -275,7 +277,7 @@ function errorResponse(error: unknown) {
       ? error.requestId : undefined;
     return json({ error: 'OSS 暂不可用，请维护人员核对测试桶所属账号的服务状态（UserDisable）。', requestId }, 503);
   }
-  if (error instanceof RequestError || error instanceof ApkUploadError) return json({ error: error.message }, error.status);
+  if (error instanceof TaskError || error instanceof RequestError || error instanceof ApkUploadError) return json({ error: error.message }, error.status);
   if (error instanceof StaleInventory) return json({ error: error.message }, 409, { 'X-Harness-Inventory-Revision': String(error.currentRevision) });
   if (error instanceof StoreConflict) return json({ error: error.message }, 409);
   console.error('Harness request failed', error instanceof Error ? error.name : typeof error);
@@ -576,7 +578,20 @@ function enrollmentConfirmation(approve: boolean, kind: 'runner' | 'apk' = 'runn
   });
 }
 
+function tasks() {
+  return devStore(statePath(process.env.HARNESS_DB_PATH, '.harness/cloud.sqlite') + '.dev.sqlite');
+}
+
 export const harnessRoutes = [
+  get('/dev/tasks', (_, request) => {
+    const owner = devOwner(request);
+    return json({ tasks: tasks().list(owner), projects: projectOptions });
+  }),
+  get('/dev/tasks/:id', (id, request) => json({ task: tasks().get(devOwner(request), devId(id)) })),
+  post('/dev/tasks', 'operator', devSchemas.create, (input, _, request) =>
+    json({ task: tasks().create(devOwner(request), input) }, 201), 32_768),
+  post('/dev/tasks/:id/cancel', 'operator', devSchemas.action, (_, id, request) =>
+    json({ task: tasks().transition(devOwner(request), devId(id), 'cancelled') }), 256),
   registerApiRoute(apiPrefix + '/runner/enroll/start', {
     method: 'POST', requiresAuth: false,
     async handler(c) {
@@ -681,7 +696,7 @@ export const harnessRoutes = [
       const settings = loginSettings();
       const denied = session && await sessionAccessError(session);
       if (denied && denied.status !== 403 && denied.status !== 401) return denied;
-      return json({ authenticated: Boolean(session) && !denied, ...(denied?.status === 403 ? { accessDenied: true } : {}), ...(settings ? { feishu: true, loginOrigin: settings.appOrigin,
+      return json({ authenticated: Boolean(session) && !denied, ...(session && !denied && devEnabled() && { devEnabled: true }), ...(denied?.status === 403 ? { accessDenied: true } : {}), ...(settings ? { feishu: true, loginOrigin: settings.appOrigin,
         ssoSignOutUrl: settings.publicOrigin + '/login/logout' } : {}), ...(!denied && session?.name ? { name: session.name } : {}) });
     },
   }),
