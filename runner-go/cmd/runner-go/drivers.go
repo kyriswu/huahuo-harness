@@ -869,3 +869,9 @@ func (s *androidSession) PressAlertButton(ctx context.Context, label, expected s
 	}
 	return mapAndroidError(s.Session.Tap(ctx, dialog.Owner, button.Bounds))
 }
+
+// A dedicated goal runner uses the installed Android CLI. A fixed case can
+// still request its own helper via PrepareCase.
+type goalDriver struct{ androidDriver }
+
+func (goalDriver) PreparationKey(protocol.Device) string { return "" }

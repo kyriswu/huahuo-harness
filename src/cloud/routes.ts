@@ -31,6 +31,7 @@ import { macSetupPath } from './device-onboarding.js';
 import { macSetupGuide } from './mac-setup-guide.js';
 import { apkPublisherGuide } from './apk-publisher-guide.js';
 import { chatRequestSchema, configuredApp, HarnessChat } from './chat.js';
+import { goalTarget } from './goal/runtime.js';
 import { goalScreenshot } from './goal-test.js';
 import { desktopReleaseHeaders, serveDesktopRelease } from './desktop-release.js';
 import { normalizeCases } from './normalize.js';
@@ -1124,7 +1125,8 @@ export const harnessRoutes = [
     json({ assignment: getStore().claim(nodeId, hardwareHashes, buildHardwareHashes, supportsBuildPhase, supportsHandoff, buildScope, supportsTestFlight, supportsClearData, supportsExternalCompletion, claimRequests,
       supportsPermissionChoice && request.headers.get('X-Harness-Scoped-Permission') === '1' ? 'scoped' : supportsPermissionChoice, supportsManualVerification,
       request.headers.get('X-Harness-Long-Handoff') === '1', request.headers.get('X-Harness-Long-Cases') === '1', request.headers.get('X-Harness-Branches') === '1',
-      request.headers.get('X-Harness-Live-Navigation') === '1'), serverTime: Date.now() })),
+      request.headers.get('X-Harness-Live-Navigation') === '1',
+      request.headers.get('X-Harness-Goal') === 'goal.v1' ? goalTarget() : undefined), serverTime: Date.now() })),
   post('/runner/accept-claim', 'runner', leaseSchema.extend({hardwareHash: hardwareHashSchema, connectionId: connectionIdSchema}),
     ({nodeId, runId, leaseToken, hardwareHash, connectionId}, _id, request) => {
       const grant = getStore().acceptClaim(nodeId, runId, hardwareHash, connectionId, leaseToken, request.headers.get('X-Harness-Scoped-Permission') === '1',
@@ -1210,6 +1212,9 @@ export const harnessRoutes = [
     const token = store.grantScreenRestore(nodeId, runId, hardwareHash, connectionId);
     return token ? json({ token }) : json({ error: 'Device settings cannot be restored while another operation owns the device' }, 409);
   }),
+  post('/runner/goal-finish', 'runner', leaseSchema.extend({ review: z.boolean() }),
+    ({nodeId, runId, leaseToken, review}) => getStore().finishGoal(nodeId, runId, leaseToken, review)
+      ? json({accepted: true}) : json({error: 'Goal lease expired'}, 409)),
   post('/runner/renew', 'runner', leaseSchema, ({ nodeId, runId, leaseToken }) => {
     const lease = getStore().renew(nodeId, runId, leaseToken);
     return lease ? json({ ...lease, serverTime: Date.now() }) : json({ error: 'Lease expired or does not match' }, 409);

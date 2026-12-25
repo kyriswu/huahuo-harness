@@ -1,5 +1,9 @@
 import type { Missions } from './state.js';
 
+export function goalPlatform() {
+  return process.env.HARNESS_GOAL_PLATFORM === 'ios' ? 'ios' : 'android';
+}
+
 export function goalTarget() {
   const device = process.env.HARNESS_GOAL_DEVICE;
   if (device && /^[a-f0-9]{64}$/.test(device) && (process.env.HARNESS_BIND_HOST || '127.0.0.1') === '127.0.0.1'

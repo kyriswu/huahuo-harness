@@ -5,7 +5,7 @@ import type { Finding } from './report.js';
 
 export type Mission = {
   id: string; conversation: string; goal: string; device: string; app: string;
-  tag: string; created: number; deadline: number; version?: string;
+  platform: 'android' | 'ios'; tag: string; created: number; deadline: number; version?: string;
   status: 'queued' | 'running' | 'recovering' | 'waiting' | 'stopping' | 'finished';
   reason?: string; progress: string; report?: string;
   rounds: number; actions: number; reads: number; facts: Fact[]; checks: Finding[];
@@ -13,7 +13,7 @@ export type Mission = {
   history: string[];
 };
 
-export function newMission(input: Pick<Mission, 'id' | 'conversation' | 'goal' | 'device' | 'app'>, now: number): Mission {
+export function newMission(input: Pick<Mission, 'id' | 'conversation' | 'goal' | 'device' | 'app' | 'platform'>, now: number): Mission {
   const duration = /探索|看看有没有|有什么问题|随便|explore/i.test(input.goal) ? 300_000 : 120_000;
   return { ...input, tag: 'QA' + randomBytes(4).toString('hex'), created: now, deadline: now + duration,
     status: 'queued', progress: '等待测试设备', rounds: 0, actions: 0, reads: 0, facts: [], checks: [], branches: {}, history: [] };
@@ -31,12 +31,12 @@ export class Missions {
     return row && { revision: Number(row.revision), state: JSON.parse(String(row.state)) as Mission };
   }
 
-  create(input: Pick<Mission, 'id' | 'conversation' | 'goal' | 'device' | 'app'>) {
+  create(input: Pick<Mission, 'id' | 'conversation' | 'goal' | 'device' | 'app' | 'platform'>) {
     this.db.prepare('INSERT INTO harness_goals VALUES (?,0,?) ON CONFLICT DO NOTHING')
       .run(input.id, JSON.stringify(newMission(input, this.now())));
     const current = this.load(input.id)!;
     if (current.state.conversation !== input.conversation || current.state.goal !== input.goal
-      || current.state.app !== input.app || current.state.device !== input.device) throw new Error('目标与原任务不一致');
+      || current.state.platform !== input.platform || current.state.app !== input.app || current.state.device !== input.device) throw new Error('目标与原任务不一致');
     return current;
   }
 
