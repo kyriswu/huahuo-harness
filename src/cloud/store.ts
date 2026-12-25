@@ -409,7 +409,10 @@ function encodePayload(payload: Batch | Job | JobEvent | JobResult): string {
   });
 }
 
+import { Missions } from './goal/state.js';
+
 export class HarnessStore {
+  readonly goals: Missions;
   private readonly db: DatabaseSync;
   private readonly uploadedApkNodes = new Set<string>();
   private readonly latestIosOutcome = new Map<string, { runId: string; source?: IosConnectionSource }>();
@@ -426,6 +429,7 @@ export class HarnessStore {
     this.heartbeatMs = heartbeatMs;
     this.db = new DatabaseSync(path, { timeout: 5_000 });
     // Keep the same Unicode case folding as the admin search box.
+    this.goals = new Missions(this.db, this.now);
     this.db.function('harness_lower', { deterministic: true }, value => typeof value === 'string' ? value.toLowerCase() : '');
     initializeVisualMemory(this.db);
     this.db.exec(`
