@@ -23,6 +23,7 @@
     "@mastra/core": "1.91.0",
     "@mastra/libsql": "1.35.1",
     "@mastra/memory": "1.45.0",
+    "@mastra/quickjs": "0.2.0",
     "@types/yauzl": "3.4.0",
     "ali-oss": "6.23.0",
     "mastra": "1.44.1",

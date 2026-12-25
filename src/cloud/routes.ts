@@ -31,6 +31,7 @@ import { macSetupPath } from './device-onboarding.js';
 import { macSetupGuide } from './mac-setup-guide.js';
 import { apkPublisherGuide } from './apk-publisher-guide.js';
 import { chatRequestSchema, configuredApp, HarnessChat } from './chat.js';
+import { goalScreenshot } from './goal-test.js';
 import { desktopReleaseHeaders, serveDesktopRelease } from './desktop-release.js';
 import { normalizeCases } from './normalize.js';
 import { visionRecoveryEnabled } from './model-selection.js';
@@ -882,8 +883,14 @@ export const harnessRoutes = [
     await rememberAcceptedReply(outcome);
     return outcome ? json(outcome) : json({ error: 'Handoff not found' }, 404);
   }, 2_048),
+  get('/chat/:id/evidence', (id, request) => {
+    const key = new URL(request.url).searchParams.get('key');
+    return screenshotResponse(key && z.uuid().safeParse(id).success ? goalScreenshot(id, key) : undefined);
+  }),
   get('/chat/:id', (id) => z.uuid().safeParse(id).success
     ? json({ conversation: getChat().read(id) }) : json({ error: 'Invalid conversation ID' }, 400)),
+  post('/chat/:id/resume', 'operator', z.strictObject({ messageId: z.uuid() }), ({ messageId }, id) =>
+    json({ conversation: getChat().resumeGoal(z.uuid().parse(id), messageId) }, 202), 1024),
   post('/chat/messages', 'operator', chatRequestSchema, (input, _, request) =>
     json({ conversation: getChat().accept(input, batchFeishuRecipient(request)) }, 202), 12_000_000),
   post('/devices/:id/wireless-connect', 'operator', z.strictObject({ nodeId: idSchema, cancelExpiresAt: z.number().int().positive().optional() }), ({ nodeId, cancelExpiresAt }, deviceId) => {

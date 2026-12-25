@@ -391,6 +391,7 @@ ${flowStyles}
     .chat-user { justify-self: end; max-width: min(85%, 720px); background: #f4eae3; padding: 12px 16px; border-radius: 12px; }
     .chat-agent { justify-self: start; width: min(100%, 760px); padding: 12px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
     .chat-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .chat-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-top: 12px; }
     .chat-document-preview { max-height: 260px; overflow: auto; margin: 8px 0 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--recessed); font: inherit; }
     .chat-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
     .chat-files, .chat-events, .chat-cases { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 4px; }
@@ -2346,6 +2347,36 @@ ${buildVersionFields('batch')}
       }
       agent.append(meta);
       if (message.reply) agent.append(element('p', message.reply, 'chat-message'));
+      if (message.canResumeGoal && message.id === chat.messages.at(-1)?.id) {
+        const resume = actionButton('继续测试', '从上次已核实的现场继续测试', async () => {
+          const id = chat.id;
+          const session = state.session;
+          resume.disabled = true;
+          try {
+            const { conversation } = await api('/chat/' + encodeURIComponent(id) + '/resume', { body: { messageId: message.id } });
+            if (id === chat.id && session === state.session) {
+              chat.revision++;
+              showConversation(conversation, true);
+            }
+          } catch (error) {
+            if (id === chat.id && session === state.session) note('chat-note', errorMessage(error), 'error');
+          } finally {
+            resume.disabled = false;
+          }
+        });
+        agent.append(resume);
+      }
+      if (message.screenshots?.length) {
+        const evidence = element('div', undefined, 'chat-actions');
+        for (const shot of message.screenshots) {
+          const link = element('a', shot.label);
+          link.href = apiPrefix + '/chat/' + encodeURIComponent(message.id) + '/evidence?key=' + encodeURIComponent(shot.key);
+          link.target = '_blank';
+          link.rel = 'noopener';
+          evidence.append(link);
+        }
+        agent.append(evidence);
+      }
       if (typeof message.document === 'string' && message.document) {
         const preview = element('pre', chatDocumentBody(message.document), 'chat-message chat-document-preview');
         preview.tabIndex = 0;
