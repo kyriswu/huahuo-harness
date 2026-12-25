@@ -14,7 +14,7 @@ export type Mission = {
   branches: Record<string, Branch>; current?: string;
   history: string[];
   failedActions: string[];
-  page?: Receipt; pending?: Command;
+  page?: Receipt; pending?: Command; draft?: string; assistance?: 'unlock' | 'login';
 };
 
 export function newMission(input: Pick<Mission, 'id' | 'conversation' | 'goal' | 'device' | 'app' | 'platform'>, now: number): Mission {

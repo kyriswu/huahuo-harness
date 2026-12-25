@@ -1,5 +1,5 @@
 import type { Mission } from './state.js';
-import type { Receipt, Command } from './transport.js';
+
 import { prove } from './verdict.js';
 import { conclusion } from './report.js';
 
@@ -23,24 +23,6 @@ export function selectBranch(state: Mission, name: string, risk: string) {
   state.branches[key].status = 'active';
   state.progress = '正在核对 · ' + risk;
   return true;
-}
-
-export function observed(state: Mission, command: Command, outcome: Receipt) {
-  const before = state.page;
-  if (!before || !outcome.applied) return;
-  const target = before.items.find(c=>c.id===command.id);
-  if (!target || command.op!=='tap') return;
-  const writes = state.facts.filter(f=>f.action==='write' && f.verified);
-  const lastSave = state.facts.map(f=>f.action==='save').lastIndexOf(true);
-  if (lastSave < 0) return;
-  const selected = writes.filter(f=>target.label.includes(f.value));
-  if (!selected.length || before.items.filter(c=>selected.some(f=>c.label.includes(f.value))).length!==1) return;
-  const sameObject = outcome.items.some(c=>selected.some(f=>c.label===f.value));
-  if (!sameObject || outcome.items.some(c=>c.tap && c.label===target.label && c.bounds.join()===target.bounds.join())) return;
-  state.facts.push({object:state.tag,action:'reopen',field:'',value:'',verified:true,frame:outcome.frame});
-  for (const f of writes) {
-    if (outcome.items.some(c=>c.label===f.value)) state.facts.push({...f,action:'read',frame:outcome.frame});
-  }
 }
 
 export function results(state: Mission) {
