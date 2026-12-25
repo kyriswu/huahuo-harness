@@ -13,13 +13,14 @@ export type Mission = {
   rounds: number; actions: number; reads: number; facts: Fact[]; checks: Finding[];
   branches: Record<string, Branch>; current?: string;
   history: string[];
+  failedActions: string[];
   page?: Receipt; pending?: Command;
 };
 
 export function newMission(input: Pick<Mission, 'id' | 'conversation' | 'goal' | 'device' | 'app' | 'platform'>, now: number): Mission {
   const duration = /探索|看看有没有|有什么问题|随便|explore/i.test(input.goal) ? 300_000 : 120_000;
   return { ...input, tag: 'QA' + randomBytes(4).toString('hex'), created: now, deadline: now + duration,
-    status: 'queued', progress: '等待测试设备', rounds: 0, actions: 0, reads: 0, facts: [], checks: [], branches: {}, history: [] };
+    status: 'queued', progress: '等待测试设备', rounds: 0, actions: 0, reads: 0, facts: [], checks: [], branches: {}, history: [], failedActions: [] };
 }
 
 export class Missions {
