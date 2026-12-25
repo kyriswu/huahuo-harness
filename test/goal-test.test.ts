@@ -14,7 +14,7 @@ import { AppBackgrounded, GoalAndroid, mergeControlLabels, type Control } from '
 test('a local goal starts once without a draft and cannot claim a pass from a model answer alone', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'harness-goal-'));
   const env = {
-    HARNESS_BIND_HOST: '127.0.0.1', HARNESS_GOAL_ANDROID: 'test-device', HARNESS_GOAL_EVIDENCE: directory,
+    NODE_ENV: 'test', HARNESS_BIND_HOST: '127.0.0.1', HARNESS_GOAL_ANDROID: 'test-device', HARNESS_GOAL_EVIDENCE: directory,
     HARNESS_PLANNER_MODEL: 'openai/offline-test', OPENAI_API_KEY: 'offline', HUAHUO_AUTH_URL: '',
   };
   const previous = Object.entries(env).map(([key]) => [key, process.env[key]] as const);

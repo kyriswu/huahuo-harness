@@ -41,7 +41,10 @@ func publicGoal(items []protocol.GoalControl, tag string, frame int) []protocol.
 	out := make([]protocol.GoalControl, len(items))
 	for i, c := range items {
 		c.ID = strconv.Itoa(frame) + "." + strconv.Itoa(i+1)
-		if privateGoal.MatchString(c.Label) && !strings.HasPrefix(c.Label, tag) {
+		if strings.Contains(c.Label, "验证码") || strings.Contains(c.Label, "手机号") {
+			c.Label = "验证码"
+			c.Tap = false
+		} else if privateGoal.MatchString(c.Label) && !strings.HasPrefix(c.Label, tag) {
 			c.Label = "已隐藏"
 			c.Tap = false
 		} else if strings.Contains(c.Label, tag) {
@@ -117,7 +120,7 @@ func (s Service) runGoal(ctx context.Context, j Journal, device protocol.Device,
 		}
 	}
 	if cp.Receipt.Frame == 0 {
-		if err := readGoal(ctx, session, phone, cp, tag, true); err != nil {
+		if err := waitForGoalDevice(ctx, client, a, session, phone, cp, tag); err != nil {
 			return finish("未读到目标应用窗口", false)
 		}
 		if err := s.Store.Save(&j); err != nil {

@@ -42,15 +42,28 @@ const action = z.discriminatedUnion('op', [
   z.object({ op: z.literal('finish'), summary: z.string().max(300) }),
 ]);
 
-function render(state: Mission) {
+export function stopGoal(missions: Missions, id: string, conversation: string) {
+  const stopped = missions.stop(id, conversation);
+  if (!stopped) return false;
+  workers.get(id)?.abort();
+  missions.update(id, stopped.revision, state => {
+    state.report = render(state);
+  });
+  return true;
+}
+
+export function render(state: Mission) {
   return [state.reason || '探索结束', state.goal, state.version, state.tag, ...results(state), ...state.checks.map(describeCheck),
+    '耗时 ' + ((Date.now()-state.created)/1000).toFixed(1) + ' 秒 · 推理 ' + state.rounds + ' 轮 · 操作 ' + state.actions + ' 次 · 读屏 ' + state.reads + ' 次',
+    state.pending && '待核对 · 存在未决操作，停止重复提交',
+    state.facts.some(f => f.action === 'write') && '测试数据 · 保留本轮记录供复核',
     '操作记录', ...state.history].filter(Boolean).join('\n');
 }
 
 const workers = new Map<string, AbortController>();
 export function startGoal(missions: Missions, id: string) {
   const state = missions.load(id)?.state;
-  if (!state || workers.has(id) || state.status !== 'running') return;
+  if (!state || workers.has(id) || state.status !== 'running' || state.pending) return;
   const controller = new AbortController();
   workers.set(id, controller);
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(Math.max(1, state.deadline - Date.now()))]);

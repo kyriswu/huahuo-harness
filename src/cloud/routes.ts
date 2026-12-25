@@ -32,7 +32,7 @@ import { macSetupGuide } from './mac-setup-guide.js';
 import { apkPublisherGuide } from './apk-publisher-guide.js';
 import { chatRequestSchema, configuredApp, HarnessChat } from './chat.js';
 import { exchange, exchangeSchema } from './goal/transport.js';
-import { goalTarget, startGoal } from './goal/runtime.js';
+import { goalTarget, startGoal, stopGoal } from './goal/runtime.js';
 import { goalScreenshot } from './goal-test.js';
 import { desktopReleaseHeaders, serveDesktopRelease } from './desktop-release.js';
 import { normalizeCases } from './normalize.js';
@@ -891,6 +891,10 @@ export const harnessRoutes = [
   }),
   get('/chat/:id', (id) => z.uuid().safeParse(id).success
     ? json({ conversation: getChat().read(id) }) : json({ error: 'Invalid conversation ID' }, 400)),
+  post('/chat/:id/stop', 'operator', z.strictObject({ messageId: z.uuid() }), ({messageId}, id) => {
+    if (!z.uuid().safeParse(id).success || !stopGoal(getStore().goals, messageId, id)) return json({error:'任务已结束或不存在'},409);
+    return json({conversation:getChat().read(id)});
+  }, 1024),
   post('/chat/:id/resume', 'operator', z.strictObject({ messageId: z.uuid() }), ({ messageId }, id) =>
     json({ conversation: getChat().resumeGoal(z.uuid().parse(id), messageId) }, 202), 1024),
   post('/chat/messages', 'operator', chatRequestSchema, (input, _, request) =>
