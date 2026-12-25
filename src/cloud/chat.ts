@@ -14,6 +14,7 @@ import { ChatMaterialLimitError, pastedCaseDocument, splitChatMaterials } from '
 import { chatHistoryTurns, isCaseAuthoring, isCaseRevision, loginResultQuestion, planChatMaterials } from './chat-planner.js';
 import { chatUtilityRequest, readChatMaterial } from './chat-utility.js';
 import { StoreConflict, type HarnessStore } from './store.js';
+import { goalMessage, goalTarget, executionIntent } from './goal/runtime.js';
 import { goalEnabled, goalEvidence, isGoal, runGoal } from './goal-test.js';
 import type { FeishuNotificationRecipient } from './feishu-login.js';
 
@@ -172,6 +173,7 @@ export class HarnessChat {
       .get(input.conversationId, input.messageId) as MessageRow;
     if (row.input_hash !== inputHash) throw new StoreConflict('此消息 ID 已用于不同内容。');
     const id = batchId(row);
+    if (this.harness.goals.load(row.id)) return this.read(input.conversationId);
     if (row.status === 'planning' && !this.planning.has(id) && !this.harness.getBatch(id)) {
       if (this.planning.size >= 3) {
         this.finish(row, 'failed', '当前有多条需求正在整理，请稍后重新发送。', pendingFiles);
@@ -205,6 +207,8 @@ export class HarnessChat {
     return { id, messages: rows.map((row) => {
       const { text, created_at: createdAt } = row;
       const payload = { id: row.id, text: isChatCaseDocument(text) ? '已提交 Harness 测试用例文档' : text, createdAt, files: JSON.parse(row.files_json) as StoredFile[] };
+      const live = goalMessage(this.harness.goals, row.id, row.conversation_id);
+      if (live) return { ...payload, ...live, screenshots: goalEvidence(row.id) };
       const draft = readChatCaseDocument(row.reply, this.documentKey);
       if (draft) {
         const runnable = draft.cases.filter(({ steps }) => steps.length > 0).length;
@@ -397,6 +401,17 @@ export class HarnessChat {
   private async process(row: MessageRow, input: Input) {
     let files: StoredFile[] = [];
     try {
+      const device = goalTarget();
+      if (device && !input.runDocumentFrom && !input.attachments.length && executionIntent(input.text)
+        && !confirmsLatest.test(input.text) && !useRecentDocument.test(input.text) && !holdMaterials.test(input.text)
+        && !noDispatch.test(input.text) && !isChatCaseDocument(input.text) && !isCaseAuthoring(input.text, false)) {
+        if (input.deviceId && input.deviceId !== device || input.apkId || input.androidBuild || input.versionConfig) {
+          this.finish(row, 'needs-input', '自主测试使用指定测试机和已安装版本。', []);
+          return;
+        }
+        this.harness.goals.create({ id: row.id, conversation: row.conversation_id, goal: input.text, device, app: configuredApp('android') });
+        return;
+      }
       if (!input.runDocumentFrom && !input.attachments.length && isGoal(input.text) && !confirmsLatest.test(input.text)
         && !useRecentDocument.test(input.text) && !holdMaterials.test(input.text) && !noDispatch.test(input.text)
         && !isChatCaseDocument(input.text) && !isCaseAuthoring(input.text, false)) {
