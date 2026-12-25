@@ -42,8 +42,9 @@ test('environment-specific HMAC protects the standalone routes and rejects repla
   t.after(()=>server.close());
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const origin = 'http://127.0.0.1:' + address.port, path = '/v1/diagnostics/plan';
-  const body = JSON.stringify({question:'文档解析',previous:'unknown',clues:[]});
+  const origin = 'http://127.0.0.1:' + address.port;
+  let path = '/v1/diagnostics/plan';
+  let body = JSON.stringify({question:'文档解析',previous:'unknown',clues:[]});
   function signed(env:string,nonce=randomBytes(16).toString('hex')) {
     const timestamp=String(Date.now()), digest=createHash('sha256').update(body).digest('hex');
     return {'Content-Type':'application/json','x-diagnostics-environment':env,'x-diagnostics-timestamp':timestamp,
@@ -56,6 +57,12 @@ test('environment-specific HMAC protects the standalone routes and rejects repla
   assert.equal((await fetch(origin+path,{method:'POST',headers:signed('production'),body})).status,401);
   assert.equal((await fetch(origin+path,{method:'POST',headers:signed('test'),body:body.replace('文档解析','录音上传')})).status,401);
   assert.equal((await fetch(origin+'/api/harness/v1/batches',{method:'POST',headers:signed('test'),body})).status,404);
+  path = '/v1/diagnostics/evidence';
+  body = JSON.stringify({rows:[{ref:1,location:'第 2 行'}],code:'return {metrics:{n:rows.length},refs:[1]}'});
+  const response = await fetch(origin+path,{method:'POST',headers:signed('test'),body});
+  assert.equal(response.status,200);
+  assert.deepEqual(JSON.parse((await response.json()).result).metrics,{n:1});
+  assert.equal((await fetch(origin+path,{method:'POST',headers:signed('production'),body})).status,401);
 });
 
 test('answers arbitrary log questions and follow-ups without requesting a selection or more input', async () => {
@@ -171,4 +178,54 @@ test('final answers can include a short, shareable flow for a visual-capable cal
     answer:'提交时少了服务器要求的内容来源，链接还没有开始处理。',flow,
   });
   assert.deepEqual(await agent.step(input,AbortSignal.timeout(3000)),{answer:'提交时少了服务器要求的内容来源，链接还没有开始处理。'});
+});
+
+test('Code Mode returns only verified references and bounded numeric results', async () => {
+  const { analyzeEvidence } = await import('../src/diagnostics/evidence.ts');
+  const rows = [
+    {ref:1,location:'第 2 行',timestampMs:5000,level:'error'},
+    {ref:2,location:'第 3 行',timestampMs:1000,level:'error'},
+  ];
+  const signal = AbortSignal.timeout(5000);
+  const code = 'const sorted = rows.sort((a,b)=>a.timestampMs-b.timestampMs); ' +
+    'return {metrics:{elapsed:sorted[1].timestampMs-sorted[0].timestampMs},refs:[sorted[0].ref]}';
+  assert.deepEqual(JSON.parse(await analyzeEvidence({rows,code},signal)), {
+    metrics:{elapsed:4000}, evidence:[rows[1]],
+  });
+  const related = rows.map(row => ({ ...row, trace: 1 }));
+  const partial = await analyzeEvidence({rows: related, code:'return {metrics:{n:1},refs:[1]}'},signal);
+  assert.deepEqual(JSON.parse(partial).evidence, related);
+  for (const invalid of [
+    'return {metrics:{n:1},refs:[3]}',
+    'return {metrics:{n:NaN},refs:[1]}',
+    'return {metrics:{n:1},refs:[1],evidence:[]}',
+    'return {metrics:{code:"invented"},refs:[1]}',
+    'await external_readEvidence({}); return {metrics:{n:1},refs:[1]}',
+    'return {metrics:{n:process.pid},refs:[1]}',
+    'while (true) {}',
+  ]) {
+    assert.match(await analyzeEvidence({rows,code:invalid},signal), /计算未完成/);
+  }
+});
+
+test('starts a recording timeline with Code Mode on a single log and keeps the actual event gaps', async () => {
+  const { configuredInvestigator } = await import('../src/diagnostics/investigation.ts');
+  const { analyzeEvidence } = await import('../src/diagnostics/evidence.ts');
+  const agent = configuredInvestigator({ HARNESS_UTILITY_MODEL:'openai/gpt-4o-mini', OPENAI_API_KEY:'local-fixture' })!;
+  const signal = AbortSignal.timeout(5000);
+  const decision = await agent.step({
+    question:'这条录音卡在哪一步？', materials:['1 日志附件 test.jsonl'], evidenceTools:true,
+    steps:[], history:[], finishOnly:false,
+  }, signal);
+  assert.ok('calls' in decision);
+  const call = decision.calls[0]!;
+  assert.equal(call.tool, 'analyzeEvidence');
+  const rows = [
+    {ref:1,location:'第 2 行',trace:1,timestampMs:5000},
+    {ref:2,location:'第 3 行',timestampMs:3000},
+    {ref:3,location:'第 4 行',trace:1,timestampMs:1000},
+  ];
+  const result = JSON.parse(await analyzeEvidence({rows, code:String(call.args.code)},signal));
+  assert.equal(result.metrics.gapMs_3_1,4000);
+  assert.deepEqual(result.evidence,[rows[2],rows[0]]);
 });
