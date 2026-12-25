@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Fact } from './verdict.js';
+import type { Branch } from './explore.js';
 import type { Receipt, Command } from './transport.js';
 import type { Finding } from './report.js';
 
@@ -10,7 +11,7 @@ export type Mission = {
   status: 'queued' | 'running' | 'recovering' | 'waiting' | 'stopping' | 'finished';
   reason?: string; progress: string; report?: string;
   rounds: number; actions: number; reads: number; facts: Fact[]; checks: Finding[];
-  branches: Record<string, { risk: string; status: 'active' | 'blocked' | 'done' }>;
+  branches: Record<string, Branch>; current?: string;
   history: string[];
   page?: Receipt; pending?: Command;
 };

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { goalProgram, instructions } from '../goal-program.js';
 import { harnessModels } from '../model-selection.js';
 import { dispatch } from './transport.js';
+import { results, selectBranch } from './explore.js';
 import { describeCheck } from './report.js';
 
 export function goalPlatform() {
@@ -41,7 +42,7 @@ const action = z.discriminatedUnion('op', [
 ]);
 
 function render(state: Mission) {
-  return [state.reason || '探索结束', state.version, state.tag, ...state.checks.map(describeCheck),
+  return [state.reason || '探索结束', state.goal, state.version, state.tag, ...results(state), ...state.checks.map(describeCheck),
     '操作记录', ...state.history].filter(Boolean).join('\n');
 }
 
@@ -92,17 +93,23 @@ async function explore(missions: Missions, id: string, signal: AbortSignal) {
         }
         if (input.op === 'scenario') {
           missions.update(id, current.revision, data => {
-            data.branches[input.name] = { risk: input.risk, status: 'active' };
-            data.progress = '正在验证 · ' + input.risk;
+            selectBranch(data, input.name, input.risk);
           });
+          const updated = missions.load(id)?.state;
+          if (!updated?.current || updated.branches[updated.current].risk !== input.risk || updated.branches[updated.current].status !== 'active') {
+            return {page,error:'该风险已核对或受阻，请选择其他路径'};
+          }
           return {page};
         }
         if (input.op === 'check') {
           const labels = page.items.filter(c => !input.id || c.id === input.id).map(c => c.label);
           const found = labels.find(s => input.match === 'exact' ? s === input.expected : s.includes(input.expected));
-          const check = {scenario:'',frame:page.frame,reason:input.reason,match:input.match,expected:input.expected,
+          const check = {scenario:state.current ? state.branches[state.current].name : '',frame:page.frame,reason:input.reason,match:input.match,expected:input.expected,
             actual:found || '当前画面未见',ok:input.match === 'absent' ? !found : !!found};
-          missions.update(id, current.revision, data => { data.checks.push(check); });
+          missions.update(id, current.revision, data => {
+            data.checks.push(check);
+            if (data.current && !data.branches[data.current].evidence.includes(page.frame)) data.branches[data.current].evidence.push(page.frame);
+          });
           return {page,check};
         }
         if (input.op === 'tap' && !page.items.some(c=>c.id===input.id && c.tap)) return {page,error:'当前控件不可操作'};
@@ -125,7 +132,7 @@ async function explore(missions: Missions, id: string, signal: AbortSignal) {
     const next = missions.update(id,current.revision,data=>{data.rounds++;});
     if (!next || next.state.status !== 'running') return;
     const prompt = JSON.stringify({ goal:state.goal,tag:state.tag,page:state.page,checks:state.checks,inputs:state.facts.filter(f=>f.action==='write').map(f=>f.value),
-      history:state.history.slice(-10),scenarios:state.branches,roundsLeft:28-state.rounds,
+      history:state.history.slice(-10),current:state.current,scenarios:Object.values(state.branches),roundsLeft:28-state.rounds,
       secondsLeft:Math.floor((state.deadline-Date.now())/1000), feedback });
     const selected = state.rounds && !feedback.includes('error') ? fast : agent;
     const response = await selected.generate(prompt,{maxSteps:1,abortSignal:signal,modelSettings:{maxRetries:0,timeout:{totalMs:45_000}},
