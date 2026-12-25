@@ -63,10 +63,10 @@ export class DevStore {
         .run(id, owner, source, JSON.stringify(contextFor(input)), Date.now());
       if (result.changes) {
         this.event(id, 'created', owner);
-        return this.get(owner, id);
+        return { task: this.get(owner, id), inserted: true };
       }
       const prior = this.db.prepare('SELECT id FROM dev_tasks WHERE owner=? AND source=?').get(owner, source)!;
-      return this.get(owner, String(prior.id));
+      return { task: this.get(owner, String(prior.id)), inserted: false };
     });
   }
 

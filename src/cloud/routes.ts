@@ -23,7 +23,8 @@ import {
   feishuHandoffConfigFromEnv, notifyFeishuHandoff, verifyFeishuDirectHandoffCallback, verifyFeishuHandoffCallback,
 } from './feishu-handoff.js';
 import { feishuHandoffAppConfigFromEnv, feishuHandoffDirectConfigFromEnv, notifyFeishuAppHandoff } from './feishu-handoff-app.js';
-import { devEnabled, devId, devOwner, devSchemas, devStore, projectOptions } from '../dev/routes.js';
+import { devEnabled, devId, devOwner, devSchemas, devTasks, projectOptions } from '../dev/routes.js';
+import { readDiagnosticTask } from '../dev/diagnostics.js';
 import { TaskError } from '../dev/store.js';
 import { adminHtml } from './admin.js';
 import { macSetupPath } from './device-onboarding.js';
@@ -579,19 +580,36 @@ function enrollmentConfirmation(approve: boolean, kind: 'runner' | 'apk' = 'runn
 }
 
 function tasks() {
-  return devStore(statePath(process.env.HARNESS_DB_PATH, '.harness/cloud.sqlite') + '.dev.sqlite');
+  return devTasks(statePath(process.env.HARNESS_DB_PATH, '.harness/cloud.sqlite') + '.dev.sqlite');
 }
 
 export const harnessRoutes = [
+  registerApiRoute(apiPrefix + '/dev/diagnostics', {
+    method: 'POST', requiresAuth: false,
+    async handler(c) {
+      if (!devEnabled() || !loginSettings()) return json({ error: '排障转交尚未启用。' }, 404);
+      try {
+        const request = c.req.raw;
+        const { owner, source, input } = readDiagnosticTask(request, await readBody(request, 32_768));
+        const task = await tasks().create(owner, input, source);
+        return json({ taskId: task.id }, 200);
+      } catch (error) {
+        if (error instanceof SyntaxError) return json({ error: 'Invalid JSON body' }, 400);
+        return errorResponse(error);
+      }
+    },
+  }),
   get('/dev/tasks', (_, request) => {
     const owner = devOwner(request);
-    return json({ tasks: tasks().list(owner), projects: projectOptions });
+    return json({ tasks: tasks().store.list(owner), projects: projectOptions });
   }),
-  get('/dev/tasks/:id', (id, request) => json({ task: tasks().get(devOwner(request), devId(id)) })),
-  post('/dev/tasks', 'operator', devSchemas.create, (input, _, request) =>
-    json({ task: tasks().create(devOwner(request), input) }, 201), 32_768),
-  post('/dev/tasks/:id/cancel', 'operator', devSchemas.action, (_, id, request) =>
-    json({ task: tasks().transition(devOwner(request), devId(id), 'cancelled') }), 256),
+  get('/dev/tasks/:id', (id, request) => json({ task: tasks().store.get(devOwner(request), devId(id)) })),
+  post('/dev/tasks', 'operator', devSchemas.create, async (input, _, request) =>
+    json({ task: await tasks().create(devOwner(request), input) }, 201), 32_768),
+  post('/dev/tasks/:id/approve', 'operator', devSchemas.action, async (_, id, request) =>
+    json({ task: await tasks().approve(devOwner(request), devId(id)) }), 256),
+  post('/dev/tasks/:id/cancel', 'operator', devSchemas.action, async (_, id, request) =>
+    json({ task: await tasks().cancel(devOwner(request), devId(id)) }), 256),
   registerApiRoute(apiPrefix + '/runner/enroll/start', {
     method: 'POST', requiresAuth: false,
     async handler(c) {
