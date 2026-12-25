@@ -7,11 +7,12 @@ import { answer } from './report.ts';
 import { chatInput, reply, searchInput, searchTerms, type LogChat } from './chat.ts';
 
 import { publicWebInput, type PublicWebReader } from './public-web.ts';
+import { analyzeEvidence, evidenceInput } from './evidence.ts';
 import { investigationInput, imageInput, type Investigator } from './investigation.ts';
 
 const maxBody = 128 * 1024;
 const signatureWindowMs = 60_000;
-const routes = { web: '/v1/diagnostics/web', step: '/v1/diagnostics/step', image: '/v1/diagnostics/image', plan: '/v1/diagnostics/plan', report: '/v1/diagnostics/report', chat: '/v1/diagnostics/chat', search: '/v1/diagnostics/search' } as const;
+const routes = { evidence: '/v1/diagnostics/evidence', web: '/v1/diagnostics/web', step: '/v1/diagnostics/step', image: '/v1/diagnostics/image', plan: '/v1/diagnostics/plan', report: '/v1/diagnostics/report', chat: '/v1/diagnostics/chat', search: '/v1/diagnostics/search' } as const;
 type Keys = Partial<Record<Environment, string>>;
 
 export function loadKeys(env = process.env): Keys {
@@ -67,12 +68,12 @@ export function diagnosticServer(keys: Keys, classifier?: Classifier, now = Date
     if (request.method === 'GET' && request.url === '/healthz') {
       json(response, 200, { status: 'ready' }); return;
     }
-    if (request.method !== 'POST' || (request.url !== routes.plan && request.url !== routes.report && request.url !== routes.chat && request.url !== routes.search && request.url !== routes.step && request.url !== routes.image && request.url !== routes.web)) {
+    if (request.method !== 'POST' || (request.url !== routes.evidence && request.url !== routes.plan && request.url !== routes.report && request.url !== routes.chat && request.url !== routes.search && request.url !== routes.step && request.url !== routes.image && request.url !== routes.web)) {
       json(response, 404, { error: 'NOT_FOUND' }); return;
     }
     const signed = signedRequest(request, keys, now());
     if (!signed) { json(response, 401, { error: 'UNAUTHORIZED' }); return; }
-    const limit = request.url === routes.image ? 3_010_000 : request.url === routes.step ? 512_000 : maxBody;
+    const limit = request.url === routes.image ? 3_010_000 : request.url === routes.evidence ? 384 * 1024 : request.url === routes.step ? 512_000 : maxBody;
     const size = Number(header(request, 'content-length'));
     if (header(request, 'content-type') !== 'application/json' || !Number.isInteger(size) || size < 2 || size > limit) {
       json(response, 400, { error: 'INVALID_BODY' }); return;
@@ -95,7 +96,17 @@ export function diagnosticServer(keys: Keys, classifier?: Classifier, now = Date
       }
       seen.set(replay, now() + signatureWindowMs * 2);
       const data: unknown = JSON.parse(bytes.toString('utf8'));
-      if (request.url === routes.web) {
+      if (request.url === routes.evidence) {
+        if (signed.env !== 'test') { json(response, 403, { error: 'FORBIDDEN' }); return; }
+        const parsed = evidenceInput.safeParse(data);
+        if (!parsed.success) { json(response, 400, { error: 'INVALID_EVIDENCE' }); return; }
+        const controller = new AbortController();
+        const close = () => controller.abort();
+        response.once('close', close);
+        try {
+          json(response, 200, { result: await analyzeEvidence(parsed.data, controller.signal) });
+        } finally { response.off('close', close); }
+      } else if (request.url === routes.web) {
         if (signed.env !== 'test' || !web) { json(response, 503, { error: 'PUBLIC_WEB_UNAVAILABLE' }); return; }
         const parsed = publicWebInput.safeParse(data);
         if (!parsed.success) { json(response, 400, { error: 'INVALID_PUBLIC_WEB' }); return; }
