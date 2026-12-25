@@ -86,3 +86,19 @@ func (s *Session) GoalTap(ctx context.Context, c protocol.GoalControl) error {
 func (s *Session) GoalShot(ctx context.Context) (string, error) { return s.Screenshot(ctx) }
 func (s *Session) GoalLaunch(ctx context.Context) error         { return s.Launch(ctx) }
 func (s *Session) GoalApp() string                              { return s.appID }
+
+func (s *Session) GoalType(ctx context.Context, c protocol.GoalControl, value string) error {
+	if c.Kind != "input" || c.Label != "" {
+		return errors.New("只支持空输入框")
+	}
+	refs, err := s.FindAll(ctx, "-ios predicate string", "type IN {'XCUIElementTypeTextField','XCUIElementTypeTextView','XCUIElementTypeSearchField'} AND visible == 1 AND enabled == 1")
+	if err != nil || len(refs) != 1 {
+		return errors.New("输入框不唯一")
+	}
+	ref := refs[0]
+	text, err := s.Text(ctx, ref)
+	if err != nil || text != "" {
+		return errors.New("输入框已有内容")
+	}
+	return s.TypeText(ctx, ref, value)
+}

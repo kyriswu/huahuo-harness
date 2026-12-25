@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { leaseSchema, connectionIdSchema, hardwareHashSchema } from '../../shared/protocol.js';
 import type { Missions } from './state.js';
+import { recordData } from './data.js';
 import { recordShot } from '../goal-test.js';
 
 const control = z.strictObject({
@@ -33,8 +34,8 @@ export function exchange(missions: Missions, input: Request) {
     data.reads += frame.frame - (data.page?.frame ?? 0);
     if (frame.shot) recordShot(data.id, frame.frame, frame.shot);
     const {shot, ...page} = frame;
-    data.page = page;
     if (data.pending) {
+      recordData(data,data.pending,page);
       const {op, id} = data.pending;
       const target = state.page?.items.find(c => c.id === id);
       const note = frame.error || [op, target?.label].filter(Boolean).join(' ');
@@ -43,6 +44,7 @@ export function exchange(missions: Missions, input: Request) {
       if (frame.applied) data.actions++;
       data.pending = undefined;
     }
+    data.page = page;
   });
   if (next) return { action: next.state.pending };
 }
