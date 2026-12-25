@@ -14,7 +14,7 @@ import { ChatMaterialLimitError, pastedCaseDocument, splitChatMaterials } from '
 import { chatHistoryTurns, isCaseAuthoring, isCaseRevision, loginResultQuestion, planChatMaterials } from './chat-planner.js';
 import { chatUtilityRequest, readChatMaterial } from './chat-utility.js';
 import { StoreConflict, type HarnessStore } from './store.js';
-import { goalMessage, goalTarget, executionIntent } from './goal/runtime.js';
+import { goalMessage, goalTarget, goalPlatform, executionIntent } from './goal/runtime.js';
 import { goalEnabled, goalEvidence, isGoal, runGoal } from './goal-test.js';
 import type { FeishuNotificationRecipient } from './feishu-login.js';
 
@@ -409,7 +409,7 @@ export class HarnessChat {
           this.finish(row, 'needs-input', '自主测试使用指定测试机和已安装版本。', []);
           return;
         }
-        this.harness.goals.create({ id: row.id, conversation: row.conversation_id, goal: input.text, device, app: configuredApp('android') });
+        this.harness.enqueueGoal({ id: row.id, conversation: row.conversation_id, goal: input.text, device, platform: goalPlatform(), app: configuredApp(goalPlatform()) });
         return;
       }
       if (!input.runDocumentFrom && !input.attachments.length && isGoal(input.text) && !confirmsLatest.test(input.text)

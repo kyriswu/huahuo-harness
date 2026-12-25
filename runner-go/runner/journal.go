@@ -19,6 +19,7 @@ var hardwareHash = regexp.MustCompile(`^[a-f0-9]{64}$`)
 var leaseToken = regexp.MustCompile(`^[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}$`)
 
 type Journal struct {
+	Goal                *GoalCheckpoint   `json:"goal,omitempty"`
 	ExternalBaseline    *externalBaseline `json:"externalBaseline,omitempty"`
 	ResumeID            string            `json:"resumeId,omitempty"` // Persisted before lease rotation so a lost response can be retried.
 	PausedFor           string            `json:"pausedFor,omitempty"`
@@ -90,12 +91,24 @@ func (j *Journal) validate() error {
 	}
 	if !safeID.MatchString(a.Job.RunID) || !hardwareHash.MatchString(a.HardwareHash) || a.DeviceID != a.HardwareHash ||
 		(a.Job.DeviceID != "" && a.Job.DeviceID != a.HardwareHash) || !leaseToken.MatchString(a.LeaseToken) ||
-		len(a.Job.Steps) == 0 || len(a.Job.Steps) > protocol.MaxCaseSteps || j.Checkpoint < 0 || j.Checkpoint > len(a.Job.Steps) {
+		(len(a.Job.Steps) == 0 && a.Job.Goal == nil) || len(a.Job.Steps) > protocol.MaxCaseSteps || j.Checkpoint < 0 || j.Checkpoint > len(a.Job.Steps) {
 		return errors.New("invalid execution journal")
 	}
 	// Until acceptance is durable, the assignment must be the only state.
 	if a.ClaimRequestID != "" && (!leaseToken.MatchString(a.ClaimRequestID) || !reflect.DeepEqual(*j, Journal{Assignment: a})) {
 		return errors.New("unaccepted offer contains execution state")
+	}
+	if a.Job.Goal != nil {
+		spec := a.Job.Goal
+		if (a.Job.Platform != protocol.Android && a.Job.Platform != protocol.IOS) || spec.Capability != "goal.v1" || !goalTag.MatchString(spec.Tag) ||
+			spec.Deadline <= 0 || a.Job.DeviceID != a.HardwareHash || len(a.Job.Steps) != 0 || a.Job.APKID != "" ||
+			a.Job.VersionConfig != nil || j.PendingStep != "" || j.PendingTapProof || j.Checkpoint != 0 || len(j.Events) != 0 {
+			return errors.New("invalid goal journal")
+		}
+		return nil
+	}
+	if j.Goal != nil {
+		return errors.New("unexpected goal checkpoint")
 	}
 	if (j.CheckpointSettled && (j.ResumeID == "" || j.Result == nil)) ||
 		(j.ResumeID != "" && !leaseToken.MatchString(j.ResumeID)) || (j.PausedFor != "" && j.PausedFor != "locked" && j.PausedFor != "disconnected" && j.PausedFor != "window") ||

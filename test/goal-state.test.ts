@@ -7,7 +7,7 @@ import { executionIntent, goalMessage } from '../src/cloud/goal/runtime.js';
 test('a late planner response cannot reopen a stopped run or reset the deadline', () => {
   const db = new DatabaseSync(':memory:');
   let now = 1000;
-  const input = { id: 'one', conversation: 'chat', goal: '你去测一下自由创作', device: 'phone', app: 'app' };
+  const input = { id: 'one', conversation: 'chat', goal: '你去测一下自由创作', device: 'phone', app: 'app', platform: 'android' as const };
   const first = new Missions(db, () => now);
   const original = first.create(input);
   const restarted = new Missions(db, () => now);
