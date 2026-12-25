@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { leaseSchema, connectionIdSchema, hardwareHashSchema } from '../../shared/protocol.js';
 import type { Missions } from './state.js';
+import { afterAttempt } from './recovery.js';
 import { observed } from './explore.js';
 import { recordData } from './data.js';
 import { recordShot } from '../goal-test.js';
@@ -36,6 +37,7 @@ export function exchange(missions: Missions, input: Request) {
     if (frame.shot) recordShot(data.id, frame.frame, frame.shot);
     const {shot, ...page} = frame;
     if (data.pending) {
+      afterAttempt(data,data.pending,page);
       observed(data,data.pending,page);
       recordData(data,data.pending,page);
       const {op, id} = data.pending;

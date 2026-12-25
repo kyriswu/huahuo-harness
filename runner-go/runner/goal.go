@@ -20,6 +20,7 @@ type GoalCheckpoint struct {
 	Version  string                   `json:"version"`
 	Receipt  protocol.GoalObservation `json:"receipt"`
 	Inputs   []string                 `json:"inputs,omitempty"`
+	Restored bool                     `json:"restored,omitempty"`
 	LastSave string                   `json:"lastSave,omitempty"`
 	Pending  *protocol.GoalAction     `json:"pending,omitempty"`
 }
@@ -188,6 +189,13 @@ func readGoal(ctx context.Context, session Session, phone goalPhone, cp *GoalChe
 	if err != nil {
 		return err
 	}
+	if app != phone.GoalApp() && !launch {
+		if cp.Restored || app == "" || app == "com.apple.springboard" || cp.Pending != nil && cp.Pending.Op == "type" {
+			return errors.New("前台窗口已变化")
+		}
+		cp.Restored = true
+		launch = true
+	}
 	if app != phone.GoalApp() && launch {
 		if err := phone.GoalLaunch(ctx); err != nil {
 			return err
@@ -232,6 +240,19 @@ func applyGoal(ctx context.Context, session Session, phone goalPhone, cp *GoalCh
 		}
 		cp.Receipt.Shot = shot
 		return nil
+	case "back":
+		for _, c := range cp.Receipt.Items {
+			if c.Label == "返回" && c.Tap && !c.Disabled {
+				if err := phone.GoalTap(ctx, c); err != nil {
+					return err
+				}
+				cp.Receipt.Applied = true
+				if err := wait(ctx, 180*time.Millisecond); err != nil {
+					return err
+				}
+				return readGoal(ctx, session, phone, cp, tag, false)
+			}
+		}
 	case "type", "tap":
 		for i, c := range prev.Items {
 			if c.ID != cmd.ID {

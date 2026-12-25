@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { goalProgram, instructions } from '../goal-program.js';
 import { harnessModels } from '../model-selection.js';
 import { dispatch } from './transport.js';
+import { alreadyTried, blockOrRetry } from './recovery.js';
 import { results, selectBranch } from './explore.js';
 import { describeCheck } from './report.js';
 
@@ -35,7 +36,7 @@ const action = z.discriminatedUnion('op', [
   z.object({ op: z.literal('scenario'), name: z.string().trim().min(1).max(64), risk: z.string().trim().min(1).max(140) }),
   z.object({ op: z.literal('tap'), id: z.string().regex(/^\d+\.\d+$/) }),
   z.object({ op: z.literal('type'), id:z.string().regex(/^\d+\.\d+$/), value:z.string().regex(/^QA[a-f0-9]{8}-[a-zA-Z0-9-]{1,64}$/) }),
-  z.object({ op: z.enum(['observe','wait','capture']) }),
+  z.object({ op: z.enum(['observe','wait','capture','back']) }),
   z.object({ op: z.literal('check'), expected: z.string().trim().min(1).max(96), id: z.string().optional(),
     match: z.enum(['present','absent','exact']), reason: z.string().trim().min(1).max(100) }),
   z.object({ op: z.literal('finish'), summary: z.string().max(300) }),
@@ -112,7 +113,11 @@ async function explore(missions: Missions, id: string, signal: AbortSignal) {
           });
           return {page,check};
         }
-        if (input.op === 'tap' && !page.items.some(c=>c.id===input.id && c.tap)) return {page,error:'当前控件不可操作'};
+        if (input.op === 'tap' && !page.items.some(c=>c.id===input.id && c.tap) || alreadyTried(state,input)) {
+          const error = '此状态下控件不可操作或已尝试。请换路或换场景。';
+          missions.update(id, current.revision, data => blockOrRetry(data,error));
+          return {page,error};
+        }
         if (input.op === 'type' && !input.value.startsWith(state.tag + '-')) return {page,error:'仅限本轮数据'};
         const result = await dispatch(missions,id,input,signal);
         return {page:result, error:result.error};
@@ -134,7 +139,7 @@ async function explore(missions: Missions, id: string, signal: AbortSignal) {
     const prompt = JSON.stringify({ goal:state.goal,tag:state.tag,page:state.page,checks:state.checks,inputs:state.facts.filter(f=>f.action==='write').map(f=>f.value),
       history:state.history.slice(-10),current:state.current,scenarios:Object.values(state.branches),roundsLeft:28-state.rounds,
       secondsLeft:Math.floor((state.deadline-Date.now())/1000), feedback });
-    const selected = state.rounds && !feedback.includes('error') ? fast : agent;
+    const selected = state.rounds && state.current && !feedback.includes('error') ? fast : agent;
     const response = await selected.generate(prompt,{maxSteps:1,abortSignal:signal,modelSettings:{maxRetries:0,timeout:{totalMs:45_000}},
       providerOptions:{openai:{store:false}},tracingOptions:{hideInput:true,hideOutput:true}});
     if (missions.load(id)?.revision !== next.revision) return;
@@ -145,6 +150,12 @@ async function explore(missions: Missions, id: string, signal: AbortSignal) {
     try {
       const result = await code.tool.execute({code:goalProgram(program,state.page,state.tag)},{abortSignal:signal});
       feedback=JSON.stringify(result).slice(0,1200);
+      if (feedback.includes('"error"')) {
+        const latest = missions.load(id)!;
+        if (latest.state.status === 'running' && latest.state.page?.frame === state.page.frame && latest.state.current) {
+          missions.update(id, latest.revision, data => blockOrRetry(data,'未找到可执行路径'));
+        }
+      }
     } finally {running=false;}
   }
 }
