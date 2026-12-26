@@ -229,3 +229,30 @@ test('starts a recording timeline with Code Mode on a single log and keeps the a
   assert.equal(result.metrics.gapMs_3_1,4000);
   assert.deepEqual(result.evidence,[rows[2],rows[0]]);
 });
+
+test('follows a recording timeline with scoped task, service and queue checks', async t => {
+  const {configuredInvestigator} = await import('../src/diagnostics/investigation.ts');
+  const agent = configuredInvestigator({HARNESS_UTILITY_MODEL:'openai/gpt-4o-mini', OPENAI_API_KEY:'local-fixture'})!;
+  const signal = AbortSignal.timeout(5000);
+  const input = {
+    question:'这条录音为什么卡在转写？', history:[], materials:['1 登记日志 logs.zip'],
+    steps:[], evidenceTools:true, runtimeTools:true, finishOnly:false,
+  };
+  const first = await agent.step(input,signal);
+  assert.ok('calls' in first);
+  const result = '附件 1 2 条事件。\n' + JSON.stringify({metrics:{total:2},evidence:[
+    {result:'queued',timestampMs:Date.parse('2026-12-25T08:00:00Z')},
+    {level:'error',timestampMs:Date.parse('2026-12-25T08:05:00Z')},
+  ]});
+  const steps = [{tool:'analyzeEvidence',input:JSON.stringify(first.calls[0]!.args),result}];
+  const next = await agent.step({...input,steps},signal);
+  assert.ok('calls' in next);
+  assert.deepEqual(next.calls.map(c=>c.tool),['readBusiness','readServiceLogs','readRuntime']);
+  assert.deepEqual(next.calls[2]!.args,{topic:'queues',at:'2026-12-25T08:00:00.000Z',minutes:30});
+  const local = await agent.step({...input,steps,materials:['1 日志附件 local.jsonl']},signal);
+  assert.ok('calls' in local);
+  assert.deepEqual(local.calls.map(c=>c.args.topic),['queues','dependencies']);
+  t.mock.method(Agent.prototype,'generate', async () => ({text:'只看附件。',toolCalls:[]}));
+  const restricted = await agent.step({...input,steps,question:'只看这份附件，录音卡在哪一步？'},signal);
+  assert.deepEqual(restricted,{answer:'只看附件。'});
+});

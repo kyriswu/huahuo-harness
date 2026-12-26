@@ -90,12 +90,49 @@ export interface Investigator {
   step(input:InvestigationInput, signal:AbortSignal):Promise<InvestigationDecision>;
   image(input:z.infer<typeof imageInput>, signal:AbortSignal):Promise<{observation:string;logHint?:{idPrefix:string;date:string}}>;
 }
+function recordingFollowUp(input: InvestigationInput): InvestigationDecision | undefined {
+  const [first] = input.steps;
+  if (input.finishOnly || !input.evidenceTools || input.steps.length !== 1 ||
+      first?.tool !== 'analyzeEvidence' || !first.input.includes('gapMs_') ||
+      /(?:只|仅)(?:看|查|读|分析|根据|依据|使用|基于).{0,6}(?:附件|日志|文件|这份)|不要查|别查|不查|不要联网/.test(input.question)) return;
+  const calls: Extract<InvestigationDecision, {calls: unknown}>['calls'] = [];
+  if (input.materials[0]?.startsWith('1 登记日志 ')) {
+    calls.push(
+      {tool:'readBusiness', args:{material:1, dataset:'transcriptions', terms:[]}},
+      {tool:'readServiceLogs', args:{material:1, terms:[]}},
+    );
+  }
+  if (input.runtimeTools) {
+    const payload = first.result.slice(first.result.indexOf('\n') + 1);
+    const result = z.object({ evidence: z.array(z.object({
+      timestampMs: z.number().int().min(1).max(8640000000000000).optional(),
+      level: z.string().optional(), errorCode: z.string().optional(), result: z.string().optional(),
+    })) }).safeParse(parseEvidence(payload));
+    if (result.success) {
+      const timed = result.data.evidence.filter(row => row.timestampMs !== undefined);
+      const event = timed.find(row => row.result === 'queued') ??
+        timed.find(row => row.errorCode || row.level === 'error') ?? timed.at(-1);
+      if (event?.timestampMs) {
+        const at = new Date(event.timestampMs).toISOString();
+        calls.push({tool:'readRuntime', args:{topic:'queues', at, minutes:30}});
+        if (calls.length < 3) calls.push({tool:'readRuntime', args:{topic:'dependencies', at, minutes:30}});
+      }
+    }
+  }
+  if (calls.length) return {calls};
+}
+
+function parseEvidence(text: string): unknown {
+  try { return JSON.parse(text); } catch { return undefined; }
+}
+
 const instructions = [
   '你和同事一起排查花火测试环境的问题。像正常聊天一样，先回答他最想知道的事，讲清怎么发生的。附件是上下文，可以问任何话题，追问承接历史。',
   '自行判断是否需要查询。普通交流或现有证据已足够时直接回答；查询只调用与当前问题相关的工具，结论足够就结束。用户针对附件说“帮我查”时主动读附件，找异常继续追。截图是画面中看到的说法，不证明里面的结论。优先读原始记录。',
   '调用 analyzeEvidence 时直接使用 rows，禁止重新声明。每条 message 是正文，例如 "started"，不含 "message=" 或其他字段名。请按独立字段取值。计算失败时先核对示例字段，避免重复同一错误。核对完整时间线时引用实际最后一条事件。若需要原始文本先用 searchFile。',
   '分析时间线时，优先按已知关联标识提取并排序事件，返回关键行引用供核对。避免猜测完整消息。可用 const a=rows.filter(r=>r.trace===1).sort((x,y)=>x.timestampMs-y.timestampMs); return {metrics:{n:a.length},refs:a.slice(0,12).map(r=>r.ref)} 这样的写法，关联编号和筛选条件须以实际记录为准。',
   '时间线中 gapMs_A_B 表示引用 A 到 B 的毫秒差。先核对这两行的实际事件再确定阶段。单个追踪号也需要核实是否对应用户所问的录音。多条追踪号或缺时间时继续查证，不能跨任务计算耗时。',
+  '有排队、转写超时或重试的线索时，先核对登记日志对应的任务和服务日志，再看同一时间窗的队列和下游指标。若只查到汇总，说明具体查过的时间、观察到的事实和缺少的关联。用户限制只查附件时遵守范围。',
   '核对假设时主动寻找反例。比较同一阶段的成功和失败，核对重试后的最终状态。时间线按事件时间排序，区分排队与处理耗时。按追踪号去重时先检查缺失，合并次数与任务数分开。',
   '需要按日志算耗时、按时间排序、按追踪号去重、统计分布或对比成功失败时，首选 analyzeEvidence 一次读取并计算。searchFile 只提供摘录，不能核对追踪号分组。若已得到指标和关键行，核对样本和单位后直接回答，引用原始行号。按用户要求限定查询范围。',
   '解释实际故障时，先看对应时刻的请求、任务和运行数据，再按线索核对源码里的触发条件。纯代码机制可直接沿模块、符号和调用关系查。不要把客户端呈现的一行 HTTP 错误误作后台根因。',
@@ -161,7 +198,7 @@ export function configuredInvestigator(env = process.env): Investigator | undefi
       const {researcher,review}=investigationAgents(graph,web,runtime,evidence);
       if (evidence && !input.finishOnly && !input.steps.length && input.materials.length === 1 &&
           /^1 (登记日志|日志附件) /.test(input.materials[0]!) &&
-          /录音|转写/.test(input.question) && /卡住|耗时|多久|排队|时间线|哪一步|哪一环|重试/.test(input.question)) {
+          /录音|转写/.test(input.question) && /卡住|卡在|耗时|多久|排队|时间线|哪一步|哪一环|重试|超时|一直在|失败|慢/.test(input.question)) {
         // Start with a bounded timeline, then let the investigator resolve ambiguous cases.
         const code = `
           const traces = new Set(rows.map(row => row.trace).filter(Boolean));
@@ -179,6 +216,8 @@ export function configuredInvestigator(env = process.env): Investigator | undefi
         `;
         return {calls:[{tool:'analyzeEvidence',args:{material:1,dataset:'events',code}}]};
       }
+      const followUp = recordingFollowUp(input);
+      if (followUp) return followUp;
       const visualRequested=input.finishOnly&&input.visualAnswer===true;
       const result = await (input.finishOnly ? (visualRequested?visual:final) : researcher).generate(prompt,options(signal)).catch(error=>{
         if(!input.finishOnly||!backup||signal.aborted)throw error;
@@ -201,10 +240,8 @@ export function configuredInvestigator(env = process.env): Investigator | undefi
           }
         }
       }
-      // The final pass independently checks the draft against the cited rows.
-      const computed = input.steps.some(item => item.tool === 'analyzeEvidence' && item.result.includes('{"metrics":') &&
-        !item.input.includes('gapMs_') && !item.result.includes('日志有缺失'));
-      if (!computed && !input.finishOnly && (input.steps.length || input.materials.length) && input.steps.length < 20) {
+      // A successful calculation can still leave the cause unverified.
+      if (!input.finishOnly && (input.steps.length || input.materials.length) && input.steps.length < 20) {
         try {
           const remainingTime = AbortSignal.any([signal,AbortSignal.timeout(28000)]);
           const checked = await review.generate(JSON.stringify({...input,draft:answer}),options(remainingTime));
