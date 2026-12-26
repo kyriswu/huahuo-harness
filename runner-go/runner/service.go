@@ -39,6 +39,7 @@ type UploadedAPKPreparer interface {
 
 type Service struct {
 	SupportsGoals   bool
+	goalHistory     []Journal
 	AllowedHardware map[string]bool
 	Cloud           Cloud
 	Drivers         map[string]Driver
@@ -691,6 +692,13 @@ func (s Service) Run(ctx context.Context) error {
 		return err
 	}
 	active := make(map[string]Journal)
+	// Acknowledged journals may be removed before the next goal starts.
+	// Keep the startup snapshot available for validating a leftover draft.
+	for _, journal := range journals {
+		if journal.Goal != nil && journal.Result != nil {
+			s.goalHistory = append(s.goalHistory, journal)
+		}
+	}
 	s.awakeStatus = &sync.Map{}
 	for _, journal := range journals {
 		if err := s.Store.retireClaim(journal.Assignment); err != nil {

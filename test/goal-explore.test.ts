@@ -12,3 +12,11 @@ test('a changed scenario name cannot reset the same risk or substitute for proof
   assert.ok(selectBranch(state,'编辑','查看输入'));
   assert.equal(results(state).some(line=>line.startsWith('已验证')),false);
 });
+
+test('a revised risk description cannot drop the originally requested evidence',()=>{
+  const state = newMission({id:'run',conversation:'chat',app:'app',device:'device',platform:'ios',goal:'测一下'},100);
+  selectBranch(state,'同一场景','保存后修改',['saved','edited']);
+  selectBranch(state,'同一场景','已看到详情',['opened']);
+  assert.equal(Object.keys(state.branches).length,1);
+  assert.deepEqual(state.branches[state.current!].needs,['saved','edited','opened']);
+});

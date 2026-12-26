@@ -1715,9 +1715,9 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (row.status === 'completed') return true;
       if (!this.hasActiveLease(row, this.now())) return false;
       if (goal.state.status !== 'finished') this.goals.update(id, goal.revision, state => {
+        state.reason = review ? '执行中断 · 操作结果待核对' : state.reason ?? (state.status === 'stopping' ? '探索结束' : '执行端结束');
         state.status = 'finished';
-        state.reason ??= review ? '未核实 · 操作结果待核对' : '未核实 · 执行端已结束';
-        state.report ??= render(state);
+        state.report = render(state);
       });
       this.db.prepare("UPDATE harness_runs SET status='completed',review_state=?,updated_at=? WHERE run_id=?")
         .run(review ? 'required' : 'clear', this.now(), id);

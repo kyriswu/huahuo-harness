@@ -35,7 +35,14 @@ test('one message runs through the goal lease, Code Mode, a changed window and t
     'await test("筛选","面板能否打开"); await tap("筛选");',
     'await tap("其他入口"); await check("面板","面板打开"); await done("全通过");',
   ];
-  t.mock.method(Agent.prototype,'generate',async()=>({text:programs.shift()}));
+  let outage=true;
+  t.mock.method(Agent.prototype,'generate',async()=>{
+    if (outage) {
+      outage=false;
+      throw new Error('HTTP 500: Responses API returned no output');
+    }
+    return {text:programs.shift()};
+  });
   let seq=0, frame=1, label='筛选';
   const steps:string[]=[];
   const started=Date.now();
@@ -62,5 +69,6 @@ test('one message runs through the goal lease, Code Mode, a changed window and t
   const result=chat.read(message.conversationId).messages[0];
   assert.equal(result.status,'completed');
   assert.match(result.reply,/面板打开/);
+  assert.match(result.reply,/保留现场重试/);
   assert.doesNotMatch(result.reply,/全通过/);
 });

@@ -2366,25 +2366,6 @@ ${buildVersionFields('batch')}
         });
         agent.append(stop);
       }
-      if (message.canResumeGoal && message.id === chat.messages.at(-1)?.id) {
-        const resume = actionButton('继续测试', '从上次已核实的现场继续测试', async () => {
-          const id = chat.id;
-          const session = state.session;
-          resume.disabled = true;
-          try {
-            const { conversation } = await api('/chat/' + encodeURIComponent(id) + '/resume', { body: { messageId: message.id } });
-            if (id === chat.id && session === state.session) {
-              chat.revision++;
-              showConversation(conversation, true);
-            }
-          } catch (error) {
-            if (id === chat.id && session === state.session) note('chat-note', errorMessage(error), 'error');
-          } finally {
-            resume.disabled = false;
-          }
-        });
-        agent.append(resume);
-      }
       if (message.screenshots?.length) {
         const evidence = element('div', undefined, 'chat-actions');
         for (const shot of message.screenshots) {

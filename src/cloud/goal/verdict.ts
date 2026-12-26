@@ -2,9 +2,12 @@ export type Fact = {
   object: string;
   action: string;
   field: string;
+  hint?: string;
   value: string;
   verified?: boolean;
   frame?: number;
+  branch?: string;
+  replaced?: boolean;
 };
 export type Expectation = {
   object: string;
@@ -29,6 +32,7 @@ export function prove(facts: Fact[], target: Expectation) {
   if (target.requireChange && (!before || matches(before))) return [];
   const proof = [...(before ? [before] : []), same[write]];
   if (target.kind === 'persistent') {
+    if (same.some((f,i) => i > write && i < last && f.field === target.field && ['write','format'].includes(f.action))) return [];
     const save = same.findIndex((f, i) => i > write && f.action === 'save');
     const open = same.findIndex((f, i) => i > save && f.action === 'reopen');
     if (save < 0 || open < 0 || open >= last) return [];
@@ -46,4 +50,20 @@ export function verdict(input: {
   if (input.difference && input.observationVerified) return '疑似缺陷';
   if (input.blocked) return '环境受阻';
   return input.attempted ? '未核实' : '未覆盖';
+}
+
+
+// Distinguish a genuinely different readback from a missing control. A
+// hidden field or an incomplete observation cannot establish data loss.
+export function assessReadback(facts:Fact[], target:Expectation) {
+ const proof=prove(facts,target);
+ const same=facts.filter(f=>f.verified && f.object===target.object);
+ const write=same.map(f=>f.action==='write' && f.value===target.value && f.field===target.field).lastIndexOf(true);
+ const save=same.findIndex((f,i)=>i>write && f.action==='save');
+ const reopen=same.findIndex((f,i)=>i>save && f.action==='reopen');
+ const read=same.slice().reverse().find(f=>f.action==='read' && f.field===target.field);
+ const mismatch = write>=0 && save>write && reopen>save && !!read && same.indexOf(read)>reopen &&
+   read.value!==target.value && !same.slice(write+1).some(f=>f.field===target.field && f.action==='write');
+ const result=verdict({proof,attempted:write>=0,difference:mismatch,observationVerified:mismatch});
+ return {proof,result,read:mismatch?read:undefined};
 }

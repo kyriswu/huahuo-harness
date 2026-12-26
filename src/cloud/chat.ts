@@ -15,7 +15,7 @@ import { chatHistoryTurns, isCaseAuthoring, isCaseRevision, loginResultQuestion,
 import { chatUtilityRequest, readChatMaterial } from './chat-utility.js';
 import { StoreConflict, type HarnessStore } from './store.js';
 import { goalMessage, goalTarget, goalPlatform, executionIntent } from './goal/runtime.js';
-import { goalEnabled, goalEvidence, isGoal, runGoal } from './goal-test.js';
+import { goalEvidence } from './goal/evidence.js';
 import type { FeishuNotificationRecipient } from './feishu-login.js';
 
 const MiB = 1024 * 1024;
@@ -167,7 +167,7 @@ export class HarnessChat {
       (conversation_id,id,text,files_json,created_at,input_hash,status,reply,feishu_recipient) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
       .run(input.conversationId, input.messageId, input.runDocumentFrom ? confirmButtonText : input.text, JSON.stringify(pendingFiles),
         Date.now(), inputHash, 'planning', input.runDocumentFrom ? '正在为已确认的用例匹配设备。'
-          : !input.attachments.length && isGoal(input.text) && !confirmsLatest.test(input.text) ? '正在连接测试手机。' : '正在读取需求并整理测试步骤。',
+          : !input.attachments.length && goalTarget() && executionIntent(input.text) && !confirmsLatest.test(input.text) ? '正在连接测试手机。' : '正在读取需求并整理测试步骤。',
         recipient && (input.runDocumentFrom || (!input.attachments.length && confirmsLatest.test(input.text))) ? JSON.stringify(recipient) : null);
     const row = this.db.prepare('SELECT * FROM harness_chat_messages WHERE conversation_id = ? AND id = ?')
       .get(input.conversationId, input.messageId) as MessageRow;
@@ -183,23 +183,6 @@ export class HarnessChat {
       }
     }
     return this.read(input.conversationId);
-  }
-
-  resumeGoal(conversationId: string, messageId: string) {
-    const row = this.rows(conversationId, 1)[0];
-    if (!goalEnabled() || !row || row.id !== messageId || row.status !== 'completed'
-      || !row.reply.startsWith('中断 · ') || !isGoal(row.text) || row.files_json !== '[]') {
-      throw new StoreConflict('当前对话没有可恢复的测试。');
-    }
-    const id = batchId(row);
-    if (this.planning.has(id)) throw new StoreConflict('测试正在执行。');
-    this.planning.add(id);
-    this.finish(row, 'planning', '正在恢复手机现场。', []);
-    void runGoal(row.text, configuredApp('android'), row.id, reply => this.finish(row, 'planning', reply, []), true)
-      .then(report => this.finish(row, 'completed', report, []))
-      .catch(() => this.finish(row, 'failed', '恢复测试失败，请检查本机执行记录。', []))
-      .finally(() => this.planning.delete(id));
-    return this.read(conversationId);
   }
 
   read(id: string) {
@@ -240,10 +223,7 @@ export class HarnessChat {
           return { ...payload, status: 'failed', reply: '整理过程已中断，请重新发送这条需求。' };
         }
         const screenshots = row.status === 'completed' && row.files_json === '[]' ? goalEvidence(row.id) : [];
-        const canResumeGoal = goalEnabled() && row.status === 'completed' && row.reply.startsWith('中断 · ')
-          && isGoal(text) && row.files_json === '[]';
-        return { ...payload, status: row.status, reply: row.reply, ...(screenshots.length ? { screenshots } : {}),
-          ...(canResumeGoal ? { canResumeGoal } : {}) };
+        return { ...payload, status: row.status, reply: row.reply, ...(screenshots.length ? { screenshots } : {}) };
       }
       const { status, total, finished } = batch;
       const events = this.harness.getRecentBatchEvents(batch.batchId).map(({ position, event }) => ({
@@ -410,17 +390,6 @@ export class HarnessChat {
           return;
         }
         this.harness.enqueueGoal({ id: row.id, conversation: row.conversation_id, goal: input.text, device, platform: goalPlatform(), app: configuredApp(goalPlatform()) });
-        return;
-      }
-      if (!input.runDocumentFrom && !input.attachments.length && isGoal(input.text) && !confirmsLatest.test(input.text)
-        && !useRecentDocument.test(input.text) && !holdMaterials.test(input.text) && !noDispatch.test(input.text)
-        && !isChatCaseDocument(input.text) && !isCaseAuthoring(input.text, false)) {
-        if (input.deviceId || input.apkId || input.androidBuild || input.versionConfig) {
-          this.finish(row, 'needs-input', '直接测试使用本机绑定的 Android 和已安装版本，请选择自动设备及已安装版本。', []);
-          return;
-        }
-        const report = await runGoal(input.text, configuredApp('android'), row.id, reply => this.finish(row, 'planning', reply, []));
-        this.finish(row, 'completed', report, []);
         return;
       }
       if (input.runDocumentFrom) {

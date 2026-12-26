@@ -396,6 +396,12 @@ func executeMonitored(args []string, menu *runner.MenuMonitor, watch func(contex
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "goal-media" {
+		if err := goalMediaCommand(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "connect" {
 		if err := connectCommand(os.Args[2:], func(message string) { fmt.Println(message) }); err != nil {
 			log.Fatal(err)

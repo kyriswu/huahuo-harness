@@ -3,7 +3,15 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { Fact } from './verdict.js';
 import type { Branch } from './explore.js';
 import type { Receipt, Command } from './transport.js';
+import type { Transition } from './navigation.js';
 import type { Finding } from './report.js';
+
+export type Observation = {
+  frame: number; branch?: string; op: string; via?: string; rows?: Receipt['rows'];
+  before?: number; route?: string; direction?:Command['direction'];
+  controls?: {label:string; kind:string; selected?:boolean; disabled?:boolean}[];
+  content?: boolean; visible?: string[]; icons?:string[]; fields?: {kind:string; hint?:string; value:string}[];
+};
 
 export type Mission = {
   id: string; conversation: string; goal: string; device: string; app: string;
@@ -13,8 +21,18 @@ export type Mission = {
   rounds: number; actions: number; reads: number; facts: Fact[]; checks: Finding[];
   branches: Record<string, Branch>; current?: string;
   history: string[];
+  visits?: Transition[]; stagnant?: number;
+  baselineFrame?: number;
+  observations?: Observation[];
+  objective?: string;
+  // A pending action is owned by its originating branch even across reconnect.
+  pendingBranch?: string;
+  // A single post-animation observation can close an already applied action.
+  unsettled?: {before:Receipt; command:Command; frame:number; branch?:string};
+  firstActionMs?: number; waitingMs?: number; waitingSince?: number; modelMs?: number; deviceMs?: number;
   failedActions: string[];
   page?: Receipt; pending?: Command; draft?: string; assistance?: 'unlock' | 'login';
+  reopened?: { object: string; frame: number };
 };
 
 export function newMission(input: Pick<Mission, 'id' | 'conversation' | 'goal' | 'device' | 'app' | 'platform'>, now: number): Mission {

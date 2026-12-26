@@ -33,7 +33,7 @@ import { apkPublisherGuide } from './apk-publisher-guide.js';
 import { chatRequestSchema, configuredApp, HarnessChat } from './chat.js';
 import { exchange, exchangeSchema } from './goal/transport.js';
 import { goalTarget, startGoal, stopGoal } from './goal/runtime.js';
-import { goalScreenshot } from './goal-test.js';
+import { goalScreenshot } from './goal/evidence.js';
 import { desktopReleaseHeaders, serveDesktopRelease } from './desktop-release.js';
 import { normalizeCases } from './normalize.js';
 import { visionRecoveryEnabled } from './model-selection.js';
@@ -895,8 +895,6 @@ export const harnessRoutes = [
     if (!z.uuid().safeParse(id).success || !stopGoal(getStore().goals, messageId, id)) return json({error:'任务已结束或不存在'},409);
     return json({conversation:getChat().read(id)});
   }, 1024),
-  post('/chat/:id/resume', 'operator', z.strictObject({ messageId: z.uuid() }), ({ messageId }, id) =>
-    json({ conversation: getChat().resumeGoal(z.uuid().parse(id), messageId) }, 202), 1024),
   post('/chat/messages', 'operator', chatRequestSchema, (input, _, request) =>
     json({ conversation: getChat().accept(input, batchFeishuRecipient(request)) }, 202), 12_000_000),
   post('/devices/:id/wireless-connect', 'operator', z.strictObject({ nodeId: idSchema, cancelExpiresAt: z.number().int().positive().optional() }), ({ nodeId, cancelExpiresAt }, deviceId) => {
