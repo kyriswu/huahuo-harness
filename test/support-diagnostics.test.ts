@@ -256,3 +256,37 @@ test('follows a recording timeline with scoped task, service and queue checks', 
   const restricted = await agent.step({...input,steps,question:'只看这份附件，录音卡在哪一步？'},signal);
   assert.deepEqual(restricted,{answer:'只看附件。'});
 });
+
+test('visual conclusions distinguish file lines, request order and order within a request type', async t => {
+  const { configuredInvestigator } = await import('../src/diagnostics/investigation.ts');
+  const { requestPositions } = await import('../src/diagnostics/visual-answer.ts');
+  const agent = configuredInvestigator({ HARNESS_UTILITY_MODEL: 'openai/gpt-4o-mini', OPENAI_API_KEY: 'local-fixture' })!;
+  const rows = [
+    { ref: 3, location: '分段 1 第 7 行', type: 'recording-status', durationMs: 454, httpStatus: 200, timestampMs: 300 },
+    { ref: 1, location: '分段 1 第 2 行', type: 'audio-list', durationMs: 270, httpStatus: 200, timestampMs: 100 },
+    { ref: 2, location: '分段 1 第 4 行', type: 'recording-status', durationMs: 240, httpStatus: 200, timestampMs: 200 },
+  ];
+  const step = (evidence: object[]) => ({
+    tool: 'analyzeEvidence', input: '{}',
+    result: '附件 1 3 条事件。location 是原始文件行号，包含表头及空行。覆盖附件全部可读事件。\n' +
+      JSON.stringify({ metrics: { total: 99 }, evidence }),
+  });
+  assert.deepEqual(requestPositions([step(rows.slice(0, 2))]), []);
+  assert.deepEqual(requestPositions([step([{ ...rows[0], count: 2 }, ...rows.slice(1)])]), []);
+  const signal = AbortSignal.timeout(5000);
+  t.mock.method(Agent.prototype, 'generate', async function (this: Agent, prompt: string) {
+    const { requestPositions } = JSON.parse(prompt);
+    assert.deepEqual(requestPositions[0].counts, { 'audio-list': 1, 'recording-status': 2 });
+    assert.deepEqual(requestPositions[0].ordered[2], {
+      location: '分段 1 第 7 行', type: 'recording-status', durationMs: 454, requestNumber: 3, typeNumber: 2,
+    });
+    return { toolCalls: [], text: JSON.stringify({ answer: '第 7 行耗时 454 毫秒，是第 3 次请求、第 2 次状态查询。' }) };
+  });
+  const input = {
+    question: '画出耗时柱状图，最慢的是第几次状态查询？', history: [], materials: ['1 日志附件 log.jsonl'],
+    steps: [step(rows), step(rows.slice(1))], finishOnly: true, visualAnswer: true,
+  };
+  const draft = await agent.step({ ...input, question: '只看附件，哪次请求耗时最长？', finishOnly: false }, signal);
+  assert.ok('answer' in draft);
+  assert.deepEqual(await agent.step(input, signal), { answer: '第 7 行耗时 454 毫秒，是第 3 次请求、第 2 次状态查询。' });
+});
