@@ -291,9 +291,12 @@ func executeMonitored(args []string, menu *runner.MenuMonitor, watch func(contex
 		}
 		allowed[id] = true
 	}
-	service := runner.Service{AllowedHardware: allowed, Drivers: drivers, NodeName: host, Screenshots: cfg.Screenshots, Vision: cfg.visionRecoveryEnabled(), AppIDs: map[string]string{
+	service := runner.Service{SupportsGoals: os.Getenv("HARNESS_GOAL_RUNNER") == "1" && len(allowed) == 1, AllowedHardware: allowed, Drivers: drivers, NodeName: host, Screenshots: cfg.Screenshots, Vision: cfg.visionRecoveryEnabled(), AppIDs: map[string]string{
 		protocol.Android: cfg.AndroidAppID, protocol.IOS: cfg.IOSAppID,
 	}, Builds: make(map[string]runner.VersionBuildPreparer)}
+	if service.SupportsGoals && cfg.AndroidAppID != "" {
+		drivers[protocol.Android] = goalDriver{androidDriver{rawAndroid}}
+	}
 	if (hasCoreDevice || ios.LegacyToolAvailable()) && cfg.IOSAppID != "" {
 		service.Builds[protocol.IOS] = iosTestFlightBuild{}
 	}
@@ -393,6 +396,12 @@ func executeMonitored(args []string, menu *runner.MenuMonitor, watch func(contex
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "goal-media" {
+		if err := goalMediaCommand(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "connect" {
 		if err := connectCommand(os.Args[2:], func(message string) { fmt.Println(message) }); err != nil {
 			log.Fatal(err)

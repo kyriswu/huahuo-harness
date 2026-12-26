@@ -1,3 +1,6 @@
+import { render } from './goal/runtime.js';
+import { Missions, type Mission } from './goal/state.js';
+import { goalJobSchema } from '../shared/protocol.js';
 import { summarizeExecutions, type ExecutionSample } from './execution-summary.js';
 import { modelSafeText } from './model-context.js';
 import { permissionDescription, pickerDescription } from './case-system-surface.js';
@@ -410,6 +413,7 @@ function encodePayload(payload: Batch | Job | JobEvent | JobResult): string {
 }
 
 export class HarnessStore {
+  readonly goals: Missions;
   private readonly db: DatabaseSync;
   private readonly uploadedApkNodes = new Set<string>();
   private readonly latestIosOutcome = new Map<string, { runId: string; source?: IosConnectionSource }>();
@@ -426,6 +430,7 @@ export class HarnessStore {
     this.heartbeatMs = heartbeatMs;
     this.db = new DatabaseSync(path, { timeout: 5_000 });
     // Keep the same Unicode case folding as the admin search box.
+    this.goals = new Missions(this.db, this.now);
     this.db.function('harness_lower', { deterministic: true }, value => typeof value === 'string' ? value.toLowerCase() : '');
     initializeVisualMemory(this.db);
     this.db.exec(`
@@ -597,6 +602,9 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     `);
     initializePhoneObservations(this.db);
     this.migrateChallengeRequests();
+    if (!this.db.prepare('PRAGMA table_info(harness_runs)').all().some(c => c.name === 'kind')) {
+      this.db.exec("ALTER TABLE harness_runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'case'");
+    }
     this.transact(() => {
       if (!this.db.prepare('PRAGMA table_info(harness_runner_enrollments)').all().some(({ name }) => name === 'stable_node_id')) {
         this.db.exec('ALTER TABLE harness_runner_enrollments ADD COLUMN stable_node_id TEXT; ALTER TABLE harness_runner_enrollments ADD COLUMN reconfirm_from TEXT;');
@@ -1677,10 +1685,51 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         ? [device.hardware_hash] : []);
   }
 
+  enqueueGoal(input: Pick<Mission, 'id' | 'conversation' | 'goal' | 'device' | 'app' | 'platform'>) {
+    return this.transact(() => {
+      const { state } = this.goals.create(input);
+      const job = goalJobSchema.parse({ runId: state.id, deviceId: state.device, appId: state.app, platform: state.platform,
+        goal: { capability: 'goal.v1', tag: state.tag, deadline: state.deadline } });
+      this.db.prepare(`INSERT INTO harness_runs
+        (run_id,job_json,platform,requested_hardware_hash,status,created_at,updated_at,kind)
+        VALUES (?,?,?,?,'queued',?,?,'goal') ON CONFLICT DO NOTHING`)
+        .run(state.id, JSON.stringify(job), state.platform, state.device, state.created, state.created);
+      const row = this.runRow(state.id);
+      if (!row || row.job_json !== JSON.stringify(job)) throw new StoreConflict('运行编号已经占用。');
+    });
+  }
+
+  goalLease(node: string, id: string, token: string, hardware: string, connection: string) {
+    const now = this.now();
+    const row = this.ownedRun(node, id, token);
+    if (!this.hasActiveLease(row, now) || row.assigned_hardware_hash !== hardware || row.assigned_connection_id !== connection
+      || !this.isAssignedConnectionFresh(row, now) || !this.goals.load(id)) return;
+    return goalJobSchema.parse(JSON.parse(row.job_json));
+  }
+
+  finishGoal(node: string, id: string, token: string, review: boolean) {
+    return this.transact(() => {
+      const row = this.ownedRun(node, id, token);
+      const goal = this.goals.load(id);
+      if (!goal || !row) return false;
+      if (row.status === 'completed') return true;
+      if (!this.hasActiveLease(row, this.now())) return false;
+      if (goal.state.status !== 'finished') this.goals.update(id, goal.revision, state => {
+        state.reason = review ? '执行中断 · 操作结果待核对' : state.reason ?? (state.status === 'stopping' ? '探索结束' : '执行端结束');
+        state.status = 'finished';
+        state.report = render(state);
+      });
+      this.db.prepare("UPDATE harness_runs SET status='completed',review_state=?,updated_at=? WHERE run_id=?")
+        .run(review ? 'required' : 'clear', this.now(), id);
+      if (review && row.assigned_hardware_hash) this.quarantineDevice(row.assigned_hardware_hash);
+      return true;
+    });
+  }
+
   claim(nodeId: string, hardwareHashes?: readonly string[], buildHardwareHashes: readonly string[] = [],
     supportsBuildPhase = false, supportsHandoff = false, buildScope?: RunnerBuildScope,
     supportsTestFlight = false, supportsClearData = false, supportsExternalCompletion = false,
-    claimRequests?: Readonly<Record<string, string>>, supportsPermissionChoice: boolean | 'scoped' = false, supportsManualVerification = false, supportsLongHandoff = false, supportsLongCases = false, supportsBranches = false, supportsLiveNavigation = false): Claim | null {
+    claimRequests?: Readonly<Record<string, string>>, supportsPermissionChoice: boolean | 'scoped' = false, supportsManualVerification = false, supportsLongHandoff = false, supportsLongCases = false, supportsBranches = false, supportsLiveNavigation = false, goalDevice?: string): Claim | null {
     return this.transact(() => {
       const now = this.now();
       this.expireWork(now);
@@ -1690,6 +1739,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (allowUploadedAPK) this.uploadedApkNodes.add(nodeId);
       else this.uploadedApkNodes.delete(nodeId);
       const requestKeys = JSON.stringify(claimRequests ?? {});
+      const goal = goalDevice && claimRequests?.[goalDevice] && hardwareHashes?.includes(goalDevice) ? goalDevice : null;
       const stepLimit = supportsLongCases ? maxCaseSteps : 50;
       if (claimRequests) {
         // Only this Mac's still-outstanding intent for an advertised phone can
@@ -1702,18 +1752,19 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           JOIN harness_runs r ON r.run_id=c.run_id
           JOIN harness_verified_device_observations o ON o.node_id=c.node_id AND o.hardware_hash=c.hardware_hash
           WHERE c.accepted=0 AND r.status='running' AND o.connection='connected' AND o.last_seen_at>?
+            AND (r.kind='case' OR (r.kind='goal' AND r.requested_hardware_hash=?))
             AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps')
               WHERE json_type(value,'$.permission')='object' OR (?=0 AND json_type(value,'$.picker')='object')))
             AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps') WHERE json_type(value,'$.manualVerification')='text'))
             AND (? OR NOT EXISTS (SELECT 1 FROM json_each(r.job_json,'$.steps') WHERE json_extract(value,'$.action')='branch'))
             AND (? OR json_type(r.job_json, '$.recovery.discoverNavigation') IS NULL)
             AND ${compatibleHandoffWait('r.job_json')}
-            AND json_array_length(r.job_json, '$.steps') <= ?
+            AND (r.kind='goal' OR json_array_length(r.job_json, '$.steps') <= ?)
             AND ((o.readiness='ready' AND c.hardware_hash IN (SELECT value FROM json_each(?)))
               OR (EXISTS(SELECT 1 FROM harness_build_preparations b WHERE b.run_id=r.run_id)
                 AND json_extract(o.report_json,'$.supportsBuildInstall') IS 1 AND c.hardware_hash IN (SELECT value FROM json_each(?))))
             ORDER BY r.queue_position LIMIT 1
-        `).get(requestKeys, nodeId, freshAfter, Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsBranches), Number(supportsLiveNavigation), Number(supportsLongHandoff), stepLimit, filter, JSON.stringify(buildHardwareHashes)) as { job_json: string; hardware_hash: string; request_id: string;
+        `).get(requestKeys, nodeId, freshAfter, goal, Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsBranches), Number(supportsLiveNavigation), Number(supportsLongHandoff), stepLimit, filter, JSON.stringify(buildHardwareHashes)) as { job_json: string; hardware_hash: string; request_id: string;
           offer_token: string; connection_id: string; managed: number } | undefined;
         if (offer) return { job: JSON.parse(offer.job_json), deviceId: offer.hardware_hash, hardwareHash: offer.hardware_hash,
           connectionId: offer.connection_id, leaseToken: offer.offer_token, leaseExpiresAt: now + this.leaseMs,
@@ -1727,6 +1778,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         JOIN harness_verified_device_observations observation ON observation.hardware_hash = device.hardware_hash
         LEFT JOIN harness_batch_entries entry ON entry.run_id = run.run_id
         WHERE run.status = 'queued' AND observation.node_id = ? AND observation.last_seen_at > ?
+          AND (run.kind='case' OR (run.kind='goal' AND run.requested_hardware_hash=?))
           AND observation.connection = 'connected'
           AND (
             ? OR (? AND run.platform = 'ios' AND json_extract(run.job_json, '$.versionConfig.installMode') = 'ios_testflight')
@@ -1748,7 +1800,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           AND (? OR NOT EXISTS (SELECT 1 FROM json_each(run.job_json,'$.steps') WHERE json_extract(value,'$.action')='branch'))
           AND (? OR json_type(run.job_json, '$.recovery.discoverNavigation') IS NULL)
           AND ${compatibleHandoffWait('run.job_json')}
-          AND json_array_length(run.job_json, '$.steps') <= ?
+          AND (run.kind='goal' OR json_array_length(run.job_json, '$.steps') <= ?)
           AND observation.readiness = 'ready' AND observation.quarantine = 0
           AND (? IS NULL OR device.hardware_hash IN (SELECT value FROM json_each(?)))
           AND (
@@ -1778,7 +1830,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
           )
           AND (device.reserved_batch_id IS NULL OR device.reserved_batch_id = entry.batch_id)
         ORDER BY run.queue_position, device.hardware_hash LIMIT 1
-      `).get(nodeId, freshAfter, Number(buildScope === undefined), Number(supportsTestFlight), Number(allowUploadedAPK),
+      `).get(nodeId, freshAfter, goal, Number(buildScope === undefined), Number(supportsTestFlight), Number(allowUploadedAPK),
         JSON.stringify(deliveries ?? []), Number(supportsClearData), Number(supportsHandoff), Number(supportsExternalCompletion), Number(supportsPermissionChoice === 'scoped'), Number(!!supportsPermissionChoice), Number(supportsManualVerification), Number(supportsBranches), Number(supportsLiveNavigation), Number(supportsLongHandoff), stepLimit, filter, filter,
         JSON.stringify(buildHardwareHashes), requestKeys, freshAfter) as {
         run_id: string; job_json: string; hardware_hash: string; connection_id: string; batch_id: string | null;
@@ -1786,6 +1838,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       if (!assignment) return null;
 
       const job = JSON.parse(assignment.job_json) as Job;
+      if (this.goals.load(assignment.run_id)) goalJobSchema.parse(job);
       const build = job.versionConfig;
       const buildPhaseManaged = build !== undefined && (supportsBuildPhase || (supportsTestFlight && build.installMode === 'ios_testflight'))
         && (!(build.installMode === 'android_oss' && build.clearData) || (supportsClearData && build.delivery === 'runner'));
@@ -1933,6 +1986,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       this.expireWork(now);
       const row = this.runRow(runId);
       if (!row || row.node_id !== nodeId || row.assigned_hardware_hash !== hardwareHash || !row.lease_token || !row.lease_expires_at) return null;
+      if (this.goals.load(runId)) return null;
       const job = JSON.parse(row.job_json) as Job;
       const current = job.steps[checkpoint];
       if (!current || current.id !== stepId) return null;
@@ -2012,7 +2066,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       const now = this.now();
       this.expireWork(now);
       const row = this.ownedRun(nodeId, runId, leaseToken);
-      return this.hasActiveLease(row, now) && (!deviceId || deviceId === row.assigned_hardware_hash) && this.isAssignedConnectionFresh(row, now)
+      return !this.goals.load(runId) && this.hasActiveLease(row, now) && (!deviceId || deviceId === row.assigned_hardware_hash) && this.isAssignedConnectionFresh(row, now)
         ? JSON.parse(row.job_json) as Job : null;
     });
   }
@@ -2624,7 +2678,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       const now = this.now();
       this.expireWork(now);
       const row = this.ownedRun(nodeId, runId, leaseToken);
-      if (!row) return false;
+      if (!row || this.goals.load(runId)) return false;
 
       // Older runners may report a click receipt as a successful business assertion.
       const job = JSON.parse(row.job_json) as Job;
@@ -2845,7 +2899,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       this.expireWork(this.now());
       const columns = includeScreenshot ? `run.*, ${liveProgressColumn}` : summaryRunColumns;
       const row = this.db.prepare(`SELECT ${columns} FROM harness_runs run WHERE run.run_id=?`).get(runId) as SummaryRunRow | undefined;
-      if (!row) return null;
+      if (!row || this.goals.load(runId)) return null;
 
       const events = this.db.prepare('SELECT event_json FROM harness_events WHERE run_id = ? ORDER BY sequence')
         .all(runId) as EventRow[];
@@ -2865,7 +2919,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
         AND json_extract(result_json,'$.stepId') IS NOT NULL THEN 1
         WHEN json_extract(result_json,'$.verdict')='passed' AND EXISTS (SELECT 1 FROM json_each(job_json,'$.steps')
           WHERE json_extract(value,'$.action')='handoff' AND json_extract(value,'$.verifyAction')=1) THEN 1 ELSE 0 END AS check_legacy
-      FROM harness_runs WHERE status <> 'queued' AND assigned_hardware_hash IS NOT NULL
+      FROM harness_runs WHERE kind='case' AND status <> 'queued' AND assigned_hardware_hash IS NOT NULL
         AND (:node IS NULL OR node_id=:node) ORDER BY queue_position DESC`);
     const legacy = this.db.prepare("SELECT job_json, json_remove(result_json,'$.screenshot') AS result_json FROM harness_runs WHERE run_id=?");
     for (const raw of historical.iterate({ node: nodeId ?? null })) {
@@ -2892,7 +2946,7 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       const rows = this.db.prepare(`
         SELECT ${summaryRunColumns}, entry.batch_id
         FROM harness_runs run LEFT JOIN harness_batch_entries entry ON entry.run_id=run.run_id
-        WHERE ${runningOnly ? "run.status='running' AND" : ''} (? IS NULL OR run.node_id = ? OR (
+        WHERE run.kind='case' AND ${runningOnly ? "run.status='running' AND" : ''} (? IS NULL OR run.node_id = ? OR (
           run.node_id IS NULL AND run.status = 'queued' AND EXISTS (
             SELECT 1 FROM harness_device_observations observation
             WHERE observation.hardware_hash = run.requested_hardware_hash AND observation.node_id = ?
@@ -3042,6 +3096,17 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
     this.db.prepare("UPDATE harness_handoffs SET state = 'expired', resolved_at = expires_at WHERE state = 'waiting' AND expires_at <= ?").run(now);
     // An expired unanswered offer has never disclosed an execution token.
     // Give a restarted Mac time to fetch it; then return the job to the queue.
+    const expiredGoals = this.db.prepare(`SELECT run_id FROM harness_runs r JOIN harness_goals g ON g.id=r.run_id
+      WHERE r.status='queued' AND (json_extract(g.state,'$.deadline')<=? OR json_extract(g.state,'$.status')='stopping')`).all(now);
+    for (const row of expiredGoals) {
+      const id = String(row.run_id);
+      const goal = this.goals.load(id)!;
+      this.goals.update(id, goal.revision, state => {
+        state.status = 'finished';
+        state.report ??= state.reason ?? '环境受阻 · 等待设备超时';
+      });
+      this.db.prepare("UPDATE harness_runs SET status='completed',updated_at=? WHERE run_id=?").run(now, id);
+    }
     const abandoned = this.db.prepare(`SELECT r.run_id FROM harness_runs r JOIN harness_claim_receipts c ON c.run_id=r.run_id
       WHERE r.status='running' AND c.accepted=0 AND r.lease_expires_at<=?`).all(now - checkpointGraceMs);
     for (const {run_id} of abandoned) {
@@ -3067,6 +3132,12 @@ ${handoffTables}      CREATE TABLE IF NOT EXISTS harness_handoff_observations (
       WHERE run.run_id = expired.run_id RETURNING run_id, assigned_hardware_hash
     `).all(now, now, now) as { run_id: string; assigned_hardware_hash: string }[];
     for (const { run_id, assigned_hardware_hash } of expired) {
+      const goal = this.goals.load(run_id);
+      if (goal) this.goals.update(run_id, goal.revision, state => {
+        state.status = 'finished';
+        state.reason = '设备租约过期';
+        state.report = '环境受阻 · 租约已过期，设备待核对。';
+      });
       this.closePendingHandoff(run_id, now);
       this.reconcileHumanWait(run_id, now);
       this.quarantineDevice(assigned_hardware_hash);

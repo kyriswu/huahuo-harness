@@ -138,7 +138,14 @@ type DocumentScreenshotRequest struct {
 	EndText   string `json:"endText"`
 }
 
+type GoalSpec struct {
+	Capability string `json:"capability"`
+	Tag        string `json:"tag"`
+	Deadline   int64  `json:"deadline"`
+}
+
 type Job struct {
+	Goal                     *GoalSpec                  `json:"goal,omitempty"`
 	PublicDocumentScreenshot *DocumentScreenshotRequest `json:"publicDocumentScreenshot,omitempty"`
 	BusinessContext          *BusinessContext           `json:"businessContext,omitempty"`
 	RunID                    string                     `json:"runId"`
@@ -319,6 +326,7 @@ type WirelessReconnect struct {
 }
 
 type Claim struct {
+	SupportsGoals       bool              `json:"-"`
 	ClaimRequests       map[string]string `json:"claimRequests,omitempty"`
 	SupportsClearData   bool              `json:"supportsClearData,omitempty"`
 	BuildScope          string            `json:"buildScope,omitempty"`

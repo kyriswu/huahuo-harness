@@ -38,6 +38,8 @@ type UploadedAPKPreparer interface {
 }
 
 type Service struct {
+	SupportsGoals   bool
+	goalHistory     []Journal
 	AllowedHardware map[string]bool
 	Cloud           Cloud
 	Drivers         map[string]Driver
@@ -218,6 +220,9 @@ func (s Service) executeAssignment(leaseCtx context.Context, j Journal, device p
 	driver := s.Drivers[device.Platform]
 	if driver == nil {
 		return finish(&protocol.Result{Verdict: "blocked", Message: "The device platform is unavailable."})
+	}
+	if job.Goal != nil {
+		return s.runGoal(leaseCtx, j, device, driver)
 	}
 	windowMode := windowCheckMode(job)
 	if windowMode != "" {
@@ -687,6 +692,13 @@ func (s Service) Run(ctx context.Context) error {
 		return err
 	}
 	active := make(map[string]Journal)
+	// Acknowledged journals may be removed before the next goal starts.
+	// Keep the startup snapshot available for validating a leftover draft.
+	for _, journal := range journals {
+		if journal.Goal != nil && journal.Result != nil {
+			s.goalHistory = append(s.goalHistory, journal)
+		}
+	}
 	s.awakeStatus = &sync.Map{}
 	for _, journal := range journals {
 		if err := s.Store.retireClaim(journal.Assignment); err != nil {
@@ -1291,7 +1303,7 @@ func (s Service) acceptClaim(ctx context.Context, j *Journal, device protocol.De
 }
 
 func (s Service) claim(ctx context.Context, inventory map[string]protocol.Device, occupied map[string]bool) (*Journal, protocol.LeaseTiming, protocol.Device) {
-	claim := protocol.Claim{HardwareHashes: []string{}, SupportsHandoff: true, SupportsExternalCompletion: true,
+	claim := protocol.Claim{SupportsGoals: s.SupportsGoals && s.claimReceipts, HardwareHashes: []string{}, SupportsHandoff: true, SupportsExternalCompletion: true,
 		SupportsPermissionChoice: true, SupportsManualVerification: true, BuildScope: "installed", SupportsTestFlight: s.supportsTestFlight()}
 	if s.UploadedAPK != nil {
 		claim.BuildScope = "uploaded-apk"
@@ -1345,6 +1357,9 @@ func (s Service) claim(ctx context.Context, inventory map[string]protocol.Device
 	}
 	a := *response.Assignment
 	device := inventory[a.DeviceID]
+	if a.Job.Goal != nil && !claim.SupportsGoals {
+		return nil, protocol.LeaseTiming{}, protocol.Device{}
+	}
 	if (s.claimReceipts && (a.ClaimRequestID == "" || a.ClaimRequestID != claim.ClaimRequests[a.HardwareHash])) || a.DeviceID != a.HardwareHash || device.Platform != a.Job.Platform || device.ConnectionID != a.ConnectionID ||
 		(!slices.Contains(claim.HardwareHashes, a.DeviceID) && !slices.Contains(claim.BuildHardwareHashes, a.DeviceID)) {
 		log.Print("cloud returned an assignment outside the advertised device routes")
@@ -1444,6 +1459,17 @@ func (s Service) sendReport(ctx context.Context, j Journal, progress *reportProg
 		progress.published = event.Sequence
 	}
 	if j.Result != nil {
+		if j.Assignment.Job.Goal != nil {
+			client, ok := s.Cloud.(goalCloud)
+			if !ok {
+				return errors.New("missing goal transport")
+			}
+			if err := client.FinishGoal(ctx, lease, j.Result.Verdict == "needs-review"); err != nil {
+				return err
+			}
+			progress.accepted = true
+			return nil
+		}
 		if err := s.Cloud.Result(ctx, lease, *j.Result); err != nil {
 			return err
 		}

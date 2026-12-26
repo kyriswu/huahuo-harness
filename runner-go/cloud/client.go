@@ -112,6 +112,9 @@ func (c *Client) request(ctx context.Context, operation string, in any, transpor
 	if operation == "vision" {
 		req.Header.Set("X-Harness-Vision-Review-Window", "1")
 	}
+	if claim, ok := in.(protocol.Claim); ok && claim.SupportsGoals {
+		req.Header.Set("X-Harness-Goal", "goal.v1")
+	}
 	if operation == "claim" || operation == "accept-claim" {
 		req.Header.Set("X-Harness-Branches", "1")
 		req.Header.Set("X-Harness-Live-Navigation", "1")
@@ -487,4 +490,17 @@ func (c *Client) DownloadAPK(ctx context.Context, lease protocol.Lease, output i
 		return errors.New("APK download size did not match")
 	}
 	return nil
+}
+
+func (c *Client) FinishGoal(ctx context.Context, lease protocol.Lease, review bool) error {
+	return c.post(ctx, "goal-finish", struct {
+		protocol.Lease
+		Review bool `json:"review"`
+	}{lease, review}, nil)
+}
+
+func (c *Client) GoalExchange(ctx context.Context, in protocol.GoalExchange) (protocol.GoalReply, error) {
+	var out protocol.GoalReply
+	err := c.post(ctx, "goal-exchange", in, &out)
+	return out, err
 }

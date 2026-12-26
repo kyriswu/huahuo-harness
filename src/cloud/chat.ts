@@ -14,6 +14,8 @@ import { ChatMaterialLimitError, pastedCaseDocument, splitChatMaterials } from '
 import { chatHistoryTurns, isCaseAuthoring, isCaseRevision, loginResultQuestion, planChatMaterials } from './chat-planner.js';
 import { chatUtilityRequest, readChatMaterial } from './chat-utility.js';
 import { StoreConflict, type HarnessStore } from './store.js';
+import { goalMessage, goalTarget, goalPlatform, executionIntent } from './goal/runtime.js';
+import { goalEvidence } from './goal/evidence.js';
 import type { FeishuNotificationRecipient } from './feishu-login.js';
 
 const MiB = 1024 * 1024;
@@ -164,12 +166,14 @@ export class HarnessChat {
     this.db.prepare(`INSERT INTO harness_chat_messages
       (conversation_id,id,text,files_json,created_at,input_hash,status,reply,feishu_recipient) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
       .run(input.conversationId, input.messageId, input.runDocumentFrom ? confirmButtonText : input.text, JSON.stringify(pendingFiles),
-        Date.now(), inputHash, 'planning', input.runDocumentFrom ? '正在为已确认的用例匹配设备。' : '正在读取需求并整理测试步骤。',
+        Date.now(), inputHash, 'planning', input.runDocumentFrom ? '正在为已确认的用例匹配设备。'
+          : !input.attachments.length && goalTarget() && executionIntent(input.text) && !confirmsLatest.test(input.text) ? '正在连接测试手机。' : '正在读取需求并整理测试步骤。',
         recipient && (input.runDocumentFrom || (!input.attachments.length && confirmsLatest.test(input.text))) ? JSON.stringify(recipient) : null);
     const row = this.db.prepare('SELECT * FROM harness_chat_messages WHERE conversation_id = ? AND id = ?')
       .get(input.conversationId, input.messageId) as MessageRow;
     if (row.input_hash !== inputHash) throw new StoreConflict('此消息 ID 已用于不同内容。');
     const id = batchId(row);
+    if (this.harness.goals.load(row.id)) return this.read(input.conversationId);
     if (row.status === 'planning' && !this.planning.has(id) && !this.harness.getBatch(id)) {
       if (this.planning.size >= 3) {
         this.finish(row, 'failed', '当前有多条需求正在整理，请稍后重新发送。', pendingFiles);
@@ -186,6 +190,8 @@ export class HarnessChat {
     return { id, messages: rows.map((row) => {
       const { text, created_at: createdAt } = row;
       const payload = { id: row.id, text: isChatCaseDocument(text) ? '已提交 Harness 测试用例文档' : text, createdAt, files: JSON.parse(row.files_json) as StoredFile[] };
+      const live = goalMessage(this.harness.goals, row.id, row.conversation_id);
+      if (live) return { ...payload, ...live, screenshots: goalEvidence(row.id) };
       const draft = readChatCaseDocument(row.reply, this.documentKey);
       if (draft) {
         const runnable = draft.cases.filter(({ steps }) => steps.length > 0).length;
@@ -216,7 +222,8 @@ export class HarnessChat {
         if (row.status === 'planning' && !this.planning.has(batchId(row)) && Date.now() - row.created_at > 75_000) {
           return { ...payload, status: 'failed', reply: '整理过程已中断，请重新发送这条需求。' };
         }
-        return { ...payload, status: row.status, reply: row.reply };
+        const screenshots = row.status === 'completed' && row.files_json === '[]' ? goalEvidence(row.id) : [];
+        return { ...payload, status: row.status, reply: row.reply, ...(screenshots.length ? { screenshots } : {}) };
       }
       const { status, total, finished } = batch;
       const events = this.harness.getRecentBatchEvents(batch.batchId).map(({ position, event }) => ({
@@ -374,6 +381,17 @@ export class HarnessChat {
   private async process(row: MessageRow, input: Input) {
     let files: StoredFile[] = [];
     try {
+      const device = goalTarget();
+      if (device && !input.runDocumentFrom && !input.attachments.length && executionIntent(input.text)
+        && !confirmsLatest.test(input.text) && !useRecentDocument.test(input.text) && !holdMaterials.test(input.text)
+        && !noDispatch.test(input.text) && !isChatCaseDocument(input.text) && !isCaseAuthoring(input.text, false)) {
+        if (input.deviceId && input.deviceId !== device || input.apkId || input.androidBuild || input.versionConfig) {
+          this.finish(row, 'needs-input', '自主测试使用指定测试机和已安装版本。', []);
+          return;
+        }
+        this.harness.enqueueGoal({ id: row.id, conversation: row.conversation_id, goal: input.text, device, platform: goalPlatform(), app: configuredApp(goalPlatform()) });
+        return;
+      }
       if (input.runDocumentFrom) {
         await this.confirm(row, input.runDocumentFrom, input);
         return;

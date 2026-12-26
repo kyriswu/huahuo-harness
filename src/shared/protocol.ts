@@ -589,6 +589,11 @@ export const visualAssessmentSchema = z.object({
   reason: z.string().trim().min(1).max(400), buttonLabel: z.string().max(150).optional(), targetText: observedNavigationLabel.optional(),
   recheckIfUnchanged: z.literal(true).optional(),
 });
+export const goalJobSchema = z.strictObject({
+  runId: z.uuid(), deviceId: hardwareHashSchema, platform: platformSchema, appId: appIdSchema,
+  goal: z.strictObject({ capability: z.literal('goal.v1'), tag: z.string().regex(/^QA[a-f0-9]{8}$/), deadline: z.number().int().positive() }),
+});
+export type GoalJob = z.infer<typeof goalJobSchema>;
 export const assignmentSchema = z.strictObject({
   job: jobSchema,
   deviceId: hardwareHashSchema,
@@ -603,6 +608,11 @@ export const assignmentSchema = z.strictObject({
     context.addIssue({ code: 'custom', path: ['hardwareHash'], message: 'A verified assignment must include the same device hash and a transport' });
   }
 });
+
+export const goalAssignmentSchema = z.strictObject({
+  job: goalJobSchema, deviceId: hardwareHashSchema, hardwareHash: hardwareHashSchema,
+  connectionId: connectionIdSchema, leaseToken: z.uuid(), leaseExpiresAt: z.number().int().positive(), claimRequestId: z.uuid(),
+}).refine(a => a.deviceId === a.hardwareHash && a.deviceId === a.job.deviceId);
 
 export type Platform = z.infer<typeof platformSchema>;
 export type VersionConfig = z.infer<typeof versionConfigSchema>;

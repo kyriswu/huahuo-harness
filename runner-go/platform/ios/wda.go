@@ -45,6 +45,12 @@ type Driver struct {
 }
 
 type Session struct {
+	goalAudioBaseline   map[string]int
+	goalSoundDir        string
+	goalPhotoTag        string
+	goalSelectedRef     string
+	goalFixture         string
+	goalFixtureLabel    string
 	ID                  string
 	appID               string
 	base                string

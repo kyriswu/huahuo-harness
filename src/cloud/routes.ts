@@ -31,6 +31,9 @@ import { macSetupPath } from './device-onboarding.js';
 import { macSetupGuide } from './mac-setup-guide.js';
 import { apkPublisherGuide } from './apk-publisher-guide.js';
 import { chatRequestSchema, configuredApp, HarnessChat } from './chat.js';
+import { exchange, exchangeSchema } from './goal/transport.js';
+import { goalTarget, startGoal, stopGoal } from './goal/runtime.js';
+import { goalScreenshot } from './goal/evidence.js';
 import { desktopReleaseHeaders, serveDesktopRelease } from './desktop-release.js';
 import { normalizeCases } from './normalize.js';
 import { visionRecoveryEnabled } from './model-selection.js';
@@ -882,8 +885,16 @@ export const harnessRoutes = [
     await rememberAcceptedReply(outcome);
     return outcome ? json(outcome) : json({ error: 'Handoff not found' }, 404);
   }, 2_048),
+  get('/chat/:id/evidence', (id, request) => {
+    const key = new URL(request.url).searchParams.get('key');
+    return screenshotResponse(key && z.uuid().safeParse(id).success ? goalScreenshot(id, key) : undefined);
+  }),
   get('/chat/:id', (id) => z.uuid().safeParse(id).success
     ? json({ conversation: getChat().read(id) }) : json({ error: 'Invalid conversation ID' }, 400)),
+  post('/chat/:id/stop', 'operator', z.strictObject({ messageId: z.uuid() }), ({messageId}, id) => {
+    if (!z.uuid().safeParse(id).success || !stopGoal(getStore().goals, messageId, id)) return json({error:'任务已结束或不存在'},409);
+    return json({conversation:getChat().read(id)});
+  }, 1024),
   post('/chat/messages', 'operator', chatRequestSchema, (input, _, request) =>
     json({ conversation: getChat().accept(input, batchFeishuRecipient(request)) }, 202), 12_000_000),
   post('/devices/:id/wireless-connect', 'operator', z.strictObject({ nodeId: idSchema, cancelExpiresAt: z.number().int().positive().optional() }), ({ nodeId, cancelExpiresAt }, deviceId) => {
@@ -1117,7 +1128,8 @@ export const harnessRoutes = [
     json({ assignment: getStore().claim(nodeId, hardwareHashes, buildHardwareHashes, supportsBuildPhase, supportsHandoff, buildScope, supportsTestFlight, supportsClearData, supportsExternalCompletion, claimRequests,
       supportsPermissionChoice && request.headers.get('X-Harness-Scoped-Permission') === '1' ? 'scoped' : supportsPermissionChoice, supportsManualVerification,
       request.headers.get('X-Harness-Long-Handoff') === '1', request.headers.get('X-Harness-Long-Cases') === '1', request.headers.get('X-Harness-Branches') === '1',
-      request.headers.get('X-Harness-Live-Navigation') === '1'), serverTime: Date.now() })),
+      request.headers.get('X-Harness-Live-Navigation') === '1',
+      request.headers.get('X-Harness-Goal') === 'goal.v1' ? goalTarget() : undefined), serverTime: Date.now() })),
   post('/runner/accept-claim', 'runner', leaseSchema.extend({hardwareHash: hardwareHashSchema, connectionId: connectionIdSchema}),
     ({nodeId, runId, leaseToken, hardwareHash, connectionId}, _id, request) => {
       const grant = getStore().acceptClaim(nodeId, runId, hardwareHash, connectionId, leaseToken, request.headers.get('X-Harness-Scoped-Permission') === '1',
@@ -1203,6 +1215,16 @@ export const harnessRoutes = [
     const token = store.grantScreenRestore(nodeId, runId, hardwareHash, connectionId);
     return token ? json({ token }) : json({ error: 'Device settings cannot be restored while another operation owns the device' }, 409);
   }),
+  post('/runner/goal-exchange', 'runner', exchangeSchema, input => {
+    const store = getStore();
+    const job = store.goalLease(input.nodeId, input.runId, input.leaseToken, input.hardwareHash, input.connectionId);
+    const reply = job && exchange(store.goals, input);
+    if (reply) startGoal(store.goals, input.runId);
+    return reply ? json(reply) : json({error:'Goal receipt does not match'},409);
+  }, 6_000_000),
+  post('/runner/goal-finish', 'runner', leaseSchema.extend({ review: z.boolean() }),
+    ({nodeId, runId, leaseToken, review}) => getStore().finishGoal(nodeId, runId, leaseToken, review)
+      ? json({accepted: true}) : json({error: 'Goal lease expired'}, 409)),
   post('/runner/renew', 'runner', leaseSchema, ({ nodeId, runId, leaseToken }) => {
     const lease = getStore().renew(nodeId, runId, leaseToken);
     return lease ? json({ ...lease, serverTime: Date.now() }) : json({ error: 'Lease expired or does not match' }, 409);
