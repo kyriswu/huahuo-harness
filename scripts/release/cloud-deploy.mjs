@@ -15,6 +15,12 @@ const operation = component === 'diagnostics'
   : importScript + readFileSync(new URL('./deploy-test.sh', import.meta.url), 'utf8').trimEnd() + '\n';
 const operationHash = createHash('sha256').update(operation).digest('hex');
 const revision = process.env.GITHUB_SHA;
+const clientId = process.env.HARNESS_PROMOTION_CLIENT_ID;
+const clientSecret = process.env.HARNESS_PROMOTION_CLIENT_SECRET;
+const promotion = component === 'harness' && (clientId || clientSecret) ? { clientId, clientSecret } : undefined;
+if (promotion && (!/^[A-Za-z0-9_-]{10,100}$/.test(clientId || '') || !/^[A-Za-z0-9_-]{20,255}$/.test(clientSecret || ''))) {
+  throw new Error('INCOMPLETE_PROMOTION_CLIENT');
+}
 const enableFeishuCards = process.env.HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS === '1';
 const enableFeishuImages = process.env.HARNESS_ENABLE_FEISHU_HANDOFF_IMAGES === '1';
 const enableFeishuDirect = enableFeishuCards || enableFeishuImages || process.env.HARNESS_ENABLE_FEISHU_DIRECT === '1' ? '1' : '0';
@@ -105,7 +111,7 @@ base64 -w0 "$d/transfer.crt"
     '--PrivateIpAddress', 'true', '--TemporaryDurationMinutes', '30']);
   if (typeof access.config !== 'string') throw new Error('TEMPORARY_KUBECONFIG_MISSING');
   const sealed = spawnSync('openssl', ['smime', '-encrypt', '-binary', '-aes256', '-outform', 'DER', certPath], {
-    input: JSON.stringify({ kubeconfig: access.config, transfer, feishuCallback }), maxBuffer: 1_000_000,
+    input: JSON.stringify({ kubeconfig: access.config, transfer, feishuCallback, promotion }), maxBuffer: 1_000_000,
   });
   if (sealed.status !== 0) throw new Error('KUBECONFIG_SEAL_FAILED');
   if (cancelled) throw new Error('TRIAL_CANCELLED');
@@ -116,6 +122,10 @@ dir='${remote}'
 printf '%s' '${sealed.stdout.toString('base64')}' | base64 -d | openssl smime -decrypt -inform DER -recip "$dir/transfer.crt" -inkey "$dir/transfer.key" -out "$dir/bundle.json"
 jq -er '.kubeconfig' "$dir/bundle.json" > "$dir/kubeconfig"
 jq -e '.transfer' "$dir/bundle.json" > "$dir/transfer.json"
+if [ '${promotion ? '1' : '0'}' = '1' ]; then
+  jq -erj '.promotion.clientId' "$dir/bundle.json" > "$dir/promotion-client-id"
+  jq -erj '.promotion.clientSecret' "$dir/bundle.json" > "$dir/promotion-client-secret"
+fi
 if [ '${enableFeishuCards ? '1' : '0'}' = '1' ]; then
   jq -erj '.feishuCallback.encryptKey' "$dir/bundle.json" > "$dir/feishu-callback-encrypt-key"
   jq -erj '.feishuCallback.token' "$dir/bundle.json" > "$dir/feishu-callback-token"
@@ -154,6 +164,7 @@ if [ -s "$d/image-stage" ]; then
   if [ -d "$image_dir" ]; then rmdir -- "$image_dir"; fi
 fi
 rm -f -- "$d/image-stage" "$d/image.tar.gz" "$d/image.tar" "$d/download.cfg" "$d/regctl.json" "$d/import-errors" "$d/transfer.json" "$d/kubectl" "$d/summary" "$d/transfer.key" "$d/transfer.crt" "$d/kubeconfig" "$d/bundle.json" "$d/operation.sh"
+rm -f -- "$d/promotion-client-id" "$d/promotion-client-secret"
 rm -f -- "$d/feishu-callback-encrypt-key" "$d/feishu-callback-token"
 rmdir -- "$d"
 [ ! -e "$d" ]

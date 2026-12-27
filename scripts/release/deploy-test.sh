@@ -42,6 +42,7 @@ const [reachable] = await Promise.all([check('feishu','open.feishu.cn'),check('a
 if (!reachable) throw new Error('Harness cannot reach Feishu with its HTTP client');
 JS
 settings='[]'
+enable_promotion=0
 if [[ "$enable_feishu_direct" == 1 ]]; then
 printf 'HARNESS_RELEASE_CHECK auth_mount\n'
 secret_name="$(k get deploy huahuo-auth -o json | jq -er '
@@ -76,6 +77,19 @@ fi
 if [[ "$enable_feishu_images" == 1 ]]; then
   settings="$(jq -cn --argjson settings "$settings" '$settings + [{"name":"HARNESS_FEISHU_HANDOFF_IMAGES","value":"1"}]')"
 fi
+if [[ -s promotion-client-id && -s promotion-client-secret ]]; then
+  # The App signing key stays in the Server promotion environment.
+  enable_promotion=1
+  client=huahuo-harness-promotion-oauth
+  k create secret generic "$client" --from-file=client-id=promotion-client-id \
+    --from-file=client-secret=promotion-client-secret --dry-run=client -o json 2>/dev/null \
+    | k apply --server-side --field-manager=harness-test-release -f - >/dev/null 2>&1
+  rm -f promotion-client-id promotion-client-secret
+  settings="$(jq -cn --argjson settings "$settings" --arg name "$client" '$settings + [
+    {"name":"HARNESS_PROMOTION_CLIENT_ID","valueFrom":{"secretKeyRef":{"name":$name,"key":"client-id"}}},
+    {"name":"HARNESS_PROMOTION_CLIENT_SECRET","valueFrom":{"secretKeyRef":{"name":$name,"key":"client-secret"}}}
+  ]')"
+fi
 deployment="$(k get deploy huahuo-harness -o json | jq -ce --argjson settings "$settings" '
   .spec.template.spec.containers[0] as $container
   | if $container.name != "harness" or ($container.env | type) != "array" then error("Unexpected Harness deployment")
@@ -98,7 +112,7 @@ patch="$(jq -cn --argjson deployment "$deployment" --arg to "$HARNESS_RELEASE_IM
 k patch deploy huahuo-harness --type=json -p "$patch"
 printf 'HARNESS_RELEASE_CHECK deployment_patch\n'
 if ./kubectl -n ns-applications rollout status deploy/huahuo-harness --timeout=180s &&
-  k exec -i deploy/huahuo-harness -c harness -- node --input-type=module - "$enable_feishu_direct" "$enable_feishu_cards" "$enable_feishu_images" <<'JS'
+  k exec -i deploy/huahuo-harness -c harness -- node --input-type=module - "$enable_feishu_direct" "$enable_feishu_cards" "$enable_feishu_images" "$enable_promotion" <<'JS'
 import assert from 'node:assert/strict';
 import {createCipheriv,createHash,randomBytes} from 'node:crypto';
 console.log('HARNESS_RELEASE_CHECK rollout');
@@ -112,6 +126,17 @@ const overview = await fetch(root + '/api/harness/v1/overview', {
 });
 console.log('HARNESS_RELEASE_CHECK overview', overview.status);
 assert.equal(overview.status, 200);
+if (process.argv[5] === '1') {
+  assert.ok(process.env.HARNESS_PROMOTION_CLIENT_ID && process.env.HARNESS_PROMOTION_CLIENT_SECRET);
+  const forbidden = await fetch(root + '/api/harness/v1/promotions', {
+    headers:{Authorization:'Bearer ' + process.env.HARNESS_OPERATOR_TOKEN}, signal:AbortSignal.timeout(6000),
+  });
+  assert.equal(forbidden.status, 403);
+  const callback = await fetch(root + '/api/harness/v1/promotions/callback', {signal:AbortSignal.timeout(6000)});
+  assert.equal(callback.status, 200);
+  assert.equal(callback.headers.get('cache-control'), 'no-store');
+  console.log('HARNESS_RELEASE_CHECK promotion_auth', forbidden.status);
+}
 const data = await overview.json();
 assert.ok(Array.isArray(data.nodes) && Array.isArray(data.devices));
 if (process.argv[2] !== '1') process.exit(0);
