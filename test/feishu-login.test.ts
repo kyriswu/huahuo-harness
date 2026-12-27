@@ -47,7 +47,7 @@ test('Feishu callback requires the initiating browser and enforces binary login 
   assert.equal(signed.headers.get('location'), '/admin?sso=ok');
   const session = signed.headers.getSetCookie().find(v => v.startsWith('harness_admin_session.test='));
   assert.ok(session); assert.match(session, /SameSite=Strict; Secure/);
-  assert.deepEqual(await (await route('/session', session.split(';')[0])).json(), { authenticated: true, feishu: true, loginOrigin: 'https://harness.example', ssoSignOutUrl: 'https://auth.example/login/logout', name: '测试成员' });
+  assert.deepEqual(await (await route('/session', session.split(';')[0])).json(), { authenticated: true, promotionsEnabled: true, feishu: true, loginOrigin: 'https://harness.example', ssoSignOutUrl: 'https://auth.example/login/logout', name: '测试成员' });
   assert.equal((await route(callback, proofCookie.split(';')[0])).headers.get('location'), '/admin?sso=failed');
   assert.equal((await route('/runner/claim', session.split(';')[0], 'POST')).status, 401);
   const cookie = session.split(';')[0];

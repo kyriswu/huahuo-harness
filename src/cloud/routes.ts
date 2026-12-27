@@ -24,6 +24,9 @@ import {
 } from './feishu-handoff.js';
 import { feishuHandoffAppConfigFromEnv, feishuHandoffDirectConfigFromEnv, notifyFeishuAppHandoff } from './feishu-handoff-app.js';
 import { devEnabled, devId, devOwner, devSchemas, devTasks, projectOptions } from '../dev/routes.js';
+import { selection } from './promotions/github.js';
+import { authorize, callbackPage, codeSchema, connect, revoke } from './promotions/auth.js';
+import { Promotions, mergeSchema, releaseEnabled, requestSchema, teamMember } from './promotions/service.js';
 import { readDiagnosticTask } from '../dev/diagnostics.js';
 import { TaskError } from '../dev/store.js';
 import { adminHtml } from './admin.js';
@@ -446,14 +449,14 @@ function screenshotResponse(encoded: string | undefined): Response {
     'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' } });
 }
 
-function get(path: string, handle: (id: string, request: Request) => Response, allowPublisher = false): ApiRoute {
+function get(path: string, handle: (id: string, request: Request) => Response | Promise<Response>, allowPublisher = false): ApiRoute {
   return registerApiRoute(`${apiPrefix}${path}`, {
     method: 'GET',
     requiresAuth: false,
     async handler(c) {
       const denied = await (allowPublisher ? apkAuthorizationError(c.req.raw) : operatorAuthorizationError(c.req.raw));
       if (denied) return denied;
-      try { return handle(c.req.param('id') ?? '', c.req.raw); }
+      try { return await handle(c.req.param('id') ?? '', c.req.raw); }
       catch (error) { return errorResponse(error); }
     },
   });
@@ -586,7 +589,51 @@ function tasks() {
   return devTasks(statePath(process.env.HARNESS_DB_PATH, '.harness/cloud.sqlite') + '.dev.sqlite');
 }
 
+let promotions: Promotions | undefined;
+function releaseDesk() {
+  return promotions ??= new Promotions(statePath(process.env.HARNESS_DB_PATH, '.harness/cloud.sqlite') + '.promotions.sqlite');
+}
+const member = (request: Request) => teamMember(request, loginSettings());
+
 export const harnessRoutes = [
+  registerApiRoute(apiPrefix + '/promotions/callback', {
+    method: 'GET', requiresAuth: false,
+    handler: () => releaseEnabled(loginSettings()) ? callbackPage() : json({ error: 'Not found' }, 404),
+  }),
+  get('/promotions', async (_, request) => {
+    const user = member(request);
+    return json(await releaseDesk().board(user));
+  }),
+  post('/promotions/request', 'operator', requestSchema, async (input, _, request) => {
+    const user = member(request);
+    await releaseDesk().submit(user, input);
+    return json({ requested: true });
+  }, 2048),
+  post('/promotions/authorize', 'operator', z.strictObject({}), (_, __, request) => {
+    const { session, origin } = member(request);
+    return json(authorize(session, origin));
+  }, 64),
+  post('/promotions/connect', 'operator', codeSchema, async (input, _, request) => {
+    const { session, origin } = member(request);
+    await connect(session, origin, input);
+    return json({ connected: true });
+  }, 1024),
+  post('/promotions/disconnect', 'operator', z.strictObject({}), (_, __, request) => {
+    revoke(member(request).session);
+    return json({ connected: false });
+  }, 64),
+  post('/promotions/prepare', 'operator', selection, async (input, _, request) => {
+    const user = member(request);
+    return json(await releaseDesk().prepare(user, input));
+  }, 1024),
+  post('/promotions/merge', 'operator', mergeSchema, async (input, _, request) => {
+    const user = member(request);
+    return json(await releaseDesk().merge(user, input, async () => {
+      if (await sessionAccessError(user.session) || member(request).session !== user.session) {
+        throw new TaskError(403, 'Harness 登录状态已变化，请重新登录。');
+      }
+    }));
+  }, 1024),
   registerApiRoute(apiPrefix + '/dev/diagnostics', {
     method: 'POST', requiresAuth: false,
     async handler(c) {
@@ -717,7 +764,9 @@ export const harnessRoutes = [
       const settings = loginSettings();
       const denied = session && await sessionAccessError(session);
       if (denied && denied.status !== 403 && denied.status !== 401) return denied;
-      return json({ authenticated: Boolean(session) && !denied, ...(session && !denied && devEnabled() && { devEnabled: true }), ...(denied?.status === 403 ? { accessDenied: true } : {}), ...(settings ? { feishu: true, loginOrigin: settings.appOrigin,
+      return json({ authenticated: Boolean(session) && !denied, ...(session && !denied && devEnabled() && { devEnabled: true }),
+        ...(session?.subject && !denied && releaseEnabled(settings) && { promotionsEnabled: true }),
+        ...(denied?.status === 403 ? { accessDenied: true } : {}), ...(settings ? { feishu: true, loginOrigin: settings.appOrigin,
         ssoSignOutUrl: settings.publicOrigin + '/login/logout' } : {}), ...(!denied && session?.name ? { name: session.name } : {}) });
     },
   }),
@@ -784,6 +833,8 @@ export const harnessRoutes = [
       const request = c.req.raw;
       const origin = browserMutationOrigin(request);
       if (!origin) return json({ error: 'Same-origin request required' }, 403);
+      const active = adminSession(request);
+      if (active) revoke(active);
       return json({ authenticated: false }, 200, { 'Set-Cookie': endAdminSession(request, origin) });
     },
   }),
