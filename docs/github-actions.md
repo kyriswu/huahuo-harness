@@ -20,7 +20,7 @@ test Environment 限制为 main，并通过 Secrets 保存 ALIYUN_ACCESS_KEY_ID 
 | 主线合并 | 团队成员提交申请。Owner 验证本人 GitHub 身份，核对原分支、测试部署、隔离检查与本 PR 的 CI，点击合并并再次确认。 |
 | 操作记录 | 查看本租户的登记、送测、验收、申请和合并记录。 |
 
-版本从 `main` 建立，任务 PR 合入登记的版本。送测使用原分支或基于当前 `test` 的临时分支。完成验收后，GitHub 独立运行原提交的 CI 并从同一原分支向 `main` 提 PR。主线、来源或范围变化时退回开发并复测。受控文件的维护 PR 还须验证完整文件列表、来源和 owner 身份。
+团队从 `main` 建立原分支，自行决定任务拆分。版本和热修共用同一套规则。直接提交到原分支时可以留空任务 PR，填写时核对实际合入记录。送测使用原分支或基于当前 `test` 的临时分支。完成验收后，GitHub 独立运行原提交的 CI 并从同一原分支向 `main` 提 PR。主线、来源或范围变化时退回开发并复测。受控文件的维护 PR 还须验证完整文件列表、来源和 owner 身份。
 
 发布记录存放在 `HARNESS_DB_PATH` 旁的 `.promotions.sqlite`。Owner 连接有效期最多 30 分钟，90 秒内的一次性确认绑定已核对的 PR。数据库只保存版本、证据和操作记录。GitHub App 的用户回调沿用现有 `/api/harness/v1/promotions/callback`。
 

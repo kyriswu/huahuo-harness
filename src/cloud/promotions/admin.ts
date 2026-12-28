@@ -220,14 +220,14 @@ export const releaseScript = String.raw`
       function addTask(t) {
         const key=input(t?.key,40),criteria=input(t?.acceptance,360),needs=input(t?.needs?.join(','),240),pr=input(t?.pr,10);
         key.required=criteria.required=true;pr.type='number';pr.min='1';
-        const item=row('rel-task',field('任务编号',key),field('验收条件',criteria),field('依赖任务（逗号分隔）',needs),field('任务 PR',pr),
+        const item=row('rel-task',field('任务编号',key),field('验收条件',criteria),field('依赖任务（逗号分隔）',needs),field('任务 PR（选填）',pr),
           button('移除',()=>item.remove()));
         item.readTask=()=>({key:key.value.trim(),acceptance:criteria.value.trim(),needs:needs.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean),pr:pr.value?Number(pr.value):null});
         tasks.append(item);
       }
       (v?.tasks||[{}]).forEach(addTask);
       const save=button('保存版本',()=>{});save.type='submit';
-      form.append(text('h2',v?'编辑版本':'登记版本'),field('版本名称',title),field('原分支',ref),field('类型',kind),tasks,
+      form.append(text('h2',v?'编辑版本':'登记版本'),field('版本名称',title),field('原分支',ref),field('类型（仅用于标记）',kind),tasks,
         row('rel-actions',button('添加任务',()=>addTask({})),save,button('取消',()=>show())));
       form.onsubmit=async event=>{
         event.preventDefault();save.disabled=true;
@@ -256,7 +256,7 @@ export const releaseScript = String.raw`
         if(t.pr)li.append(' ',link('pull/'+t.pr,'#'+t.pr));
         if(v.state==='draft')li.append(' ',operation('复制给 AI',async()=>{
           await navigator.clipboard.writeText(['花火 Server · '+v.title+' · '+t.key,'仓库 kyriswu/huahuo-server',
-            '先读取 AGENTS.md，核对远端原分支 '+v.ref+'。从该分支创建任务分支，完成后仅向 '+v.ref+' 提 PR。',
+            '先读取 AGENTS.md，核对远端原分支 '+v.ref+'。按团队约定在原分支开发，或另切任务分支向原分支提 PR。',
             '若原分支尚未创建，按已登记主线基准 '+v.main+' 创建。','验收条件 '+t.acceptance,'依赖 '+(t.needs.join('、')||'无')].join('\n'));
           el('notice').textContent='已复制任务和目标分支。';
         }));
