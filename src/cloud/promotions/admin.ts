@@ -159,7 +159,6 @@ export const releaseScript = String.raw`
         actions.append(merge);
       }
       const label = item.ready ? '等待 Owner 确认' : item.ci.status === 'failed' ? '请查看失败的 CI 检查' : item.ci.status === 'pending' ? '等待 CI 通过' :
-        item.mergeability === 'blocked' ? '请在 GitHub 核对审核及分支规则' :
         item.mergeability === 'behind' ? '请更新原分支' : '请核对 GitHub 合并状态';
       card.append(row('rel-line',text('span',label,'rel-muted'),actions));
       return card;

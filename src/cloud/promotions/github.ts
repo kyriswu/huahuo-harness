@@ -126,7 +126,9 @@ export async function readPR(read: Reader, id: number, main: string) {
   return {
     number: id, head: pr.head.sha, main, title: pr.title, files: pr.changed_files,
     ref: pr.head.ref, author: pr.user.login, ci, mergeability: pr.mergeable_state,
-    ready: ci.status === 'passed' && pr.mergeable === true && pr.mergeable_state === 'clean',
+    // GitHub reports blocked even for green PRs under the owner-only update rule.
+    // The merge endpoint enforces all rules with the authenticated owner's token.
+    ready: ci.status === 'passed' && pr.mergeable === true && ['clean', 'blocked'].includes(pr.mergeable_state),
   };
 }
 

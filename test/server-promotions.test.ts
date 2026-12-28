@@ -47,6 +47,8 @@ test('a teammate PR is eligible without registration, a test deployment or a sec
   const selected = { ...target, number:541 };
   assert.equal((await verifyCandidate(read,selected)).ready,true);
   pr.mergeable_state='blocked';
+  assert.equal((await verifyCandidate(read,selected)).ready,true);
+  pr.mergeable_state='behind';
   await assert.rejects(verifyCandidate(read,selected));
   pr.mergeable_state='clean';
   data['/git/ref/heads/spring']={ref:'refs/heads/spring',object:{type:'commit',sha:main}};
