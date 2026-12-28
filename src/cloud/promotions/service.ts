@@ -94,9 +94,9 @@ export class Promotions {
   }
   async accept(m:Member,input:z.infer<typeof acceptTest>) {
     const v=this.versions.current(m.tenant,input);
-    if(v.state!=='testing' || v.head!==input.head || v.main!==input.main || (v.testPR && v.testPR!==input.testPR) ||
-       (v.tasks.some(t=>!t.pr) && !(v.kind==='hotfix' && v.tasks.length===1)))
-      throw new TaskError(409,'请核对冻结提交和每项任务的合入 PR。单项热修可以直接在原分支提交。');
+    if(v.state!=='testing' || v.head!==input.head || v.main!==input.main ||
+       (v.testPR && v.testPR!==input.testPR))
+      throw new TaskError(409,'请核对冻结提交和送测 PR。');
     const {test,release}=await testedPR(reader(ownerToken(m.session)),v,input.testPR);
     if(test!==input.test || !release) throw new TaskError(409,'请等待该测试提交完成部署和公网验收，并核对实际业务效果。');
     return this.versions.transition(v,{state:'accepted',test,testPR:input.testPR,releaseRun:release.run,
