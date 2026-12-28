@@ -16,12 +16,12 @@ test Environment 限制为 main，并通过 Secrets 保存 ALIYUN_ACCESS_KEY_ID 
 
 | 页面 | 团队操作 |
 | --- | --- |
-| 版本管理 | 登记版本或热修原分支，维护任务 PR、依赖和验收条件，复制任务指令给 AI。冻结后由 GitHub 准备送测 PR。在测试环境完成业务验收，再确认原提交。 |
-| 主线合并 | 团队成员提交申请。Owner 验证本人 GitHub 身份，核对原分支、测试部署、隔离检查与本 PR 的 CI，点击合并并再次确认。 |
-| 操作记录 | 查看本租户的登记、送测、验收、申请和合并记录。 |
+| 版本管理 | 可选的分支与任务记录。复制给 AI 时包含仓库、分支、验收条件和发布 Skill。 |
+| 主线合并 | 读取 huahuo-server 的 main PR，显示作者、分支、差异、CI 和 GitHub 合并状态。Owner 核对后确认合并。 |
+| 操作记录 | 查看团队的版本记录、历史申请和合并结果。 |
 
-团队从 `main` 建立原分支，自行决定任务拆分。版本和热修共用同一套规则。直接提交到原分支时可以留空任务 PR，填写时核对实际合入记录。送测使用原分支或基于当前 `test` 的临时分支。完成验收后，GitHub 独立运行原提交的 CI 并从同一原分支向 `main` 提 PR。主线、来源或范围变化时退回开发并复测。受控文件的维护 PR 还须验证完整文件列表、来源和 owner 身份。
+每位开发者使用自己的本机 AI 和 GitHub 身份。按 Server 仓库的 `.agents/skills/huahuo-release/SKILL.md` 验证候选并在 PR 中提供证据。测试由普通 test PR 触发，主线 PR 直接使用原分支。登记版本、额外申请、测试环境的当前提交均不作为主线合并条件。
+
+Harness 只对本仓库当前可合并的 PR 提供确认。提交时重新核对 Owner 身份、原分支、主线基准、PR 对应的 Server CI 和 GitHub 分支规则。生产审批独立。
 
 发布记录存放在 `HARNESS_DB_PATH` 旁的 `.promotions.sqlite`。Owner 连接有效期最多 30 分钟，90 秒内的一次性确认绑定已核对的 PR。数据库只保存版本、证据和操作记录。GitHub App 的用户回调沿用现有 `/api/harness/v1/promotions/callback`。
-
-测试 Harness 通过 OIDC 校验来自 Server 受保护主线工作流的请求。GitHub 只读取版本 ID、分支、冻结 SHA、PR 编号和验收证据。任务说明留在测试 Harness。Actions 在 `server-promotion` 环境使用原有 App 生成短期令牌。`SERVER_VERSION_RELEASE_ENABLED` 控制新版自动处理。手动 `preview` 可核对版本，`advance` 可立即处理。测试发布完成及每半小时的检查都会接续待办。生产审批独立。

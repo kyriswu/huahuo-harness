@@ -19,7 +19,6 @@ export const releasePanel = String.raw`
   </div>
   <dialog id="rel-dialog" aria-labelledby="rel-dialog-title">
     <h2 id="rel-dialog-title"></h2><p id="rel-dialog-content"></p>
-    <label id="rel-note">申请说明（可选）<textarea maxlength="240" rows="3" placeholder="补充验收结果或需要关注的变更"></textarea></label>
     <p id="rel-dialog-error" role="alert"></p>
     <div class="rel-actions"><button type="button" class="button" id="rel-cancel">取消</button>
       <button type="button" class="button primary" id="rel-confirm">确认</button></div>
@@ -67,7 +66,6 @@ export const releaseScript = String.raw`
     const github = 'https://github.com/kyriswu/huahuo-server/';
     const el = id => byId('rel-' + id);
     const dialog = el('dialog');
-    const note = el('note').querySelector('textarea');
     let generation = 0;
     let snapshot, action;
     const call = (path, body) => api('/promotions' + path, {body, timeout:60000});
@@ -97,24 +95,20 @@ export const releaseScript = String.raw`
     }
     const short = hash => hash.slice(0,8);
     const clock = at => new Date(at).toLocaleString('zh-CN',{hour12:false});
-    function prompt(item, merge) {
-      const { number, head, main, test } = item;
-      const target = { number,head,main,test };
-      el('dialog-title').textContent = merge ? '确认合并到 main' : '提交合并申请';
-      el('dialog-content').textContent = (number ? '#' + number + '  ' : '') + item.title +
-        '\n' + (item.control ? '流程变更 ' : '原分支 '+item.ref+' ') + short(head) +
-        ' → main ' + short(main) + '\n' + (merge ? '合并该提交后将运行主线 CI。' :
-          number ? '申请会出现在团队记录中，由 Owner 核对并手动合并。' : '先登记当前版本，等待验收通过并生成对应 PR。');
-      el('note').hidden = merge;
-      note.value = '';
+    function prompt(item) {
+      const { number, head, main } = item;
+      const target = { number,head,main };
+      el('dialog-title').textContent = '确认合并到 main';
+      el('dialog-content').textContent = '#' + number + '  ' + item.title +
+        '\n' + item.author + ' · ' + item.ref + ' ' + short(head) + ' → main ' + short(main) +
+        '\n合并后自动运行主线 CI。';
       el('dialog-error').textContent = '';
-      el('confirm').disabled = merge;
+      el('confirm').disabled = true;
       el('cancel').disabled = false;
-      el('confirm').textContent = merge ? '核对中…' : '提交申请';
-      const task = { target, merge };
+      el('confirm').textContent = '核对中…';
+      const task = { target };
       action = task;
       dialog.showModal();
-      if (!merge) { note.focus(); return; }
       call('/prepare', target).then(({ confirmation }) => {
         if (action !== task) return;
         task.confirmation = confirmation;
@@ -125,20 +119,19 @@ export const releaseScript = String.raw`
       });
     }
     dialog.oncancel = e => { if (action?.sending) e.preventDefault(); };
-    dialog.onclose = () => { action = undefined; note.value = ''; };
+    dialog.onclose = () => { action = undefined; };
     el('cancel').onclick = () => dialog.close();
     el('confirm').onclick = async () => {
       const task = action;
-      if (!task || task.sending || (task.merge && !task.confirmation)) return;
+      if (!task || task.sending || !task.confirmation) return;
       task.sending = true;
       el('cancel').disabled = el('confirm').disabled = true;
       el('confirm').textContent = '处理中…';
       try {
-        const result = await call(task.merge ? '/merge' : '/request', { ...task.target,
-          ...(task.merge ? { confirmation:task.confirmation } : { note:note.value.trim() }) });
+        const result = await call('/merge', { ...task.target, confirmation:task.confirmation });
         if (action !== task) return;
         dialog.close();
-        await show(task.merge ? '已合并至 main · ' + short(result.sha) + '。' : '已提交，等待 Owner 核对。');
+        await show('已合并至 main · ' + short(result.sha) + '。');
       } catch(error) {
         if (action !== task) return;
         el('dialog-error').textContent = error.message + ' 请关闭后刷新核对。';
@@ -149,33 +142,25 @@ export const releaseScript = String.raw`
     };
     function candidate(item, board) {
       const num = item.number;
-      const tag = text('span', item.control ? '发布流程' : '测试版本','tag');
       const card = text('article','','panel rel-item');
-      const meta = row('rel-line',tag);
-      if (num) meta.append(link('pull/'+num,'PR #'+num));
-      meta.append(text('code',short(item.head)));
-      if (num) meta.append(link('pull/'+num+'/files',item.files+' 个文件'));
+      const meta = row('rel-line',link('pull/'+num,'PR #'+num+' · 验证记录'),text('span',item.author),
+        text('code',item.ref+' · '+short(item.head)));
+      meta.append(link('pull/'+num+'/files',item.files+' 个文件'));
       if (item.ci) {
         meta.append(text('span',({passed:'CI 已通过',pending:'CI 检查中',failed:'CI 未通过'})[item.ci.status],
           'tag ' + ({passed:'good',pending:'warning',failed:'danger'})[item.ci.status]));
         if (item.ci.run) meta.append(link('actions/runs/'+item.ci.run,'查看 CI'));
       }
       card.append(meta,text('h2',item.title));
-      if (item.release) card.append(row('rel-line',text('span','已验收 · '+item.release.roles.join('、')),
-        link('actions/runs/'+item.release.run,'测试部署记录')));
-      else if (item.control) card.append(text('p','仅更新提案流程，不发布业务服务。自动提案由仓库开关控制。','rel-muted'));
-      else if (num) card.append(text('p','尚未核实测试部署和公网验收。','rel-muted'));
-      const requested = board.events.some(e => e.kind === 'requested' && e.mine && e.test===item.test && e.base===item.main &&
-        (e.head===item.head || (!item.control && !e.pr)));
-      const submit = button(requested ? '已申请' : '提交申请', () => prompt(item,false), !board.owner || !num);
-      submit.disabled = requested;
-      const actions = row('rel-actions',submit);
-      if (board.owner && num) {
-        const merge = button('合并到 main',() => prompt(item,true),true);
+      const actions = row('rel-actions');
+      if (board.owner) {
+        const merge = button('合并到 main',() => prompt(item),true);
         merge.disabled = !item.ready;
         actions.append(merge);
       }
-      const label = !num ? '等待对应 PR' : !item.ready ? '合并条件尚未满足' : '等待 Owner 手动合并';
+      const label = item.ready ? '等待 Owner 确认' : item.ci.status === 'failed' ? '请查看失败的 CI 检查' : item.ci.status === 'pending' ? '等待 CI 通过' :
+        item.mergeability === 'blocked' ? '请在 GitHub 核对审核及分支规则' :
+        item.mergeability === 'behind' ? '请更新原分支' : '请核对 GitHub 合并状态';
       card.append(row('rel-line',text('span',label,'rel-muted'),actions));
       return card;
     }
@@ -193,17 +178,17 @@ export const releaseScript = String.raw`
         if (e.note) line.append(e.kind === 'merged' ? link('commit/'+e.note,short(e.note)) : text('p',e.note));
         events.append(line);
       }
-      if (!data.events.length) events.append(text('p','暂无申请记录。','rel-entry rel-muted'));
+      if (!data.events.length) events.append(text('p','暂无操作记录。','rel-entry rel-muted'));
       const main=el('summary'),list=el('candidates');
       main.replaceChildren();list.replaceChildren();
       if(data.problem){el('notice').textContent=data.problem;return;}
       main.append(text('strong','main'),link('commit/'+data.main,short(data.main)));
-      for (const id of data.blocked) list.append(row('panel rel-item',link('pull/'+id,'PR #'+id+' 的版本或校验记录已变化，请人工复核。')));
+      for (const id of data.blocked) list.append(row('panel rel-item',link('pull/'+id,'PR #'+id+'  暂不可合并，请在 GitHub 核对来源和状态。')));
       for (const item of data.proposals) list.append(candidate(item,data));
-      if (!list.childElementCount) list.append(text('p','没有待合并的版本。','rel-muted'));
-      if (!data.configured) el('notice').textContent = '可以提交申请。GitHub 用户授权尚未配置，暂不可合并。';
+      if (!list.childElementCount) list.append(text('p','没有待合并的主线 PR。','rel-muted'));
+      if (!data.configured) el('notice').textContent = 'GitHub 用户授权尚未配置，暂不可合并。';
     }
-    const stageNames={draft:'开发中',testing:'送测中',accepted:'已确认验收',proposed:'主线 PR 已就绪',merged:'已合入',archived:'已归档'};
+    const stageNames={draft:'开发中',testing:'开发中',accepted:'开发中',proposed:'已提主线 PR',merged:'已合入',archived:'已归档'};
     function field(caption,control) {
       const label=text('label',caption);label.append(control);return label;
     }
@@ -254,34 +239,24 @@ export const releaseScript = String.raw`
       for(const t of v.tasks) {
         const li=text('li',t.key+' · '+t.acceptance+(t.needs.length?' · 依赖 '+t.needs.join('、'):''));
         if(t.pr)li.append(' ',link('pull/'+t.pr,'#'+t.pr));
-        if(v.state==='draft')li.append(' ',operation('复制给 AI',async()=>{
+        if(!['merged','archived'].includes(v.state))li.append(' ',operation('复制给 AI',async()=>{
           await navigator.clipboard.writeText(['花火 Server · '+v.title+' · '+t.key,'仓库 kyriswu/huahuo-server',
-            '先读取 AGENTS.md，核对远端原分支 '+v.ref+'。按团队约定在原分支开发，或另切任务分支向原分支提 PR。',
+            '先读取 AGENTS.md，核对远端原分支 '+v.ref+'。按团队约定在原分支开发，或另切任务分支向原分支提 PR。提给 test 或 main 前，按 .agents/skills/huahuo-release/SKILL.md 在本机验证并将证据写入 PR。',
             '若原分支尚未创建，按已登记主线基准 '+v.main+' 创建。','验收条件 '+t.acceptance,'依赖 '+(t.needs.join('、')||'无')].join('\n'));
           el('notice').textContent='已复制任务和目标分支。';
         }));
         tasks.append(li);
       }
       panel.append(tasks,actions);
-      if(v.testPR)actions.append(link('pull/'+v.testPR,'送测 PR #'+v.testPR));
+      if(v.testPR)actions.append(link('pull/'+v.testPR,'测试 PR #'+v.testPR));
       if(v.number)actions.append(link('pull/'+v.number,'主线 PR #'+v.number));
-      if(v.head)actions.append(link('compare/'+v.main+'...'+v.head,'核对本期差异'));
+      actions.append(link('compare/main...'+v.ref.split('/').map(encodeURIComponent).join('/'),'查看与 main 的差异'));
       if(owner && v.state==='proposed')actions.append(operation('核对合并结果',async()=>{
         await call('/versions/reconcile',record);await show('已核对 GitHub 状态。');
       }));
-      if(v.state==='draft')actions.append(button('编辑',()=>versionEditor(v)),operation('冻结并送测',async()=>{
-        await call('/versions/freeze',record);await show('已冻结原分支，等待 GitHub 准备送测 PR。');
-      }),operation('归档',async()=>{if(confirm('归档 '+v.title+'？')){await call('/versions/archive',record);await show();}}));
-      if(['testing','accepted','proposed'].includes(v.state))actions.append(operation('退回开发',async()=>{
-        if(confirm('重新打开 '+v.title+' 并重新验收？')){await call('/versions/reopen',record);await show();}
-      }));
-      if(v.state==='testing') {
-        const pr=input(v.testPR,10);pr.type='number';pr.min='1';pr.setAttribute('aria-label','送测 PR 编号');pr.placeholder='送测 PR 编号';
-        actions.append(pr,operation('核对测试结果',async()=>{
-          const testPR=Number(pr.value);const proof=await call('/versions/preview',{...record,testPR});
-          const message='核对 '+v.ref+' @ '+short(proof.head)+'，测试 '+short(proof.test)+'，更新 '+proof.release.roles.join('、')+'。\n'+
-            v.tasks.map(t=>'• '+t.key+' '+t.acceptance).join('\n')+'\n确认以上业务验收全部通过？';
-          if(confirm(message)){await call('/versions/accept',{...record,testPR,head:proof.head,main:proof.main,test:proof.test});await show('业务验收已记录。');}
+      if(!['merged','archived'].includes(v.state)) {
+        actions.append(button('编辑',()=>versionEditor(v)),operation('归档',async()=>{
+          if(confirm('归档 '+v.title+'？')){await call('/versions/archive',record);await show();}
         }));
       }
       return panel;
