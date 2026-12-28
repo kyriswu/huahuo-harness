@@ -11,7 +11,6 @@ export const releasePanel = String.raw`
     <div class="rel-summary" id="rel-summary"></div>
   </div>
   <p id="rel-notice" role="status"></p>
-  <section id="rel-versions"></section>
   <div id="rel-candidates"></div>
   <section id="rel-history" class="panel"><div class="panel-heading"><h2>团队操作</h2><span class="rel-muted">团队可见</span></div>
     <div id="rel-events"></div>
@@ -28,12 +27,7 @@ export const releasePanel = String.raw`
 export const releaseStyles = String.raw`
   #releases { min-width:0 }
   #releases[hidden],#releases [hidden] {display:none!important}
-  .rel-workspace,#rel-versions,.rel-form {display:grid;gap:14px;min-width:0}
-  .rel-form label {display:grid;gap:4px}
-  .rel-form input,.rel-form select,.rel-form textarea {width:100%;padding:7px}
-  .rel-task {display:grid;grid-template-columns:1fr 2fr 1fr 6em auto;gap:8px;align-items:end}
-  @media(max-width:760px){.rel-task{grid-template-columns:1fr 1fr}}
-  #rel-versions p,#rel-versions li {white-space:pre-wrap;overflow-wrap:anywhere}
+  .rel-workspace {display:grid;gap:14px;min-width:0}
   #releases .panel-heading, .rel-actions, .rel-line, .rel-entry { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
   #releases .panel-heading, .rel-entry { justify-content:space-between; }
   #releases .rel-muted { color:var(--muted); font-size:13px; }
@@ -43,15 +37,16 @@ export const releaseStyles = String.raw`
   .rel-summary { display:flex; align-items:center; gap:14px; flex-wrap:wrap; background:var(--recessed); }
   .rel-summary strong { font:600 14px var(--mono); }
   #rel-candidates { display:grid; gap:14px; min-width:0; }
-  .rel-item { display:grid; gap:12px; overflow-wrap:anywhere; border:1px solid var(--border); }
-  .rel-item .rel-line:last-child { justify-content:space-between; border-top:1px solid var(--line); padding-top:12px; }
+  .rel-item { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; border:1px solid var(--border); }
+  .rel-details { display:grid; gap:8px; min-width:0; overflow-wrap:anywhere; }
+  .rel-details h2 { font-size:17px; margin:0; }
+  .rel-details .rel-line + .rel-line { color:var(--secondary); font-size:14px; }
   .rel-entry { align-items:baseline; overflow-wrap:anywhere; }
   .rel-entry p { width:100%; color:var(--secondary); white-space:pre-wrap; }
   #rel-notice, #rel-dialog-error { color:var(--accent-deep); }
   #rel-notice:empty, #rel-dialog-error:empty, .rel-summary:empty, #rel-candidates:empty { display:none; }
   #rel-dialog { width:min(460px,94vw); padding:24px; border:1px solid var(--border); border-radius:var(--radius); }
   #rel-dialog-content { white-space:pre-line; line-height:1.8; margin-block:12px; overflow-wrap:anywhere; }
-  #rel-dialog textarea { display:block; width:100%; margin-block:8px; resize:vertical; }
   #rel-dialog .rel-actions { justify-content:flex-end; margin-top:18px; }
   #rel-dialog::backdrop { background:#211e1b66; }
   @media(max-width:580px) {
@@ -140,27 +135,13 @@ export const releaseScript = String.raw`
         task.sending = false;
       }
     };
-    function candidate(item, board) {
+    function candidate(item, owner) {
       const num = item.number;
-      const card = text('article','','panel rel-item');
-      const meta = row('rel-line',link('pull/'+num,'PR #'+num+' · 验证记录'),text('span',item.author),
-        text('code',item.ref+' · '+short(item.head)));
-      meta.append(link('pull/'+num+'/files',item.files+' 个文件'));
-      if (item.ci) {
-        meta.append(text('span',({passed:'CI 已通过',pending:'CI 检查中',failed:'CI 未通过'})[item.ci.status],
-          'tag ' + ({passed:'good',pending:'warning',failed:'danger'})[item.ci.status]));
-        if (item.ci.run) meta.append(link('actions/runs/'+item.ci.run,'查看 CI'));
-      }
-      card.append(meta,text('h2',item.title));
-      const actions = row('rel-actions');
-      if (board.owner) {
-        const merge = button('合并到 main',() => prompt(item),true);
-        merge.disabled = !item.ready;
-        actions.append(merge);
-      }
-      const label = item.ready ? '等待 Owner 确认' : item.ci.status === 'failed' ? '请查看失败的 CI 检查' : item.ci.status === 'pending' ? '等待 CI 通过' :
-        item.mergeability === 'behind' ? '请更新原分支' : '请核对 GitHub 合并状态';
-      card.append(row('rel-line',text('span',label,'rel-muted'),actions));
+      const title = row('rel-line', link('pull/'+num,'#'+num), text('h2', item.title));
+      const meta = row('rel-line', text('span', item.author), text('code',item.ref+' · '+short(item.head)),
+        link('pull/'+num+'/files', item.files+' 个文件'), link('actions/runs/'+item.ci.run,'CI 已通过'));
+      const card = row('panel rel-item', row('rel-details', title, meta));
+      if (owner) card.append(button('合并到 main', () => prompt(item), true));
       return card;
     }
     function render(data) {
@@ -168,126 +149,35 @@ export const releaseScript = String.raw`
       el('connect').hidden = !data.configured;
       el('connect').textContent = data.owner ? '断开 GitHub' : '验证 Owner 身份';
       el('check').textContent = data.checkedAt ? 'GitHub · 核对于 '+clock(data.checkedAt) : 'GitHub';
-      const events = el('events');
-      events.replaceChildren();
-      const labels = { requested:'提交申请',confirmed:'确认合并',merged:'合并成功',rejected:'GitHub 拒绝合并',unknown:'合并结果待核对' };
-      for (const e of data.events) {
-        const line = row('rel-entry',row('rel-line',text('b',e.name),text('span',labels[e.kind]),
-          e.pr ? link('pull/'+e.pr,'#'+e.pr) : text('code',short(e.test))),text('time',clock(e.at),'rel-muted'));
-        if (e.note) line.append(e.kind === 'merged' ? link('commit/'+e.note,short(e.note)) : text('p',e.note));
-        events.append(line);
-      }
-      if (!data.events.length) events.append(text('p','暂无操作记录。','rel-entry rel-muted'));
       const main=el('summary'),list=el('candidates');
       main.replaceChildren();list.replaceChildren();
       if(data.problem){el('notice').textContent=data.problem;return;}
       main.append(text('strong','main'),link('commit/'+data.main,short(data.main)));
-      for (const id of data.blocked) list.append(row('panel rel-item',link('pull/'+id,'PR #'+id+'  暂不可合并，请在 GitHub 核对来源和状态。')));
-      for (const item of data.proposals) list.append(candidate(item,data));
-      if (!list.childElementCount) list.append(text('p','没有待合并的主线 PR。','rel-muted'));
+      for (const item of data.proposals) if (item.ready) list.append(candidate(item, data.owner));
+      if (!list.childElementCount) list.append(text('p','暂无可合并的主线 PR。','rel-muted'));
       if (!data.configured) el('notice').textContent = 'GitHub 用户授权尚未配置，暂不可合并。';
-    }
-    const stageNames={draft:'开发中',testing:'开发中',accepted:'开发中',proposed:'已提主线 PR',merged:'已合入',archived:'已归档'};
-    function field(caption,control) {
-      const label=text('label',caption);label.append(control);return label;
-    }
-    function input(value,max) {
-      const box=document.createElement('input');box.type='text';box.value=value||'';box.maxLength=max;return box;
-    }
-    function versionEditor(v) {
-      const host=el('versions'),form=text('form','','panel rel-item rel-form');
-      const title=input(v?.title,120),ref=input(v?.ref,160),kind=document.createElement('select');
-      kind.add(new Option('版本','release'));kind.add(new Option('热修','hotfix'));
-      kind.value=v?.kind||'release';kind.disabled=ref.disabled=!!v;
-      title.required=ref.required=true;
-      const tasks=row('rel-form');
-      function addTask(t) {
-        const key=input(t?.key,40),criteria=input(t?.acceptance,360),needs=input(t?.needs?.join(','),240),pr=input(t?.pr,10);
-        key.required=criteria.required=true;pr.type='number';pr.min='1';
-        const item=row('rel-task',field('任务编号',key),field('验收条件',criteria),field('依赖任务（逗号分隔）',needs),field('任务 PR（选填）',pr),
-          button('移除',()=>item.remove()));
-        item.readTask=()=>({key:key.value.trim(),acceptance:criteria.value.trim(),needs:needs.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean),pr:pr.value?Number(pr.value):null});
-        tasks.append(item);
-      }
-      (v?.tasks||[{}]).forEach(addTask);
-      const save=button('保存版本',()=>{});save.type='submit';
-      form.append(text('h2',v?'编辑版本':'登记版本'),field('版本名称',title),field('原分支',ref),field('类型（仅用于标记）',kind),tasks,
-        row('rel-actions',button('添加任务',()=>addTask({})),save,button('取消',()=>show())));
-      form.onsubmit=async event=>{
-        event.preventDefault();save.disabled=true;
-        const scope={title:title.value.trim(),ref:ref.value.trim(),kind:kind.value,tasks:[...tasks.children].map(n=>n.readTask())};
-        try {
-          await call('/versions'+(v?'/edit':''),v?{id:v.id,revision:v.revision,scope}:scope);
-          await show('版本已保存。');
-        } catch(e){el('notice').textContent=e.message;save.disabled=false;}
-      };
-      host.replaceChildren(form);title.focus();
-    }
-    function versionCard(v,owner) {
-      const record={id:v.id,revision:v.revision}, panel=row('panel rel-item');
-      const actions=row('rel-actions');
-      function operation(label,action) {
-        const b=button(label,async()=>{
-          b.disabled=true;try {await action();}catch(e){el('notice').textContent=e.message;}finally{b.disabled=false;}
-        });return b;
-      }
-      panel.append(row('rel-line',text('h2',v.title),text('span',stageNames[v.state],'tag')),
-        row('rel-line',text('b',v.kind==='hotfix'?'热修':'版本'),text('code',v.ref),text('span','基于 main '+short(v.main)),
-          ...(v.head?[link('commit/'+v.head,short(v.head))]:[])));
-      const tasks=document.createElement('ul');
-      for(const t of v.tasks) {
-        const li=text('li',t.key+' · '+t.acceptance+(t.needs.length?' · 依赖 '+t.needs.join('、'):''));
-        if(t.pr)li.append(' ',link('pull/'+t.pr,'#'+t.pr));
-        if(!['merged','archived'].includes(v.state))li.append(' ',operation('复制给 AI',async()=>{
-          await navigator.clipboard.writeText(['花火 Server · '+v.title+' · '+t.key,'仓库 kyriswu/huahuo-server',
-            '先读取 AGENTS.md，核对远端原分支 '+v.ref+'。按团队约定在原分支开发，或另切任务分支向原分支提 PR。提给 test 或 main 前，按 .agents/skills/huahuo-release/SKILL.md 在本机验证并将证据写入 PR。',
-            '若原分支尚未创建，按已登记主线基准 '+v.main+' 创建。','验收条件 '+t.acceptance,'依赖 '+(t.needs.join('、')||'无')].join('\n'));
-          el('notice').textContent='已复制任务和目标分支。';
-        }));
-        tasks.append(li);
-      }
-      panel.append(tasks,actions);
-      if(v.testPR)actions.append(link('pull/'+v.testPR,'测试 PR #'+v.testPR));
-      if(v.number)actions.append(link('pull/'+v.number,'主线 PR #'+v.number));
-      actions.append(link('compare/main...'+v.ref.split('/').map(encodeURIComponent).join('/'),'查看与 main 的差异'));
-      if(owner && v.state==='proposed')actions.append(operation('核对合并结果',async()=>{
-        await call('/versions/reconcile',record);await show('已核对 GitHub 状态。');
-      }));
-      if(!['merged','archived'].includes(v.state)) {
-        actions.append(button('编辑',()=>versionEditor(v)),operation('归档',async()=>{
-          if(confirm('归档 '+v.title+'？')){await call('/versions/archive',record);await show();}
-        }));
-      }
-      return panel;
-    }
-    function renderVersions(versions,owner) {
-      const host=el('versions');
-      host.replaceChildren(row('rel-actions',button('登记版本',()=>versionEditor(),true)));
-      for(const v of versions)host.append(versionCard(v,owner));
-      if(!versions.length)host.append(text('p','暂无已登记版本。','rel-muted'));
     }
     function clear() {
       ++generation;
       snapshot = action = undefined;
       if (dialog.open) dialog.close();
-      for (const id of ['events','summary','candidates','notice','check','versions']) el(id).replaceChildren();
+      for (const id of ['events','summary','candidates','notice','check']) el(id).replaceChildren();
       el('connect').hidden = el('owner').hidden = true;
       el('refresh').disabled = false;
     }
     async function show(message) {
-      const tab=location.hash.split('/')[1] || 'versions';
-      el('versions').hidden=tab!=='versions';el('history').hidden=tab!=='history';el('candidates').hidden=tab!=='merges';
+      const tab=location.hash.split('/')[1] || 'merges';
+      el('history').hidden=tab!=='history';el('candidates').hidden=tab!=='merges';
       el('summary').hidden=tab!=='merges';
       clear();
       const version = generation;
-      el('notice').textContent = '正在核对分支和 CI…';
+      el('notice').textContent = tab==='history' ? '正在读取操作记录…' : '正在核对分支和 CI…';
       el('refresh').disabled = true;
       try {
-        const data = await call(tab==='merges'?'':tab==='history'?'/history':'/versions');
+        const data = await call(tab==='history'?'/history':'');
         if (version !== generation || !state.authenticated) return;
         snapshot = data;
         el('notice').textContent = message || '';
-        if(tab==='versions'){renderVersions(data.versions,data.owner);return;}
         if(tab==='history'){
           const entries=[...data.versionEvents.map(e=>({name:e.actor,kind:e.action,note:e.title,at:e.at})),...data.events].sort((a,b)=>b.at-a.at);
           const labels={requested:'提交申请',confirmed:'确认合并',merged:'合并成功',rejected:'GitHub 拒绝合并',unknown:'合并结果待核对'};

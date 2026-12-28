@@ -630,7 +630,6 @@ ${flowStyles}
         </div>
         <div id="releases-open" class="nav-section" role="group" aria-labelledby="nav-releases" hidden>
           <small id="nav-releases">发布管理</small>
-          <a href="#releases/versions">版本管理</a>
           <a href="#releases/merges">主线合并</a>
           <a href="#releases/history">操作记录</a>
         </div>
@@ -992,7 +991,7 @@ ${buildVersionFields('batch')}
     ${devScript}
     ${releaseScript}
     const pageTitles = { releases: '发布管理', dev: '研发任务', overview: 'App 自动化测试', batches: '批次与报告', versions: 'App 版本库', analysis: '设备分析', handoff: '人工确认' };
-    const releasePages = { 'releases/versions': '版本管理', 'releases/merges': '主线合并', 'releases/history': '操作记录' };
+    const releasePages = { 'releases/merges': '主线合并', 'releases/history': '操作记录' };
     const platformMenu = byId('platform-menu');
     const menuToggle = byId('platform-menu-toggle');
     function closePlatformMenu() {
@@ -1053,7 +1052,7 @@ ${buildVersionFields('batch')}
       closePlatformMenu();
       if (key === 'releases' || key.startsWith('releases/')) {
         if (byId('releases-open').hidden) key = 'overview';
-        else if (!Object.hasOwn(releasePages, key)) key = 'releases/versions';
+        else if (!Object.hasOwn(releasePages, key)) key = 'releases/merges';
         if (location.hash !== '#' + key) history.replaceState(null, '', location.pathname + location.search + '#' + key);
       }
       const releaseRoute = Object.hasOwn(releasePages, key) ? key : null;
