@@ -16,8 +16,7 @@ test Environment 限制为 main，并通过 Secrets 保存 ALIYUN_ACCESS_KEY_ID 
 
 | 页面 | 团队操作 |
 | --- | --- |
-| 版本管理 | 可选的分支与任务记录。复制给 AI 时包含仓库、分支、验收条件和发布 Skill。 |
-| 主线合并 | 读取 huahuo-server 的 main PR，显示作者、分支、差异、CI 和 GitHub 合并状态。Owner 核对后确认合并。 |
+| 主线合并 | 仅列出 huahuo-server 已通过 CI 且可合并的 main PR，显示作者、分支、差异和 CI。Owner 核对后确认合并。 |
 | 操作记录 | 查看团队的版本记录、历史申请和合并结果。 |
 
 每位开发者使用自己的本机 AI 和 GitHub 身份。按 Server 仓库的 `.agents/skills/huahuo-release/SKILL.md` 验证候选并在 PR 中提供证据。测试由普通 test PR 触发，主线 PR 直接使用原分支。登记版本、额外申请、测试环境的当前提交均不作为主线合并条件。

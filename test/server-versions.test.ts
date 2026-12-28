@@ -64,9 +64,11 @@ test('trusted assignment selects the actual version branch for an AI task', () =
 test('all workspace destinations are in the global sidebar on the App testing overview', () => {
   const nav = adminHtml.match(/<header class="app-header">[\s\S]*?<nav id="platform-menu"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
   assert.ok(nav);
-  for (const hash of ['overview', 'batches', 'analysis', 'versions', 'dev', 'releases/versions', 'releases/merges', 'releases/history']) {
+  for (const hash of ['overview', 'batches', 'analysis', 'versions', 'dev', 'releases/merges', 'releases/history']) {
     assert.equal(nav.split('href="#' + hash + '"').length, 2, hash);
   }
+  assert.ok(!nav.includes('href="#releases/versions"'));
+  assert.ok(!adminHtml.includes('冻结并送测') && !adminHtml.includes('登记版本'));
   assert.ok(!adminHtml.includes('<nav class="app-tabs"') && !adminHtml.includes('<nav class="rel-navigation"'));
   assert.match(adminHtml, /aria-controls="platform-menu"/);
 });
