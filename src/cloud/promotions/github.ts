@@ -1,4 +1,4 @@
-import type { Version } from './versions.js';
+import { branch } from './versions.js';
 import { z } from 'zod';
 import { TaskError } from '../../dev/store.js';
 
@@ -10,12 +10,12 @@ const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const number = z.number().int().positive();
 const repo = z.object({ id: z.literal(repoId), full_name: z.literal(repository) });
 const ref = z.object({ ref: z.string(), sha, repo });
-export const selection = z.strictObject({ number: z.number().int().nonnegative(), head: sha, main: sha, test: sha });
+export const selection = z.strictObject({ number, head: sha, main: sha });
 export type Selection = z.infer<typeof selection>;
 const pull = z.object({
   number, title: z.string(), state: z.literal('open'), draft: z.literal(false), auto_merge: z.null(),
   head: ref, base: ref, user: z.object({ login: z.string(), id: number }), changed_files: number,
-  mergeable: z.boolean().nullable(),
+  mergeable: z.boolean().nullable(), mergeable_state: z.string(),
 });
 type Pull = z.infer<typeof pull>;
 const workflow = z.object({
@@ -115,113 +115,36 @@ async function pullCI(read: Reader, pr: Pull) {
   return {status:'pending' as const};
 }
 
-// A control change is reviewed and merged by the owner through the same UI. Compare the
-// complete file list, including rename sources, before offering this path without an ACK rollout.
-const releaseControl = (path:string) => [
-  'AGENTS.md','.github/CODEOWNERS','.github/pull_request_template.md','.github/workflows/version-promotion.yml','.github/workflows/version-delivery.yml',
-  '.github/workflows/promote-test.yml','.github/workflows/release-smoke-check.yml','src/release/plan.ts',
-  '.github/release-impact/version-promotion.test.mjs','.github/release-impact/check-ci-scope.mjs','.github/release-impact/check-ci-scope.test.mjs',
-  'docs/runbooks/team-releases.md','docs/runbooks/standard-release.md','docs/runbooks/test-server-release.md',
-  '.agents/skills/huahuo-release/SKILL.md',
-].includes(path) || /^scripts\/release\/(?:version-[\w-]+|promote-test|test-release-trigger)\.mjs$/.test(path)
-  || /^tests\/unit\/(?:version-[\w-]+|promote-test|test-release-trigger)\.test\.ts$/.test(path);
-
-async function verifyControl(read:Reader,pr:Pull) {
-  if(pr.user.id!==owner.id || pr.user.login!==owner.login || !pr.head.ref.startsWith('codex/')) throw invalid();
-  const data=z.object({merge_base_commit:z.object({sha}),files:z.array(z.object({filename:z.string(),previous_filename:z.string().optional()}))})
-    .parse(await read(`/compare/${pr.base.sha}...${pr.head.sha}?per_page=1`));
-  if(data.merge_base_commit.sha!==pr.base.sha || data.files.length!==pr.changed_files || data.files.length>=300 ||
-    !data.files.every(f=>releaseControl(f.filename) && (!f.previous_filename || releaseControl(f.previous_filename)))) throw invalid();
+// GitHub owns the PR and branch rules. The owner approves a specific head and
+// base, independently of what is currently running in the test environment.
+export async function readPR(read: Reader, id: number, main: string) {
+  const pr = pull.parse(await read('/pulls/' + number.parse(id)));
+  if (pr.number !== id || pr.base.ref !== 'main' || pr.base.sha !== main ||
+      !branch.safeParse(pr.head.ref).success || pr.head.sha === main) throw invalid();
+  const [ci, current] = await Promise.all([pullCI(read, pr), refSha(read, pr.head.ref)]);
+  if (current !== pr.head.sha) throw invalid();
+  return {
+    number: id, head: pr.head.sha, main, title: pr.title, files: pr.changed_files,
+    ref: pr.head.ref, author: pr.user.login, ci, mergeability: pr.mergeable_state,
+    // GitHub reports blocked even for green PRs under the owner-only update rule.
+    // The merge endpoint enforces all rules with the authenticated owner's token.
+    ready: ci.status === 'passed' && pr.mergeable === true && ['clean', 'blocked'].includes(pr.mergeable_state),
+  };
 }
 
-export async function deployment(read:Reader,main:string,test:string,id?:number) {
-  const path='test-server-release.yml';
-  const run=id ? workflow.parse(await read('/actions/runs/'+id)) :
-    runList.parse(await read(`/actions/workflows/${path}/runs?branch=main&event=workflow_run&per_page=50`)).workflow_runs
-      .find(r=>r.display_title.startsWith('测试环境更新 · '+test+' · CI '));
-  if (!run || (id && run.id!==id) || !run.display_title.startsWith('测试环境更新 · '+test+' · CI ') ||
-    run.head_sha!==main || run.head_branch!=='main' || run.path!=='.github/workflows/'+path ||
-    run.event!=='workflow_run' || run.status!=='completed' || run.conclusion!=='success') return;
-  const checked=await jobs(read,run);
-  const ack=checked.find(j=>j.name==='部署到测试 K8S 集群');
-  const acceptance=checked.find(j=>j.name==='核对已部署版本的公网入口');
-  const matches=ack?.steps?.filter(s=>s.conclusion==='success' && s.name.startsWith('集群回执 · '));
-  const digest=matches?.[0]?.name.split(' · ')[3];
-  if (matches?.length!==1 || matches[0]?.name!=='集群回执 · server · '+test+' · '+digest ||
-      !digest || !/^sha256:[a-f0-9]{64}$/.test(digest) || !acceptance ||
-      !hasStep(acceptance,'发布成功 · '+test) || !hasStep(acceptance,`已验收部署 · server · ${run.id} · ${test}`)) return;
-  const roles=ack?.steps?.find(s=>s.name.startsWith('部署回执 · ') && s.conclusion==='success')?.name.split(':').at(-1)?.split(',');
-  if (!roles?.length || roles.some(r=>!['api-server','worker','admin','scheduler','h5','web'].includes(r))) return;
-  return {run:run.id,attempt:run.run_attempt,digest,roles};
-}
-
-export async function freezeRefs(read:Reader,ref:string) {
-  const [main,head]=await Promise.all([refSha(read,'main'),refSha(read,ref)]);
-  const cmp=z.object({status:z.literal('ahead'),merge_base_commit:z.object({sha:z.literal(main)})});
-  if(!cmp.safeParse(await read(`/compare/${main}...${head}?per_page=1`)).success)
-    throw new TaskError(409,'请将最新 main 合入原分支，核对本期差异后重新送测。');
-  return {main,head};
-}
-const mergedPR=z.object({number,merged:z.literal(true),merge_commit_sha:sha,base:ref,head:ref});
-export async function testedPR(read:Reader,v:Version,id:number) {
-  if (!v.head) throw invalid();
-  const pr=mergedPR.parse(await read('/pulls/'+number.parse(id)));
-  if(pr.number!==id || pr.base.ref!=='test') throw invalid();
-  const [main,source,test]=await Promise.all([refSha(read,'main'),refSha(read,v.ref),refSha(read,'test')]);
-  if (v.main!==main || v.head!==source || pr.merge_commit_sha!==test) throw invalid();
-  const commit=z.object({sha:z.literal(test),parents:z.tuple([z.object({sha}),z.object({sha:z.literal(pr.head.sha)})])})
-    .parse(await read('/git/commits/'+test));
-  if (pr.head.ref!==v.ref || pr.head.sha!==source) {
-    const compare=z.object({merge_base_commit:z.object({sha:z.literal(source)})});
-    if(!compare.safeParse(await read(`/compare/${source}...${pr.head.sha}?per_page=1`)).success) throw invalid();
-  }
-  if(commit.parents[0].sha===source) throw invalid();
-  return {test,release:await deployment(read,main,test)};
-}
-
-async function checkedVersion(read:Reader,pr:Pull,v:Version) {
-  if(v.state!=='proposed' || v.number!==pr.number || v.ref!==pr.head.ref || v.head!==pr.head.sha ||
-    v.main!==pr.base.sha || !v.test || !v.run || !v.attempt || !v.releaseRun) throw invalid();
-  if(await refSha(read,v.ref)!==v.head) throw invalid();
-  const run=workflow.parse(await read('/actions/runs/'+v.run));
-  if(run.id!==v.run || run.run_attempt!==v.attempt || run.status!=='completed' ||
-    run.head_sha!==v.main || run.head_branch!=='main' || run.path!=='.github/workflows/version-promotion.yml' ||
-    !['schedule','workflow_run','workflow_dispatch'].includes(run.event)) throw invalid();
-  const list=await runJobs(read,run);
-  const mark=`主线提案 · ${v.id} · ${v.revision-1} · ${v.head}`;
-  if(!list.some(j=>j.run_id===v.run && j.run_attempt===v.attempt && j.head_sha===v.main &&
-    j.conclusion==='success' && hasStep(j,mark))) throw invalid();
-  const release=await deployment(read,v.main,v.test,v.releaseRun);
-  if (!release || release.attempt!==v.releaseAttempt || release.digest!==v.digest) throw invalid();
-  return release;
-}
-export async function readPR(read:Reader,id:number,main:string,test:string,v?:Version) {
-  const pr=pull.parse(await read('/pulls/'+number.parse(id)));
-  if(pr.number!==id || pr.base.ref!=='main' || pr.base.sha!==main || ['test','main'].includes(pr.head.ref)) throw invalid();
-  if (!v) await verifyControl(read,pr);
-  const [ci,release]=await Promise.all([pullCI(read,pr),v ? checkedVersion(read,pr,v) : undefined]);
-  return {number:id,head:pr.head.sha,main,test:v?.test??test,title:pr.title,files:pr.changed_files,control:!v,ref:pr.head.ref,
-    ci,release,version:v?.id,revision:v?.revision,ready:ci.status==='passed' && pr.mergeable===true && (!v || !!release)};
-}
-export async function dashboard(read:Reader,versions:Version[]=[]) {
-  const [main,test,results]=await Promise.all([refSha(read,'main'),refSha(read,'test'),read('/pulls?base=main&state=open&per_page=100')]);
-  const pulls=z.array(z.object({number,user:z.object({id:number}).optional(),head:z.object({ref:z.string(),repo:z.object({id:number}).nullable()})})).parse(results);
-  const byPr=new Map(versions.filter(v=>v.state==='proposed').map(v=>[v.number,v]));
-  const ids=new Set<number>([...byPr.keys()].filter((n):n is number=>n!==null));
-  for (const p of pulls) if(p.head.repo?.id===repoId && p.user?.id===owner.id && p.head.ref.startsWith('codex/') &&
-    !versions.some(v=>v.ref===p.head.ref)) ids.add(p.number);
-  const blocked:number[]=[];
-  const proposals=await Promise.all([...ids].map(async id=>{
-    try{return await readPR(read,id,main,test,byPr.get(id));}catch{if(byPr.has(id))blocked.push(id);}
+export async function dashboard(read: Reader) {
+  const [main, results] = await Promise.all([refSha(read, 'main'), read('/pulls?base=main&state=open&per_page=100')]);
+  const pulls = z.array(z.object({ number })).parse(results);
+  const blocked: number[] = [];
+  const proposals = await Promise.all(pulls.map(async ({ number: id }) => {
+    try { return await readPR(read, id, main); }
+    catch { blocked.push(id); return undefined; }
   }));
-  return {main,test,checkedAt:Date.now(),blocked,proposals:proposals.filter(p=>p!==undefined)};
+  return { main, checkedAt: Date.now(), blocked, proposals: proposals.filter(p => p !== undefined) };
 }
-export async function verifyCandidate(read:Reader,item:Selection,versions:Version[]=[]) {
-  if(!item.number) throw invalid();
-  const v=versions.find(v=>v.state==='proposed' && v.number===item.number);
-  if(!v && versions.some(ver=>ver.ref && ver.head===item.head)) throw invalid();
-  const candidate=await readPR(read,item.number,item.main,item.test,v);
-  if(!candidate.ready || candidate.head!==item.head || candidate.test!==item.test || await refSha(read,'main')!==item.main ||
-    (!v && await refSha(read,'test')!==item.test))throw invalid();
+
+export async function verifyCandidate(read: Reader, item: Selection) {
+  const candidate = await readPR(read, item.number, item.main);
+  if (!candidate.ready || candidate.head !== item.head || await refSha(read, 'main') !== item.main) throw invalid();
   return candidate;
 }

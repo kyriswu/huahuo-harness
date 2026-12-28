@@ -43,20 +43,6 @@ export const scope = z
   });
 export const versionKey = z.strictObject({ id: z.uuid(), revision: positive });
 export const editScope = versionKey.extend({ scope });
-export const acceptTest = versionKey.extend({ testPR: positive, head: sha, main: sha, test: sha });
-export const cloudResult = versionKey.extend({
-  head: sha,
-  main: sha,
-  number: positive,
-  test: sha.nullable(),
-  releaseRun: positive.nullable(),
-  releaseAttempt: positive.nullable(),
-  digest: z
-    .string()
-    .regex(/^sha256:[0-9a-f]{64}$/)
-    .nullable(),
-  stage: z.enum(['sent', 'proposed']),
-});
 export type Scope = z.infer<typeof scope>;
 export type Key = z.infer<typeof versionKey>;
 export type Version = Scope &
@@ -229,62 +215,5 @@ export class Versions {
       m.name,
       '编辑版本并重新送测',
     );
-  }
-  queue() {
-    return this.list(
-      "SELECT data FROM server_versions WHERE (state='testing' AND json_extract(data,'$.testPR') IS NULL) OR state='accepted' ORDER BY updated_at,id",
-    ).map((v) => ({
-      id: v.id,
-      revision: v.revision,
-      state: v.state,
-      kind: v.kind,
-      ref: v.ref,
-      head: v.head,
-      main: v.main,
-      test: v.test,
-      testPR: v.testPR,
-      prs: v.tasks.map((t) => t.pr),
-      releaseRun: v.releaseRun,
-      releaseAttempt: v.releaseAttempt,
-      digest: v.digest,
-    }));
-  }
-  result(input: z.infer<typeof cloudResult>, run: number, attempt: number) {
-    const v = this.get(input.id);
-    if (v.head !== input.head || v.main !== input.main) throw stale();
-    const sent = input.stage === 'sent';
-    if (
-      v.revision === input.revision + 1 &&
-      (sent
-        ? v.state === 'testing' && v.testPR === input.number
-        : v.state === 'proposed' && v.number === input.number && v.run === run && v.attempt === attempt)
-    )
-      return;
-    if (v.revision !== input.revision) throw stale();
-    if (
-      sent &&
-      v.state === 'testing' &&
-      !v.testPR &&
-      !input.test &&
-      !input.releaseRun &&
-      !input.releaseAttempt &&
-      !input.digest
-    )
-      this.transition(v, { testPR: input.number }, 'GitHub Actions', '已创建送测 PR');
-    else if (
-      !sent &&
-      v.state === 'accepted' &&
-      v.test === input.test &&
-      v.digest === input.digest &&
-      v.releaseRun === input.releaseRun &&
-      v.releaseAttempt === input.releaseAttempt
-    )
-      this.transition(
-        v,
-        { state: 'proposed', number: input.number, run, attempt },
-        'GitHub Actions',
-        '原分支已通过隔离验证并提案',
-      );
-    else throw stale();
   }
 }

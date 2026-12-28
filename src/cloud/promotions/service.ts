@@ -7,10 +7,9 @@ import { TaskError } from '../../dev/store.js';
 import { adminSession, browserMutationOrigin } from '../admin-auth.js';
 import type { FeishuLoginConfig } from '../feishu-login.js';
 import { configured, ownerToken, requireOwner } from './auth.js';
-import { Versions, type Scope, type Key, type acceptTest } from './versions.js';
-import { dashboard, refSha, freezeRefs, testedPR, mergePull, reader, selection, verifyCandidate, verifyOwner, type Selection } from './github.js';
+import { Versions, type Scope, type Key } from './versions.js';
+import { dashboard, refSha, mergePull, reader, selection, verifyCandidate, verifyOwner, type Selection } from './github.js';
 
-export const requestSchema = selection.extend({ note: z.string().trim().max(240) });
 export const mergeSchema = selection.extend({ confirmation: z.string().regex(/^[a-zA-Z0-9_-]{43}$/) });
 export const releaseEnabled = (settings?: FeishuLoginConfig) => settings?.environment === 'test';
 export function teamMember(request: Request, settings?: FeishuLoginConfig) {
@@ -29,7 +28,7 @@ type Board = Awaited<ReturnType<typeof dashboard>>;
 export class Promotions {
   private db: DatabaseSync;
   readonly versions: Versions;
-  private publicRead = new Map<string, { until:number; version:string; value:Promise<Board> }>();
+  private publicRead = new Map<string, { until:number; value:Promise<Board> }>();
   private confirmations = new WeakMap<Member['session'], { key: string; proof: string; expires: number }>();
   private merging = new Set<number>();
 
@@ -50,16 +49,14 @@ export class Promotions {
   private record(m: Member, action: string, item: Selection, note = '') {
     this.db.prepare(`INSERT INTO promotion_events (tenant,actor,name,kind,pr,head,base,test,note,at)
       VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
-      .run(m.tenant, m.actor, m.name, action, item.number, item.head, item.main, item.test, note, Date.now());
+      .run(m.tenant, m.actor, m.name, action, item.number, item.head, item.main, '', note, Date.now());
   }
   private async snapshot(m: Member) {
     const token = ownerToken(m.session);
-    const versions=this.versions.forTeam(m.tenant);
-    if (token) return dashboard(reader(token),versions);
-    const version=versions.map(v=>v.id+'/'+v.revision).join(',');
+    if (token) return dashboard(reader(token));
     let current=this.publicRead.get(m.tenant);
-    if (!current || current.until<Date.now() || current.version!==version) {
-      current={until:Date.now()+60_000,version,value:dashboard(reader(),versions)};
+    if (!current || current.until<Date.now()) {
+      current={until:Date.now()+60_000,value:dashboard(reader())};
       this.publicRead.set(m.tenant,current);
     }
     try { return await current.value; }
@@ -67,7 +64,7 @@ export class Promotions {
   }
   async binding(m:Member,id:string,key:string) {
     const v=this.versions.get(id),t=v.tasks.find(t=>t.key===key);
-    if(v.tenant!==m.tenant || v.state!=='draft' || !t)throw new TaskError(409,'请选择当前版本中的开发任务。');
+    if(v.tenant!==m.tenant || ['merged','archived'].includes(v.state) || !t)throw new TaskError(409,'请选择当前版本中的开发任务。');
     const revision=await refSha(reader(ownerToken(m.session)),v.ref);
     this.versions.current(m.tenant,v);
     return {id:v.id,task:key,branch:v.ref,revision,needs:t.needs,acceptance:t.acceptance};
@@ -75,32 +72,9 @@ export class Promotions {
   async createVersion(m:Member,input:Scope) {
     return this.versions.create(m,input,await refSha(reader(ownerToken(m.session)),'main'));
   }
-  async freeze(m:Member,k:Key) {
-    const v=this.versions.current(m.tenant,k);
-    if(v.state!=='draft') throw new TaskError(409,'请先打开版本草稿。');
-    const refs=await freezeRefs(reader(ownerToken(m.session)),v.ref);
-    return this.versions.transition(v,{...refs,state:'testing'},m.name,'冻结提交并送测');
-  }
-  async preview(m:Member,input:Key & {testPR:number}) {
-    const v=this.versions.current(m.tenant,input);
-    if(v.state!=='testing')throw new TaskError(409,'请选择已冻结的版本。');
-    const result=await testedPR(reader(ownerToken(m.session)),v,input.testPR);
-    if(!result.release)throw new TaskError(409,'等待该提交的测试部署及公网验收。');
-    return {head:v.head,main:v.main,...result};
-  }
   history(m:Member) {
     return {versionEvents:this.versions.history(m.tenant),events:this.db.prepare(
       'SELECT kind,pr,head,base,test,note,name,at FROM promotion_events WHERE tenant=? ORDER BY id DESC LIMIT 80').all(m.tenant)};
-  }
-  async accept(m:Member,input:z.infer<typeof acceptTest>) {
-    const v=this.versions.current(m.tenant,input);
-    if(v.state!=='testing' || v.head!==input.head || v.main!==input.main ||
-       (v.testPR && v.testPR!==input.testPR))
-      throw new TaskError(409,'请核对冻结提交和送测 PR。');
-    const {test,release}=await testedPR(reader(ownerToken(m.session)),v,input.testPR);
-    if(test!==input.test || !release) throw new TaskError(409,'请等待该测试提交完成部署和公网验收，并核对实际业务效果。');
-    return this.versions.transition(v,{state:'accepted',test,testPR:input.testPR,releaseRun:release.run,
-      releaseAttempt:release.attempt,digest:release.digest},m.name,'确认全部业务验收项');
   }
   async board(m: Member) {
     const events = this.db.prepare(`SELECT kind,pr,head,base,test,note,name,at,actor=? AS mine
@@ -111,18 +85,10 @@ export class Promotions {
       return { ...viewer, problem: error instanceof TaskError ? error.message : 'GitHub 信息不完整，请稍后刷新。' };
     }
   }
-  async submit(m: Member, input: z.infer<typeof requestSchema>) {
-    const current = await this.snapshot(m);
-    if (!current.proposals.some(p=>p.number===input.number && p.head===input.head && p.main===input.main && p.test===input.test)) {
-      throw new TaskError(409, '版本已更新，请刷新后选择当前候选。');
-    }
-    this.record(m, 'requested', input, input.note);
-  }
-
   private async inspect(m: Member, item: Selection) {
     const token = requireOwner(m.session);
     await verifyOwner(token);
-    const candidate = await verifyCandidate(reader(token), item, this.versions.forTeam(m.tenant));
+    const candidate = await verifyCandidate(reader(token), item);
     // Recheck the actual session after the network operations.
     if (token !== requireOwner(m.session)) throw new TaskError(403, '请重新验证 GitHub 账号。');
     return { token, proof: JSON.stringify(candidate) };
@@ -163,17 +129,12 @@ export class Promotions {
       if (saved.proof !== proof || saved.expires < Date.now() || token !== requireOwner(m.session)) {
         throw new TaskError(409, '合并条件已变化，请重新核对。');
       }
-      const candidate=JSON.parse(proof) as {version?:string; revision?:number};
-      const version=candidate.version && candidate.revision ? this.versions.current(m.tenant,{id:candidate.version,revision:candidate.revision}) : undefined;
-      if(version)this.versions.claimMerge(version);
       this.record(m, 'confirmed', input);
       try {
         const sha = await mergePull(token, input);
         this.record(m, 'merged', input, sha);
-        if(version) this.versions.transition(version,{state:'merged'},m.name,'本人合入 main');
         return { sha };
       } catch (error) {
-        if(version && error instanceof TaskError && error.status===409)this.versions.releaseClaim(version.id);
         this.record(m, error instanceof TaskError && error.status === 409 ? 'rejected' : 'unknown', input);
         throw error;
       } finally { this.publicRead.delete(m.tenant); }
