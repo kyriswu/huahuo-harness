@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { adminHtml } from '../src/cloud/admin.js';
 import { automationIdentity } from '../src/cloud/promotions/automation.js';
 import { Versions, scope } from '../src/cloud/promotions/versions.js';
 import { contextFor } from '../src/dev/contracts.js';
@@ -176,4 +177,14 @@ test('GitHub identity is restricted to this repository, workflow, revision and w
     { runner_environment: 'self-hosted' },
   ])
     await assert.rejects(auth(change));
+});
+
+test('all workspace destinations are in the global sidebar on the App testing overview', () => {
+  const nav = adminHtml.match(/<header class="app-header">[\s\S]*?<nav id="platform-menu"[^>]*>([\s\S]*?)<\/nav>/)?.[1];
+  assert.ok(nav);
+  for (const hash of ['overview', 'batches', 'analysis', 'versions', 'dev', 'releases/versions', 'releases/merges', 'releases/history']) {
+    assert.equal(nav.split('href="#' + hash + '"').length, 2, hash);
+  }
+  assert.ok(!adminHtml.includes('<nav class="app-tabs"') && !adminHtml.includes('<nav class="rel-navigation"'));
+  assert.match(adminHtml, /aria-controls="platform-menu"/);
 });

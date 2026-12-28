@@ -12,7 +12,7 @@ test Environment 限制为 main，并通过 Secrets 保存 ALIYUN_ACCESS_KEY_ID 
 
 ## huahuo-server 版本发布
 
-在测试 Harness 的「发布管理」左侧选择页面。
+登录测试 Harness 后，从全局左侧菜单的「发布管理」直接打开以下页面。窄屏从页首「菜单」进入。
 
 | 页面 | 团队操作 |
 | --- | --- |

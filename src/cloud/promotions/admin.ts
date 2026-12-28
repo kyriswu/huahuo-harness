@@ -1,12 +1,9 @@
 export const releasePanel = String.raw`
 <section id="releases" data-view-panel aria-labelledby="page-title" hidden>
-  <nav class="rel-navigation" aria-label="发布管理">
-    <a href="#releases/versions">版本管理</a><a href="#releases/merges">主线合并</a><a href="#releases/history">操作记录</a>
-  </nav>
   <div class="rel-workspace">
   <div class="panel">
     <div class="panel-heading">
-      <div><h2 id="rel-title">版本管理</h2><p class="rel-muted" id="rel-check"></p></div>
+      <p class="rel-muted" id="rel-check"></p>
       <div class="rel-actions"><span class="tag good" id="rel-owner" hidden>GitHub Owner</span>
         <button type="button" class="button" id="rel-connect" hidden>验证 Owner 身份</button>
         <button type="button" class="button" id="rel-refresh">刷新</button></div>
@@ -30,18 +27,14 @@ export const releasePanel = String.raw`
 </section>`;
 
 export const releaseStyles = String.raw`
-  .app-tabs { flex-wrap:wrap; row-gap:0; }
-  #releases { display:grid;grid-template-columns:minmax(116px,170px) minmax(0,1fr);align-items:start;gap:18px;min-width:0 }
+  #releases { min-width:0 }
   #releases[hidden],#releases [hidden] {display:none!important}
-  .rel-navigation {display:grid;gap:4px;padding:8px;background:var(--recessed);border-radius:var(--radius)}
-  #releases .rel-navigation a {padding:10px 12px;text-decoration:none;color:var(--secondary)}
-  #releases .rel-navigation a[aria-current="page"] {background:var(--surface,white);color:var(--accent-deep);font-weight:650}
   .rel-workspace,#rel-versions,.rel-form {display:grid;gap:14px;min-width:0}
   .rel-form label {display:grid;gap:4px}
   .rel-form input,.rel-form select,.rel-form textarea {width:100%;padding:7px}
   .rel-task {display:grid;grid-template-columns:1fr 2fr 1fr 6em auto;gap:8px;align-items:end}
+  @media(max-width:760px){.rel-task{grid-template-columns:1fr 1fr}}
   #rel-versions p,#rel-versions li {white-space:pre-wrap;overflow-wrap:anywhere}
-  @media(max-width:760px){#releases {grid-template-columns:1fr}.rel-navigation{display:flex;overflow:auto}.rel-task{grid-template-columns:1fr 1fr}}
   #releases .panel-heading, .rel-actions, .rel-line, .rel-entry { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
   #releases .panel-heading, .rel-entry { justify-content:space-between; }
   #releases .rel-muted { color:var(--muted); font-size:13px; }
@@ -309,11 +302,6 @@ export const releaseScript = String.raw`
     }
     async function show(message) {
       const tab=location.hash.split('/')[1] || 'versions';
-      const pages={versions:'版本管理',merges:'主线合并',history:'操作记录'};
-      el('title').textContent=pages[tab] || pages.versions;
-      for(const a of document.querySelectorAll('.rel-navigation a')){
-        if(a.hash==='#releases/'+tab)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
-      }
       el('versions').hidden=tab!=='versions';el('history').hidden=tab!=='history';el('candidates').hidden=tab!=='merges';
       el('summary').hidden=tab!=='merges';
       clear();

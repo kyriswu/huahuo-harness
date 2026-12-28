@@ -114,26 +114,26 @@ ${flowStyles}
     h3 { font-size: 14px; font-weight: 600; }
     #workbench { display: grid; grid-template-columns: clamp(170px, 13.5vw, 216px) minmax(0,1fr); min-height: 100dvh; }
     .app-header { border-inline-end: 1px solid var(--border); background: #f3f1ee; }
-    .app-bar { position: sticky; top: 0; display: flex; flex-direction: column; min-height: 100dvh; padding: 22px 14px 14px; gap: 28px; }
+    .app-bar { position: sticky; top: 0; display: flex; flex-direction: column; height: 100dvh; padding: 22px 14px 14px; gap: 24px; }
     .brand { display: inline-flex; align-items: center; gap: 12px; color: inherit; text-decoration: none; flex: none; }
     .brand img { display: block; width: 36px; height: 36px; border-radius: 9px; }
     .brand { padding-inline: 6px; }
     .brand-name { font-size: 18px; font-weight: 650; line-height: 1.25; white-space: nowrap; }
     .brand-name small { display: block; color: var(--muted); font-size: 12px; font-weight: 450; }
-    .app-nav { display: grid; gap: 7px; }
-    .app-nav small { padding-inline: 10px; color: var(--muted); }
-    .app-nav a { display: flex; align-items: center; gap: 10px; padding: 8px 12px; color: var(--accent-deep); background: #f3e4dc; border-radius: 8px; font-weight: 600; text-decoration: none; }
-    .phone-glyph { width: 11px; height: 17px; border: 1.5px solid currentColor; border-radius: 3px; }
+    .app-nav { display: grid; align-content: start; gap: 18px; min-height: 0; overflow-y: auto; padding: 3px; margin: -3px; }
+    .nav-section { display: grid; gap: 2px; }
+    .nav-section:not(:has(a:not([hidden]))) { display: none; }
+    .nav-section small { padding: 0 12px 3px; color: var(--muted); font-size: 12px; }
+    .app-nav a { display: block; padding: 8px 12px; color: var(--secondary); border-radius: 8px; text-decoration: none; }
+    .app-nav a:hover { color: var(--ink); background: var(--line); }
+    .app-nav a[aria-current="page"] { color: var(--accent-deep); background: #f3e4dc; font-weight: 650; }
+    .menu-toggle { display: none; }
     .workspace-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; font-size: 12px; color: var(--muted); }
     .workspace-bar .toolbar { gap: 6px; }
     .workspace-bar .icon-button { border: 0; background: transparent; color: var(--secondary); border-radius: 6px; padding: 0 8px; min-height: 32px; font-size: 20px; cursor: pointer; }
     .workspace-bar .icon-button:hover { background: var(--line); }
     ${devStyles}
-    .app-tabs { display: flex; gap: 20px; border-bottom: 1px solid var(--border); margin-bottom: 16px; }
     ${releaseStyles}
-    .app-tabs a { padding: 8px 4px; color: var(--secondary); text-decoration: none; border-bottom: 3px solid transparent; }
-    .app-tabs a:hover, .app-tabs a[aria-current] { color: var(--ink); }
-    .app-tabs a[aria-current] { font-weight: 650; border-color: var(--accent); }
     main { width: 100%; max-width: 1600px; margin-inline: auto; min-width: 0; padding: 16px 24px 48px; }
     .page-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px 24px; margin-bottom: 24px; }
     .page-heading h1:focus { outline: none; }
@@ -567,20 +567,22 @@ ${flowStyles}
     .batch-family { margin-block: 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
     #regression-fields { padding: 0; border: 0; min-width: 0; }
     @media (max-width: 640px) { .page-toolbar .stamp { display: none; } }
-    #workbench .page-heading { margin-bottom: 8px; }
+    #workbench .page-heading { margin-bottom: 20px; }
     #workbench .fleet-head { flex-wrap: wrap; gap: 6px 12px; padding: 12px 16px; }
     #workbench .fleet-history .fleet-counts { grid-template-columns: repeat(2,minmax(0,1fr)); }
     @media (max-width: 1000px) {
       #workbench { grid-template-columns: minmax(0,1fr); }
       .app-header { border: 0; border-bottom: 1px solid var(--border); }
-      .app-bar { position: static; flex-direction: row; justify-content: space-between; align-items: center; min-height: 54px; gap: 8px; padding: 6px 16px; }
-      .app-nav { display: none; }
-      .account-controls { margin: 0; padding: 0; border: 0; }
+      .app-bar { position: static; display: grid; grid-template-columns: minmax(0,1fr) auto auto; grid-template-areas: "brand menu account" "nav nav nav"; align-items: center; height: auto; min-height: 54px; padding: 6px 16px; gap: 0 10px; }
+      .app-bar .brand { grid-area: brand; }
+      .menu-toggle { grid-area: menu; display: inline-flex; align-items: center; min-height: 40px; padding: 0 10px; background: transparent; border: 1px solid var(--border); border-radius: var(--control-radius); color: var(--ink); cursor: pointer; }
+      .app-nav { grid-area: nav; display: none; }
+      .menu-toggle[aria-expanded="true"] + .app-nav { display: grid; max-height: 66dvh; overflow-y: auto; margin: 6px 0 2px; padding: 8px 2px; border-top: 1px solid var(--border); }
+      .account-controls { grid-area: account; margin: 0; padding: 0; border: 0; }
     }
     @media (max-width: 760px) {
       .fleet-ratios > div:nth-child(odd) { border: 0; padding-inline-start: 0; }
       #workbench .page-toolbar { width: auto; }
-      .app-tabs { gap: 14px; }
     }
   </style>
 </head>
@@ -613,12 +615,31 @@ ${flowStyles}
   <header class="app-header">
     <div class="app-bar">
       <a class="brand" href="#overview" aria-label="花火Harness 首页"><img width="36" height="36" alt="" src="${brandLogo}"><span class="brand-name">花火平台<small>Harness</small></span></a>
-      <nav class="app-nav" aria-label="平台导航"><small>自动化测试</small><a href="#overview"><span class="phone-glyph" aria-hidden="true"></span>App 测试</a></nav>
+      <button type="button" id="platform-menu-toggle" class="menu-toggle" aria-expanded="false" aria-controls="platform-menu">菜单</button>
+      <nav id="platform-menu" class="app-nav" aria-label="平台导航">
+        <div class="nav-section" role="group" aria-labelledby="nav-tests">
+          <small id="nav-tests">App 测试</small>
+          <a href="#overview">运行总览</a>
+          <a href="#batches">批次与报告</a>
+          <a href="#analysis">设备分析</a>
+          <a id="apk-library-open" href="#versions" hidden>App 版本库</a>
+        </div>
+        <div class="nav-section" role="group" aria-labelledby="nav-dev">
+          <small id="nav-dev">研发协作</small>
+          <a id="dev-open" href="#dev" hidden>研发任务</a>
+        </div>
+        <div id="releases-open" class="nav-section" role="group" aria-labelledby="nav-releases" hidden>
+          <small id="nav-releases">发布管理</small>
+          <a href="#releases/versions">版本管理</a>
+          <a href="#releases/merges">主线合并</a>
+          <a href="#releases/history">操作记录</a>
+        </div>
+      </nav>
       <div class="account-controls"><span id="signed-in-name"></span><button id="disconnect" type="button">退出登录</button></div>
     </div>
   </header>
   <main>
-    <div class="workspace-bar"><span>花火平台　/　App 测试</span>
+    <div class="workspace-bar"><span>花火平台　/　<span id="workspace-section">App 测试</span></span>
       <div class="toolbar"><span id="refresh-time" class="stamp" hidden></span>
         <button id="refresh" class="icon-button" type="button" aria-label="刷新后台数据" title="刷新" disabled>↻</button></div>
     </div>
@@ -629,7 +650,6 @@ ${flowStyles}
         <button id="new-run-link" class="button primary" type="button" aria-haspopup="dialog" hidden><span aria-hidden="true">＋&nbsp;</span>发起测试</button>
       </div>
     </div>
-    <nav class="app-tabs" aria-label="App 测试导航"><a href="#overview">运行总览</a><a href="#batches">批次与报告</a><a id="apk-library-open" href="#versions" hidden>版本库</a><a id="dev-open" href="#dev" hidden>研发任务</a><a id="releases-open" href="#releases" hidden>发布管理</a></nav>
     ${releasePanel}
     ${devPanel}
     <p id="access-note" class="notice" role="status" hidden></p>
@@ -971,7 +991,27 @@ ${buildVersionFields('batch')}
 
     ${devScript}
     ${releaseScript}
-    const pageTitles = { releases: '发布管理', dev: '研发任务', overview: 'App 自动化测试', batches: '批次与报告', versions: '版本库', analysis: '设备分析', handoff: '人工确认' };
+    const pageTitles = { releases: '发布管理', dev: '研发任务', overview: 'App 自动化测试', batches: '批次与报告', versions: 'App 版本库', analysis: '设备分析', handoff: '人工确认' };
+    const releasePages = { 'releases/versions': '版本管理', 'releases/merges': '主线合并', 'releases/history': '操作记录' };
+    const platformMenu = byId('platform-menu');
+    const menuToggle = byId('platform-menu-toggle');
+    function closePlatformMenu() {
+      menuToggle.setAttribute('aria-expanded', 'false');
+    }
+    menuToggle.addEventListener('click', () => {
+      menuToggle.setAttribute('aria-expanded', String(menuToggle.getAttribute('aria-expanded') !== 'true'));
+    });
+    platformMenu.addEventListener('click', event => {
+      const link = event.target.closest('a');
+      if (!link) return;
+      closePlatformMenu();
+      if (location.hash === link.hash) byId('page-title').focus({ preventScroll: true });
+    });
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || menuToggle.getAttribute('aria-expanded') !== 'true') return;
+      closePlatformMenu();
+      menuToggle.focus();
+    });
     const fleetFilter = { platform: '', attention: false };
     const reviewUpdates = new Map();
     const runnerExpansion = new Map();
@@ -1010,8 +1050,18 @@ ${buildVersionFields('batch')}
     function showPage(moveFocus = false) {
       if (byId('workbench').hidden) return;
       let key = location.hash.slice(1);
-      if (['releases/versions','releases/merges','releases/history'].includes(key)) key='releases';
-      if (key === 'releases' && byId('releases-open').hidden) key = 'overview';
+      closePlatformMenu();
+      if (key === 'releases' || key.startsWith('releases/')) {
+        if (byId('releases-open').hidden) key = 'overview';
+        else if (!Object.hasOwn(releasePages, key)) key = 'releases/versions';
+        if (location.hash !== '#' + key) history.replaceState(null, '', location.pathname + location.search + '#' + key);
+      }
+      const releaseRoute = Object.hasOwn(releasePages, key) ? key : null;
+      if (releaseRoute) key = 'releases';
+      if ((key === 'dev' || key.startsWith('dev/')) && byId('dev-open').hidden) {
+        key = 'overview';
+        history.replaceState(null, '', location.pathname + location.search + '#overview');
+      }
       if (key === 'versions' && desktopNode) { key = 'overview'; history.replaceState(null, '', location.pathname + location.search + '#overview'); }
       if (key === 'runs' || (key === 'handoff' && !handoffs.link)) {
         key = handoffs.link ? 'handoff' : 'overview';
@@ -1025,10 +1075,12 @@ ${buildVersionFields('batch')}
       if (legacyChat || key === 'devices') history.replaceState(null, '', location.pathname + location.search + '#overview');
       for (const panel of document.querySelectorAll('[data-view-panel]')) panel.hidden = panel.id !== current;
       byId('back-overview').hidden = !['analysis', 'handoff'].includes(current);
-      for (const link of document.querySelectorAll('.app-tabs a')) {
-        const tab = match ? 'batches' : current === 'analysis' ? 'overview' : current;
-        if (link.hash === '#' + tab) link.setAttribute('aria-current', 'page');
-        else link.removeAttribute('aria-current');
+      const navKey = releaseRoute || (match ? 'batches' : current === 'handoff' ? 'overview' : current);
+      for (const link of platformMenu.querySelectorAll('a')) {
+        if (link.hash === '#' + navKey) {
+          link.setAttribute('aria-current', 'page');
+          byId('workspace-section').textContent = link.closest('.nav-section').querySelector('small').textContent;
+        } else link.removeAttribute('aria-current');
       }
       if (current === 'releases') void releaseView.show();
       else releaseView.clear();
@@ -1038,10 +1090,10 @@ ${buildVersionFields('batch')}
       if (current === 'batches') void refreshBatchList();
       if (current === 'handoff') void refreshObservations();
       byId('apk-library-open').hidden = !state.authenticated || Boolean(desktopNode);
-      byId('new-run-link').hidden = !state.authenticated || Boolean(desktopNode);
+      byId('new-run-link').hidden = !state.authenticated || Boolean(desktopNode) || ['dev','releases'].includes(current);
       if (current === 'overview') void refreshFilteredNode();
       const heading = byId('page-title');
-      heading.textContent = match ? (match[2] ? '测试报告' : '批次详情') : pageTitles[current];
+      heading.textContent = match ? (match[2] ? '测试报告' : '批次详情') : releaseRoute ? releasePages[releaseRoute] : pageTitles[current];
       document.title = heading.textContent + ' · 花火Harness';
       activeBatchPage = match ? { id: match[1], report: Boolean(match[2]) } : null;
       if (match) void loadBatchPage(true);
