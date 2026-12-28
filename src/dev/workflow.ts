@@ -2,7 +2,7 @@ import { Mastra } from '@mastra/core/mastra';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 import { agentStorage } from '../cloud/agent-runtime.js';
-import { taskId, type DevTask, type TaskInput } from './contracts.js';
+import { taskId, type DevTask, type TaskInput, type VersionBinding } from './contracts.js';
 import { DevStore, TaskError } from './store.js';
 
 const input = z.object({ id: taskId, owner: z.string() });
@@ -28,6 +28,7 @@ export function createDevTasks(store: DevStore, storage = agentStorage) {
     execute: async ({ inputData }) => {
       const task = store.get(inputData.owner, inputData.id);
       const plan = [
+        ...(task.context.version ? ['从 '+task.context.version.branch+' 分出任务 '+task.context.version.task+'，PR 合回 '+task.context.version.branch] : []),
         ...task.context.projects.map(project => '核对 ' + project.id + ' 的版本和 ' + project.instructions.join('、')),
         '模拟检查 ' + task.context.projects.flatMap(project => project.checks).join('、'),
         '生成模拟报告，列出待实际验证的条件',
@@ -65,8 +66,8 @@ export function createDevTasks(store: DevStore, storage = agentStorage) {
 
   return {
     store,
-    async create(owner: string, data: TaskInput, source?: string) {
-      const { task, inserted } = store.create(owner, data, source);
+    async create(owner: string, data: TaskInput, source?: string,binding?:VersionBinding) {
+      const { task, inserted } = store.create(owner, data, source,binding);
       if (!inserted) return task;
       const { id } = task;
       try {

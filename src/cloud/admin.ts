@@ -1010,6 +1010,7 @@ ${buildVersionFields('batch')}
     function showPage(moveFocus = false) {
       if (byId('workbench').hidden) return;
       let key = location.hash.slice(1);
+      if (['releases/versions','releases/merges','releases/history'].includes(key)) key='releases';
       if (key === 'releases' && byId('releases-open').hidden) key = 'overview';
       if (key === 'versions' && desktopNode) { key = 'overview'; history.replaceState(null, '', location.pathname + location.search + '#overview'); }
       if (key === 'runs' || (key === 'handoff' && !handoffs.link)) {

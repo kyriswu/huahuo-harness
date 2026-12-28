@@ -79,7 +79,7 @@ export function callbackPage() {
   return new Response(`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>验证仓库 Owner · 花火 Harness</title><p role="status">正在核对 GitHub 身份…</p>
-    <a href="/admin#releases">返回发布管理</a>
+    <a href="/admin#releases/merges">返回发布管理</a>
     <script nonce="${nonce}">
       const params = new URLSearchParams(location.search);
       history.replaceState(null, '', location.pathname);
@@ -88,7 +88,7 @@ export function callbackPage() {
         const result = await fetch('${apiPrefix}/promotions/connect', { method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({code: params.get('code'), state: params.get('state')}) });
-        if (result.ok) { location.replace('/admin#releases'); return '验证成功。'; }
+        if (result.ok) { location.replace('/admin#releases/merges'); return '验证成功。'; }
         if (result.status === 401) return '请先登录 Harness，再重新验证 GitHub。';
         return (await result.json()).error || '验证失败，请返回重试。';
       }

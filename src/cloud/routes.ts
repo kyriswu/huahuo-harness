@@ -24,8 +24,10 @@ import {
 } from './feishu-handoff.js';
 import { feishuHandoffAppConfigFromEnv, feishuHandoffDirectConfigFromEnv, notifyFeishuAppHandoff } from './feishu-handoff-app.js';
 import { devEnabled, devId, devOwner, devSchemas, devTasks, projectOptions } from '../dev/routes.js';
+import { automationIdentity } from './promotions/automation.js';
+import { acceptTest, cloudResult, editScope, scope, versionKey } from './promotions/versions.js';
 import { selection } from './promotions/github.js';
-import { authorize, callbackPage, codeSchema, connect, revoke } from './promotions/auth.js';
+import { authorize, callbackPage, codeSchema, connect, ownerToken, revoke } from './promotions/auth.js';
 import { Promotions, mergeSchema, releaseEnabled, requestSchema, teamMember } from './promotions/service.js';
 import { readDiagnosticTask } from '../dev/diagnostics.js';
 import { TaskError } from '../dev/store.js';
@@ -600,6 +602,37 @@ export const harnessRoutes = [
     method: 'GET', requiresAuth: false,
     handler: () => releaseEnabled(loginSettings()) ? callbackPage() : json({ error: 'Not found' }, 404),
   }),
+  ...(['GET','POST'] as const).map(method=>registerApiRoute(apiPrefix+'/promotions/automation',{
+    method,requiresAuth:false,async handler(c) {
+      if(!releaseEnabled(loginSettings()))return json({error:'Not found'},404);
+      try {
+        const request=c.req.raw, identity=await automationIdentity(request,method==='POST');
+        if(method==='GET')return json({versions:releaseDesk().versions.queue().filter(v=>v.main===identity.main)});
+        const input=cloudResult.parse(await readJson(request,4096));
+        if(input.main!==identity.main)throw new TaskError(409,'工作流基准已变化。');
+        releaseDesk().versions.result(input,identity.run,identity.attempt);
+        return json({recorded:true});
+      } catch(e) { return errorResponse(e); }
+    },
+  })),
+  get('/promotions/versions',(_,request)=>{
+    const m=member(request);
+    return json({owner:Boolean(ownerToken(m.session)),versions:releaseDesk().versions.publicList(m.tenant)});
+  }),
+  get('/promotions/history',(_,request)=>json(releaseDesk().history(member(request)))),
+  post('/promotions/versions/preview','operator',versionKey.extend({testPR:z.number().int().positive()}),async (input,_,request)=>
+    json(await releaseDesk().preview(member(request),input)),1024),
+  post('/promotions/versions','operator',scope,async (input,_,request)=>json(await releaseDesk().createVersion(member(request),input),201),65536),
+  post('/promotions/versions/edit','operator',editScope,(input,_,request)=>json(releaseDesk().versions.reset(member(request),input,input.scope)),65536),
+  post('/promotions/versions/freeze','operator',versionKey,async (input,_,request)=>json(await releaseDesk().freeze(member(request),input)),512),
+  post('/promotions/versions/accept','operator',acceptTest,async (input,_,request)=>json(await releaseDesk().accept(member(request),input)),1024),
+  post('/promotions/versions/reconcile','operator',versionKey,async (input,_,request)=>json(await releaseDesk().reconcile(member(request),input)),512),
+  post('/promotions/versions/reopen','operator',versionKey,(input,_,request)=>json(releaseDesk().versions.reset(member(request),input)),512),
+  post('/promotions/versions/archive','operator',versionKey,(input,_,request)=>{
+    const m=member(request),v=releaseDesk().versions.current(m.tenant,input);
+    if(v.state!=='draft')throw new TaskError(409,'请先退回草稿。');
+    return json(releaseDesk().versions.transition(v,{state:'archived'},m.name,'归档版本'));
+  },512),
   get('/promotions', async (_, request) => {
     const user = member(request);
     return json(await releaseDesk().board(user));
@@ -651,11 +684,17 @@ export const harnessRoutes = [
   }),
   get('/dev/tasks', (_, request) => {
     const owner = devOwner(request);
-    return json({ tasks: tasks().store.list(owner), projects: projectOptions });
+    const versions=releaseEnabled(loginSettings()) && adminSession(request)?.subject
+      ? releaseDesk().versions.publicList(member(request).tenant).filter(v=>v.state==='draft') : [];
+    return json({ tasks: tasks().store.list(owner), projects: projectOptions, versions });
   }),
   get('/dev/tasks/:id', (id, request) => json({ task: tasks().store.get(devOwner(request), devId(id)) })),
-  post('/dev/tasks', 'operator', devSchemas.create, async (input, _, request) =>
-    json({ task: await tasks().create(devOwner(request), input) }, 201), 32_768),
+  post('/dev/tasks', 'operator', devSchemas.create, async ({binding,...input}, _, request) => {
+    const owner=devOwner(request);
+    if(binding && !input.repositories.includes('server'))throw new TaskError(400,'版本任务需关联 Server 项目。');
+    const current=binding && await releaseDesk().binding(member(request),binding.id,binding.task);
+    return json({task:await tasks().create(owner,input,undefined,current)},201);
+  },32_768),
   post('/dev/tasks/:id/approve', 'operator', devSchemas.action, async (_, id, request) =>
     json({ task: await tasks().approve(devOwner(request), devId(id)) }), 256),
   post('/dev/tasks/:id/cancel', 'operator', devSchemas.action, async (_, id, request) =>

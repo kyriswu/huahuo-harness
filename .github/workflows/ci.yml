@@ -42,7 +42,7 @@ jobs:
       - name: Verify development tasks
         run: node --import tsx --test test/dev-*.test.ts
       - name: Verify Server promotion permissions
-        run: node --import tsx --test test/server-promotions.test.ts
+        run: node --import tsx --test test/server-promotions.test.ts test/server-versions.test.ts
       - name: Full cloud verification
         if: github.event_name == 'workflow_dispatch' && inputs.full_tests
         run: npm test && npm run build

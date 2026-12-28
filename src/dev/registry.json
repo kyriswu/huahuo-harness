@@ -32,8 +32,8 @@
       "id": "huahuo-server",
       "alias": "server",
       "repository": "kyriswu/huahuo-server",
-      "referenceBranch": "test",
-      "revision": "023da9c7b96e05691851ec2bc3252c0fc0e2d9fd",
+      "referenceBranch": "main",
+      "revision": "f3aedf86e8a2cb4a23dcebf60cbe79094f1f387a",
       "runtime": "node",
       "instructions": [
         "AGENTS.md"

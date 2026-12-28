@@ -49,11 +49,16 @@ export const diagnosticInput = taskInput.extend({
 });
 export const taskId = z.uuid();
 export const ownerId = (subject: string) => createHash('sha256').update(subject).digest('hex');
-export function contextFor(input: TaskInput) {
+export interface VersionBinding { id:string; task:string; branch:string; revision:string; acceptance:string; needs:string[] }
+export function contextFor(input: TaskInput,binding?:VersionBinding) {
   return {
     ...input,
     registryVersion: registry.version,
-    projects: input.repositories.map(alias => projects.get(alias)!),
+    ...(binding && { version:binding }),
+    projects: input.repositories.map(alias => {
+      const project=projects.get(alias)!;
+      return alias==='server' && binding ? {...project,referenceBranch:binding.branch,revision:binding.revision} : project;
+    }),
   };
 }
 export type TaskContext = ReturnType<typeof contextFor>;

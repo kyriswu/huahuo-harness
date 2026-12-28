@@ -10,6 +10,7 @@ export const devPanel = String.raw`
           <label>标题<input name="title" required maxlength="160"></label>
           <label>问题描述<textarea name="summary" required maxlength="2400"></textarea></label>
           <label>关联项目<select name="repositories" multiple required size="5"></select></label>
+          <label>Server 版本任务<select name="binding"><option value="">只读参考</option></select></label>
           <label>验收条件（每行一条）<textarea name="acceptance" required maxlength="1920"></textarea></label>
           <button type="submit">创建任务</button>
         </form>
@@ -49,7 +50,7 @@ export const devScript = String.raw`
     detail.replaceChildren();
     notice.textContent = '正在读取任务…';
     try {
-      const { tasks, projects } = await api('/dev/tasks');
+      const { tasks, projects, versions=[] } = await api('/dev/tasks');
       if (version !== devVersion || !state.authenticated) return;
       byId('dev-list').replaceChildren(...tasks.map(item => {
         const link = devText('a', item.title + ' · ' + devLabels[item.status]);
@@ -61,6 +62,9 @@ export const devScript = String.raw`
       if (!select.options.length) {
         for (const project of projects) select.add(new Option(project.id, project.alias));
       }
+      const bindings=devForm.elements.binding;
+      bindings.replaceChildren(new Option('只读参考',''));
+      for(const v of versions)for(const t of v.tasks)bindings.add(new Option(v.title+' / '+t.key,JSON.stringify({id:v.id,task:t.key})));
       notice.textContent = '';
       if (!id) {
         notice.textContent = tasks.length ? '选择一项研发任务查看详情。' : '暂无任务，可以从排障助手创建。';
@@ -74,6 +78,7 @@ export const devScript = String.raw`
         detail.append(devText('h3', title), devText('pre', lines.join('\n')));
       }
       section('参考版本', ctx.projects.map(p => p.id + ' · ' + p.revision));
+      if(ctx.version)section('版本任务',[ctx.version.task+' → '+ctx.version.branch,ctx.version.acceptance,...ctx.version.needs]);
       section('验收条件', ctx.acceptance);
       if (task.plan) section('执行计划', task.plan);
       if (task.report) section('报告', [task.report]);
@@ -107,6 +112,7 @@ export const devScript = String.raw`
     button.disabled = true;
     try {
       const { task } = await api('/dev/tasks', { body: {
+        ...(data.get('binding') && {binding:JSON.parse(data.get('binding'))}),
         title: data.get('title'), summary: data.get('summary'), repositories: data.getAll('repositories'),
         acceptance: data.get('acceptance').split(/\r?\n/).map(s => s.trim()).filter(Boolean),
       } });
