@@ -1,3 +1,4 @@
+import type {VersionBinding} from './contracts.js';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { contextFor, type DevTask, type Status, type TaskInput } from './contracts.js';
@@ -55,12 +56,12 @@ export class DevStore {
       .run(id, status, actor, Date.now());
   }
 
-  create(owner: string, input: TaskInput, source: string = randomUUID()) {
+  create(owner: string, input: TaskInput, source: string = randomUUID(),binding?:VersionBinding) {
     return this.transaction(() => {
       const id = randomUUID();
       const result = this.db.prepare(`INSERT INTO dev_tasks(id,owner,source,context,status,created_at)
         VALUES(?,?,?,?,'created',?) ON CONFLICT(owner,source) DO NOTHING`)
-        .run(id, owner, source, JSON.stringify(contextFor(input)), Date.now());
+        .run(id, owner, source, JSON.stringify(contextFor(input,binding)), Date.now());
       if (result.changes) {
         this.event(id, 'created', owner);
         return { task: this.get(owner, id), inserted: true };

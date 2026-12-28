@@ -1,8 +1,9 @@
 export const releasePanel = String.raw`
 <section id="releases" data-view-panel aria-labelledby="page-title" hidden>
+  <div class="rel-workspace">
   <div class="panel">
     <div class="panel-heading">
-      <div><h2>huahuo-server</h2><p class="rel-muted" id="rel-check"></p></div>
+      <p class="rel-muted" id="rel-check"></p>
       <div class="rel-actions"><span class="tag good" id="rel-owner" hidden>GitHub Owner</span>
         <button type="button" class="button" id="rel-connect" hidden>验证 Owner 身份</button>
         <button type="button" class="button" id="rel-refresh">刷新</button></div>
@@ -10,10 +11,12 @@ export const releasePanel = String.raw`
     <div class="rel-summary" id="rel-summary"></div>
   </div>
   <p id="rel-notice" role="status"></p>
+  <section id="rel-versions"></section>
   <div id="rel-candidates"></div>
-  <section class="panel"><div class="panel-heading"><h2>申请与合并记录</h2><span class="rel-muted">团队可见</span></div>
+  <section id="rel-history" class="panel"><div class="panel-heading"><h2>团队操作</h2><span class="rel-muted">团队可见</span></div>
     <div id="rel-events"></div>
   </section>
+  </div>
   <dialog id="rel-dialog" aria-labelledby="rel-dialog-title">
     <h2 id="rel-dialog-title"></h2><p id="rel-dialog-content"></p>
     <label id="rel-note">申请说明（可选）<textarea maxlength="240" rows="3" placeholder="补充验收结果或需要关注的变更"></textarea></label>
@@ -24,8 +27,14 @@ export const releasePanel = String.raw`
 </section>`;
 
 export const releaseStyles = String.raw`
-  .app-tabs { flex-wrap:wrap; row-gap:0; }
-  #releases { display:grid; gap:16px; min-width:0; }
+  #releases { min-width:0 }
+  #releases[hidden],#releases [hidden] {display:none!important}
+  .rel-workspace,#rel-versions,.rel-form {display:grid;gap:14px;min-width:0}
+  .rel-form label {display:grid;gap:4px}
+  .rel-form input,.rel-form select,.rel-form textarea {width:100%;padding:7px}
+  .rel-task {display:grid;grid-template-columns:1fr 2fr 1fr 6em auto;gap:8px;align-items:end}
+  @media(max-width:760px){.rel-task{grid-template-columns:1fr 1fr}}
+  #rel-versions p,#rel-versions li {white-space:pre-wrap;overflow-wrap:anywhere}
   #releases .panel-heading, .rel-actions, .rel-line, .rel-entry { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
   #releases .panel-heading, .rel-entry { justify-content:space-between; }
   #releases .rel-muted { color:var(--muted); font-size:13px; }
@@ -93,8 +102,8 @@ export const releaseScript = String.raw`
       const target = { number,head,main,test };
       el('dialog-title').textContent = merge ? '确认合并到 main' : '提交合并申请';
       el('dialog-content').textContent = (number ? '#' + number + '  ' : '') + item.title +
-        '\n' + (item.control ? '流程变更 ' : '测试版本 ') + short(item.control ? head : test) +
-        ' → main ' + short(main) + '\n' + (merge ? '只合并这次核对的提交。合并后将运行主线 CI，不部署正式环境。' :
+        '\n' + (item.control ? '流程变更 ' : '原分支 '+item.ref+' ') + short(head) +
+        ' → main ' + short(main) + '\n' + (merge ? '合并该提交后将运行主线 CI。' :
           number ? '申请会出现在团队记录中，由 Owner 核对并手动合并。' : '先登记当前版本，等待验收通过并生成对应 PR。');
       el('note').hidden = merge;
       note.value = '';
@@ -129,7 +138,7 @@ export const releaseScript = String.raw`
           ...(task.merge ? { confirmation:task.confirmation } : { note:note.value.trim() }) });
         if (action !== task) return;
         dialog.close();
-        await show(task.merge ? '已合并至 main · ' + short(result.sha) + '。未部署正式环境。' : '已提交，等待 Owner 核对。');
+        await show(task.merge ? '已合并至 main · ' + short(result.sha) + '。' : '已提交，等待 Owner 核对。');
       } catch(error) {
         if (action !== task) return;
         el('dialog-error').textContent = error.message + ' 请关闭后刷新核对。';
@@ -185,38 +194,134 @@ export const releaseScript = String.raw`
         events.append(line);
       }
       if (!data.events.length) events.append(text('p','暂无申请记录。','rel-entry rel-muted'));
-      const main = el('summary'), list = el('candidates');
-      main.replaceChildren(); list.replaceChildren();
-      if (data.problem) { el('notice').textContent = data.problem; return; }
-      main.append(text('strong','test'),link('commit/'+data.test,short(data.test)),text('span','→'),
-        text('strong','main'),link('commit/'+data.main,short(data.main)),
-        text('span',data.ahead ? data.ahead + ' 个提交待同步' : '业务已同步',data.ahead ? 'tag warning' : 'tag good'),
-        link('compare/'+data.main+'...'+data.test,'查看差异'));
+      const main=el('summary'),list=el('candidates');
+      main.replaceChildren();list.replaceChildren();
+      if(data.problem){el('notice').textContent=data.problem;return;}
+      main.append(text('strong','main'),link('commit/'+data.main,short(data.main)));
       for (const id of data.blocked) list.append(row('panel rel-item',link('pull/'+id,'PR #'+id+' 的版本或校验记录已变化，请人工复核。')));
       for (const item of data.proposals) list.append(candidate(item,data));
-      if (data.ahead && !data.proposals.some(p=>!p.control)) list.append(candidate({
-        number:0, head:data.test, test:data.test, main:data.main, title:'申请将当前 test 同步至 main' },data));
       if (!list.childElementCount) list.append(text('p','没有待合并的版本。','rel-muted'));
       if (!data.configured) el('notice').textContent = '可以提交申请。GitHub 用户授权尚未配置，暂不可合并。';
+    }
+    const stageNames={draft:'开发中',testing:'送测中',accepted:'已确认验收',proposed:'主线 PR 已就绪',merged:'已合入',archived:'已归档'};
+    function field(caption,control) {
+      const label=text('label',caption);label.append(control);return label;
+    }
+    function input(value,max) {
+      const box=document.createElement('input');box.type='text';box.value=value||'';box.maxLength=max;return box;
+    }
+    function versionEditor(v) {
+      const host=el('versions'),form=text('form','','panel rel-item rel-form');
+      const title=input(v?.title,120),ref=input(v?.ref,160),kind=document.createElement('select');
+      kind.add(new Option('版本','release'));kind.add(new Option('热修','hotfix'));
+      kind.value=v?.kind||'release';kind.disabled=ref.disabled=!!v;
+      title.required=ref.required=true;
+      const tasks=row('rel-form');
+      function addTask(t) {
+        const key=input(t?.key,40),criteria=input(t?.acceptance,360),needs=input(t?.needs?.join(','),240),pr=input(t?.pr,10);
+        key.required=criteria.required=true;pr.type='number';pr.min='1';
+        const item=row('rel-task',field('任务编号',key),field('验收条件',criteria),field('依赖任务（逗号分隔）',needs),field('任务 PR',pr),
+          button('移除',()=>item.remove()));
+        item.readTask=()=>({key:key.value.trim(),acceptance:criteria.value.trim(),needs:needs.value.split(/[,，]/).map(s=>s.trim()).filter(Boolean),pr:pr.value?Number(pr.value):null});
+        tasks.append(item);
+      }
+      (v?.tasks||[{}]).forEach(addTask);
+      const save=button('保存版本',()=>{});save.type='submit';
+      form.append(text('h2',v?'编辑版本':'登记版本'),field('版本名称',title),field('原分支',ref),field('类型',kind),tasks,
+        row('rel-actions',button('添加任务',()=>addTask({})),save,button('取消',()=>show())));
+      form.onsubmit=async event=>{
+        event.preventDefault();save.disabled=true;
+        const scope={title:title.value.trim(),ref:ref.value.trim(),kind:kind.value,tasks:[...tasks.children].map(n=>n.readTask())};
+        try {
+          await call('/versions'+(v?'/edit':''),v?{id:v.id,revision:v.revision,scope}:scope);
+          await show('版本已保存。');
+        } catch(e){el('notice').textContent=e.message;save.disabled=false;}
+      };
+      host.replaceChildren(form);title.focus();
+    }
+    function versionCard(v,owner) {
+      const record={id:v.id,revision:v.revision}, panel=row('panel rel-item');
+      const actions=row('rel-actions');
+      function operation(label,action) {
+        const b=button(label,async()=>{
+          b.disabled=true;try {await action();}catch(e){el('notice').textContent=e.message;}finally{b.disabled=false;}
+        });return b;
+      }
+      panel.append(row('rel-line',text('h2',v.title),text('span',stageNames[v.state],'tag')),
+        row('rel-line',text('b',v.kind==='hotfix'?'热修':'版本'),text('code',v.ref),text('span','基于 main '+short(v.main)),
+          ...(v.head?[link('commit/'+v.head,short(v.head))]:[])));
+      const tasks=document.createElement('ul');
+      for(const t of v.tasks) {
+        const li=text('li',t.key+' · '+t.acceptance+(t.needs.length?' · 依赖 '+t.needs.join('、'):''));
+        if(t.pr)li.append(' ',link('pull/'+t.pr,'#'+t.pr));
+        if(v.state==='draft')li.append(' ',operation('复制给 AI',async()=>{
+          await navigator.clipboard.writeText(['花火 Server · '+v.title+' · '+t.key,'仓库 kyriswu/huahuo-server',
+            '先读取 AGENTS.md，核对远端原分支 '+v.ref+'。从该分支创建任务分支，完成后仅向 '+v.ref+' 提 PR。',
+            '若原分支尚未创建，按已登记主线基准 '+v.main+' 创建。','验收条件 '+t.acceptance,'依赖 '+(t.needs.join('、')||'无')].join('\n'));
+          el('notice').textContent='已复制任务和目标分支。';
+        }));
+        tasks.append(li);
+      }
+      panel.append(tasks,actions);
+      if(v.testPR)actions.append(link('pull/'+v.testPR,'送测 PR #'+v.testPR));
+      if(v.number)actions.append(link('pull/'+v.number,'主线 PR #'+v.number));
+      if(v.head)actions.append(link('compare/'+v.main+'...'+v.head,'核对本期差异'));
+      if(owner && v.state==='proposed')actions.append(operation('核对合并结果',async()=>{
+        await call('/versions/reconcile',record);await show('已核对 GitHub 状态。');
+      }));
+      if(v.state==='draft')actions.append(button('编辑',()=>versionEditor(v)),operation('冻结并送测',async()=>{
+        await call('/versions/freeze',record);await show('已冻结原分支，等待 GitHub 准备送测 PR。');
+      }),operation('归档',async()=>{if(confirm('归档 '+v.title+'？')){await call('/versions/archive',record);await show();}}));
+      if(['testing','accepted','proposed'].includes(v.state))actions.append(operation('退回开发',async()=>{
+        if(confirm('重新打开 '+v.title+' 并重新验收？')){await call('/versions/reopen',record);await show();}
+      }));
+      if(v.state==='testing') {
+        const pr=input(v.testPR,10);pr.type='number';pr.min='1';pr.setAttribute('aria-label','送测 PR 编号');pr.placeholder='送测 PR 编号';
+        actions.append(pr,operation('核对测试结果',async()=>{
+          const testPR=Number(pr.value);const proof=await call('/versions/preview',{...record,testPR});
+          const message='核对 '+v.ref+' @ '+short(proof.head)+'，测试 '+short(proof.test)+'，更新 '+proof.release.roles.join('、')+'。\n'+
+            v.tasks.map(t=>'• '+t.key+' '+t.acceptance).join('\n')+'\n确认以上业务验收全部通过？';
+          if(confirm(message)){await call('/versions/accept',{...record,testPR,head:proof.head,main:proof.main,test:proof.test});await show('业务验收已记录。');}
+        }));
+      }
+      return panel;
+    }
+    function renderVersions(versions,owner) {
+      const host=el('versions');
+      host.replaceChildren(row('rel-actions',button('登记版本',()=>versionEditor(),true)));
+      for(const v of versions)host.append(versionCard(v,owner));
+      if(!versions.length)host.append(text('p','暂无已登记版本。','rel-muted'));
     }
     function clear() {
       ++generation;
       snapshot = action = undefined;
       if (dialog.open) dialog.close();
-      for (const id of ['events','summary','candidates','notice','check']) el(id).replaceChildren();
+      for (const id of ['events','summary','candidates','notice','check','versions']) el(id).replaceChildren();
       el('connect').hidden = el('owner').hidden = true;
       el('refresh').disabled = false;
     }
     async function show(message) {
+      const tab=location.hash.split('/')[1] || 'versions';
+      el('versions').hidden=tab!=='versions';el('history').hidden=tab!=='history';el('candidates').hidden=tab!=='merges';
+      el('summary').hidden=tab!=='merges';
       clear();
       const version = generation;
       el('notice').textContent = '正在核对分支和 CI…';
       el('refresh').disabled = true;
       try {
-        const data = await call('');
+        const data = await call(tab==='merges'?'':tab==='history'?'/history':'/versions');
         if (version !== generation || !state.authenticated) return;
         snapshot = data;
         el('notice').textContent = message || '';
+        if(tab==='versions'){renderVersions(data.versions,data.owner);return;}
+        if(tab==='history'){
+          const entries=[...data.versionEvents.map(e=>({name:e.actor,kind:e.action,note:e.title,at:e.at})),...data.events].sort((a,b)=>b.at-a.at);
+          const labels={requested:'提交申请',confirmed:'确认合并',merged:'合并成功',rejected:'GitHub 拒绝合并',unknown:'合并结果待核对'};
+          el('events').replaceChildren(...entries.map(e=>row('rel-entry',text('b',e.name),text('span',labels[e.kind]||e.kind),
+            e.pr?link('pull/'+e.pr,'#'+e.pr):text('span',e.note||''),text('time',clock(e.at)))));
+          if(!entries.length)el('events').append(text('p','暂无操作记录。','rel-entry'));
+          return;
+        }
         render(data);
       } catch(error) {
         if (version === generation) el('notice').textContent = error.message;

@@ -32,5 +32,5 @@ export function devId(id: string) {
   return id;
 }
 
-export const devSchemas = { create: taskInput, action: z.strictObject({}) };
+export const devSchemas = { create: taskInput.extend({binding:z.strictObject({id:z.uuid(),task:z.string().min(1).max(40)}).optional()}), action: z.strictObject({}) };
 export { projectOptions };

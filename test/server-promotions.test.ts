@@ -1,3 +1,4 @@
+import type {Version} from '../src/cloud/promotions/versions.js';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -19,7 +20,7 @@ const serverPath = '/repos/' + repository;
 const makeStep = (name:string) => ({ name, conclusion:'success' });
 
 function fixture(business = false) {
-  const branch = business ? 'promotion/server-' + target.test.slice(0,12) + '-' + main.slice(0,12)
+  const branch = business ? 'spring'
     : 'codex/auto-promote-verified-test';
   const id = business ? 541 : 533;
   const pr = { number:id, head:{ ref:branch, repo, sha:head }, base:{ ref:'main', repo, sha:main },
@@ -42,39 +43,45 @@ function fixture(business = false) {
     '/git/ref/heads/test':{ ref:'refs/heads/test', object:{type:'commit', sha:target.test} },
     ['/compare/'+main+'...'+target.test+'?per_page=1']:{ahead_by: business ? 2 : 0},
     '/pulls?base=main&state=open&per_page=100':[pr], ['/pulls/'+id]:pr,
-    ['/actions/workflows/release-smoke-check.yml/runs?event=pull_request&head_sha='+head+'&per_page=10']:{workflow_runs:[ci]},
+    ['/actions/workflows/release-smoke-check.yml/runs?event=pull_request&head_sha='+head+'&per_page=100']:{workflow_runs:[ci]},
     '/actions/runs/22/attempts/1/jobs?per_page=100':{total_count:2,jobs:[job,check]},
     ['/git/commits/'+head]:{sha:head,parents:[{sha:main},{sha:target.test}]},
-    ['/compare/'+main+'...'+head+'?per_page=1']:{files:['a','b','c','d'].map(filename=>({filename}))},
+    ['/compare/'+main+'...'+head+'?per_page=1']:{merge_base_commit:{sha:main},files:['AGENTS.md','.github/workflows/version-promotion.yml','scripts/release/version-promotion.mjs','docs/runbooks/standard-release.md'].map(filename=>({filename}))},
     ['/compare/'+target.test+'...'+head+'?per_page=1']:{files:[{filename:'.github/workflows/promote-test.yml'}]},
     '/actions/workflows/test-server-release.yml/runs?branch=main&event=workflow_run&per_page=10':{workflow_runs:[deployment]},
     '/actions/runs/33/attempts/1/jobs?per_page=100':{total_count:2,jobs:[ack,accepted]},
   };
+  const v:Version={id:'aceb79da-64bb-4775-93a5-77e913725441',revision:4,state:'proposed',number:id,kind:'release',ref:branch,
+    tenant:'test',title:'Spring',head,main,test:target.test,testPR:11,run:44,attempt:1,releaseRun:33,releaseAttempt:1,
+    digest:'sha256:'+'a'.repeat(64),tasks:[{key:'A',needs:[],acceptance:'open page',pr:9}]};
+  Object.assign(data,{'/git/ref/heads/spring':{ref:'refs/heads/spring',object:{type:'commit',sha:head}},
+    '/actions/runs/33':deployment,'/actions/runs/44':{...deployment,id:44,path:'.github/workflows/version-promotion.yml',event:'schedule'},
+    '/actions/runs/44/attempts/1/jobs?per_page=100':{total_count:1,jobs:[{...ack,run_id:44,steps:[makeStep(['主线提案',v.id,3,head].join(' · '))]}]}});
   async function read(key:string) { assert.ok(key in data, 'Unexpected resource ' + key); return data[key]; }
-  return { pr, ci, job, check, deployment, ack, accepted, data, read };
+  return { pr, ci, job, check, deployment, ack, accepted, data, read,v };
 }
-test('the workflow bootstrap is pinned and never claims a business deployment', async () => {
+test('owner-authored control-only changes use their own reviewed PR', async () => {
   const {read} = fixture();
   const board = await dashboard(read);
-  assert.equal(board.ahead,0);
+  assert.equal(board.main,main);
   assert.equal(board.proposals.length,1);
   assert.equal(board.proposals[0].control,true);
   assert.equal(board.proposals[0].ready,true);
   assert.equal(board.proposals[0].release,undefined);
 });
-test('business promotion requires the tested pair of parents, a real cluster receipt and public acceptance',async()=>{
-  const { read, data, accepted, ack } = fixture(true);
+test('original branch requires its accepted version, proposal run, cluster receipt and public acceptance',async()=>{
+  const { read, data, accepted, ack, v } = fixture(true);
   const selected = { ...target, number:541 };
-  const proposal = await verifyCandidate(read,selected);
+  const proposal = await verifyCandidate(read,selected,[v]);
   assert.deepEqual(proposal.release?.roles,['h5']);
   accepted.steps[0].conclusion='skipped';
-  await assert.rejects(verifyCandidate(read,selected));
+  await assert.rejects(verifyCandidate(read,selected,[v]));
   accepted.steps[0].conclusion='success';
   ack.steps[0].conclusion='skipped';
-  await assert.rejects(verifyCandidate(read,selected));
+  await assert.rejects(verifyCandidate(read,selected,[v]));
   ack.steps[0].conclusion='success';
-  data['/git/commits/'+head] = { sha:head,parents:[{sha:main},{sha:head}] };
-  await assert.rejects(verifyCandidate(read,selected));
+  v.attempt=2;
+  await assert.rejects(verifyCandidate(read,selected,[v]));
 });
 for(const change of ['head','foreign','draft','base','target','workflow','failed','skipped','rerun','otherPR','auto','conflict','spoof'] as const) {
   test('rejects ' + change + ' before merge', async()=>{
@@ -95,18 +102,14 @@ for(const change of ['head','foreign','draft','base','target','workflow','failed
     await assert.rejects(verifyCandidate(read,target));
   });
 }
-test('a replacement tree with the same parents cannot substitute code or move workflow files',async()=>{
-  const {read,data}=fixture(true);
-  const key=(sha:string)=>'/compare/'+sha+'...'+head+'?per_page=1';
-  const selected={...target,number:541};
-  data[key(target.test)]={files:[{filename:'src/unverified.ts'}]};
-  await assert.rejects(verifyCandidate(read,selected));
-  data[key(target.test)]={files:Array.from({length:300},()=>({filename:'docs/large'}))};
-  await assert.rejects(verifyCandidate(read,selected));
-  data[key(target.test)]={files:[]};
-  data[key(main)]={files:[{filename:'a',previous_filename:'.github/workflows/publish.yml'},
-    {filename:'b'},{filename:'c'},{filename:'d'}]};
-  await assert.rejects(verifyCandidate(read,selected));
+test('control PR cannot hide business files, a partial diff, or a renamed control path',async()=>{
+  const {read,data}=fixture();
+  const k='/compare/'+main+'...'+head+'?per_page=1';
+  for(const files of [[],[{filename:'src/unverified.ts'}],Array.from({length:300},()=>({filename:'AGENTS.md'})),
+    [{filename:'AGENTS.md',previous_filename:'src/service.ts'},{filename:'AGENTS.md'},{filename:'AGENTS.md'},{filename:'AGENTS.md'}]]){
+    data[k]={merge_base_commit:{sha:main},files};
+    await assert.rejects(verifyCandidate(read,target));
+  }
 });
 test('only exact promotion branches are eligible',async()=>{
   const {read,pr}=fixture(true);
