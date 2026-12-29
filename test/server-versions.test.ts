@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { adminHtml } from '../src/cloud/admin.js';
-import { Versions, scope } from '../src/cloud/promotions/versions.js';
+import { Versions, scope } from '../src/cloud/releases/versions.js';
 import { contextFor } from '../src/dev/contracts.js';
 
 const draft = {

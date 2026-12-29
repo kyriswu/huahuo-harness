@@ -76,8 +76,8 @@ jobs:
           node scripts/release/transfer-image.mjs
       - name: Deploy through existing test release server
         env:
-          HARNESS_PROMOTION_CLIENT_ID: ${{ inputs.component == 'harness' && vars.HARNESS_PROMOTION_CLIENT_ID || '' }}
-          HARNESS_PROMOTION_CLIENT_SECRET: ${{ inputs.component == 'harness' && secrets.HARNESS_PROMOTION_CLIENT_SECRET || '' }}
+          HARNESS_GITHUB_CLIENT_ID: ${{ inputs.component == 'harness' && (vars.HARNESS_GITHUB_CLIENT_ID || vars.HARNESS_PROMOTION_CLIENT_ID) || '' }}
+          HARNESS_GITHUB_CLIENT_SECRET: ${{ inputs.component == 'harness' && (secrets.HARNESS_GITHUB_CLIENT_SECRET || secrets.HARNESS_PROMOTION_CLIENT_SECRET) || '' }}
           HARNESS_ENABLE_FEISHU_DIRECT: ${{ inputs.enable_feishu_direct && '1' || '0' }}
           HARNESS_ENABLE_FEISHU_CARD_INTERACTIONS: ${{ inputs.enable_feishu_card_interactions && '1' || '0' }}
           HARNESS_ENABLE_FEISHU_HANDOFF_IMAGES: ${{ inputs.enable_feishu_handoff_images && '1' || '0' }}

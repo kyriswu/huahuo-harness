@@ -24,10 +24,10 @@ import {
 } from './feishu-handoff.js';
 import { feishuHandoffAppConfigFromEnv, feishuHandoffDirectConfigFromEnv, notifyFeishuAppHandoff } from './feishu-handoff-app.js';
 import { devEnabled, devId, devOwner, devSchemas, devTasks, projectOptions } from '../dev/routes.js';
-import { editScope, scope, versionKey } from './promotions/versions.js';
-import { selection } from './promotions/github.js';
-import { authorize, callbackPage, codeSchema, connect, ownerToken, revoke } from './promotions/auth.js';
-import { Promotions, mergeSchema, releaseEnabled, teamMember } from './promotions/service.js';
+import { editScope, scope, versionKey } from './releases/versions.js';
+import { selection } from './releases/github.js';
+import { authorize, callbackPage, codeSchema, connect, ownerToken, revoke } from './releases/auth.js';
+import { ReleaseDesk, mergeSchema, releaseEnabled, teamMember } from './releases/service.js';
 import { readDiagnosticTask } from '../dev/diagnostics.js';
 import { TaskError } from '../dev/store.js';
 import { adminHtml } from './admin.js';
@@ -590,52 +590,52 @@ function tasks() {
   return devTasks(statePath(process.env.HARNESS_DB_PATH, '.harness/cloud.sqlite') + '.dev.sqlite');
 }
 
-let promotions: Promotions | undefined;
+let releases: ReleaseDesk | undefined;
 function releaseDesk() {
-  return promotions ??= new Promotions(statePath(process.env.HARNESS_DB_PATH, '.harness/cloud.sqlite') + '.promotions.sqlite');
+  return releases ??= new ReleaseDesk(statePath(process.env.HARNESS_DB_PATH, '.harness/cloud.sqlite') + '.promotions.sqlite');
 }
 const member = (request: Request) => teamMember(request, loginSettings());
 
 export const harnessRoutes = [
-  registerApiRoute(apiPrefix + '/promotions/callback', {
+  registerApiRoute(apiPrefix + '/releases/callback', {
     method: 'GET', requiresAuth: false,
     handler: () => releaseEnabled(loginSettings()) ? callbackPage() : json({ error: 'Not found' }, 404),
   }),
-  get('/promotions/versions',(_,request)=>{
+  get('/releases/versions',(_,request)=>{
     const m=member(request);
     return json({owner:Boolean(ownerToken(m.session)),versions:releaseDesk().versions.publicList(m.tenant)});
   }),
-  get('/promotions/history',(_,request)=>json(releaseDesk().history(member(request)))),
-  post('/promotions/versions','operator',scope,async (input,_,request)=>json(await releaseDesk().createVersion(member(request),input),201),65536),
-  post('/promotions/versions/edit','operator',editScope,(input,_,request)=>json(releaseDesk().versions.reset(member(request),input,input.scope)),65536),
-  post('/promotions/versions/reconcile','operator',versionKey,async (input,_,request)=>json(await releaseDesk().reconcile(member(request),input)),512),
-  post('/promotions/versions/archive','operator',versionKey,(input,_,request)=>{
+  get('/releases/history',(_,request)=>json(releaseDesk().history(member(request)))),
+  post('/releases/versions','operator',scope,async (input,_,request)=>json(await releaseDesk().createVersion(member(request),input),201),65536),
+  post('/releases/versions/edit','operator',editScope,(input,_,request)=>json(releaseDesk().versions.reset(member(request),input,input.scope)),65536),
+  post('/releases/versions/reconcile','operator',versionKey,async (input,_,request)=>json(await releaseDesk().reconcile(member(request),input)),512),
+  post('/releases/versions/archive','operator',versionKey,(input,_,request)=>{
     const m=member(request),v=releaseDesk().versions.current(m.tenant,input);
     if(['merged','archived'].includes(v.state))throw new TaskError(409,'该版本已结束。');
     return json(releaseDesk().versions.transition(v,{state:'archived'},m.name,'归档版本'));
   },512),
-  get('/promotions', async (_, request) => {
+  get('/releases', async (_, request) => {
     const user = member(request);
     return json(await releaseDesk().board(user));
   }),
-  post('/promotions/authorize', 'operator', z.strictObject({}), (_, __, request) => {
+  post('/releases/authorize', 'operator', z.strictObject({}), (_, __, request) => {
     const { session, origin } = member(request);
     return json(authorize(session, origin));
   }, 64),
-  post('/promotions/connect', 'operator', codeSchema, async (input, _, request) => {
+  post('/releases/connect', 'operator', codeSchema, async (input, _, request) => {
     const { session, origin } = member(request);
     await connect(session, origin, input);
     return json({ connected: true });
   }, 1024),
-  post('/promotions/disconnect', 'operator', z.strictObject({}), (_, __, request) => {
+  post('/releases/disconnect', 'operator', z.strictObject({}), (_, __, request) => {
     revoke(member(request).session);
     return json({ connected: false });
   }, 64),
-  post('/promotions/prepare', 'operator', selection, async (input, _, request) => {
+  post('/releases/prepare', 'operator', selection, async (input, _, request) => {
     const user = member(request);
     return json(await releaseDesk().prepare(user, input));
   }, 1024),
-  post('/promotions/merge', 'operator', mergeSchema, async (input, _, request) => {
+  post('/releases/merge', 'operator', mergeSchema, async (input, _, request) => {
     const user = member(request);
     return json(await releaseDesk().merge(user, input, async () => {
       if (await sessionAccessError(user.session) || member(request).session !== user.session) {
@@ -780,7 +780,7 @@ export const harnessRoutes = [
       const denied = session && await sessionAccessError(session);
       if (denied && denied.status !== 403 && denied.status !== 401) return denied;
       return json({ authenticated: Boolean(session) && !denied, ...(session && !denied && devEnabled() && { devEnabled: true }),
-        ...(session?.subject && !denied && releaseEnabled(settings) && { promotionsEnabled: true }),
+        ...(session?.subject && !denied && releaseEnabled(settings) && { releasesEnabled: true }),
         ...(denied?.status === 403 ? { accessDenied: true } : {}), ...(settings ? { feishu: true, loginOrigin: settings.appOrigin,
         ssoSignOutUrl: settings.publicOrigin + '/login/logout' } : {}), ...(!denied && session?.name ? { name: session.name } : {}) });
     },

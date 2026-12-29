@@ -65,7 +65,7 @@ export const releaseScript = String.raw`
     const dialog = el('dialog');
     let generation = 0;
     let snapshot, action;
-    const call = (path, body) => api('/promotions' + path, {body, timeout:60000});
+    const call = (path, body) => api('/releases' + path, {body, timeout:60000});
     function text(tag, value, css) {
       const node = document.createElement(tag);
       node.textContent = value;

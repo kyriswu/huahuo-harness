@@ -11,10 +11,10 @@ const owners = new WeakMap<Session, { token: string; expires: number }>();
 const attempts = new Map<string, number>();
 const opaque = () => randomBytes(32).toString('base64url');
 const denial = () => new TaskError(403, '请在当前 Harness 会话中验证仓库 Owner 身份。');
-const callback = (origin: string) => origin + apiPrefix + '/promotions/callback';
+const callback = (origin: string) => origin + apiPrefix + '/releases/callback';
 
 export function configured() {
-  return Boolean(process.env.HARNESS_PROMOTION_CLIENT_ID && process.env.HARNESS_PROMOTION_CLIENT_SECRET);
+  return Boolean(process.env.HARNESS_GITHUB_CLIENT_ID && process.env.HARNESS_GITHUB_CLIENT_SECRET);
 }
 export function ownerToken(session: Session) {
   const item = owners.get(session);
@@ -42,7 +42,7 @@ export function authorize(session: Session, origin: string) {
   revoke(session);
   const verifier = opaque(), state = opaque();
   pending.set(session, { verifier, state, expires: now + 5 * 60_000 });
-  const params = new URLSearchParams({ client_id: process.env.HARNESS_PROMOTION_CLIENT_ID!,
+  const params = new URLSearchParams({ client_id: process.env.HARNESS_GITHUB_CLIENT_ID!,
     redirect_uri: callback(origin), state, allow_signup: 'false', code_challenge_method: 'S256',
     code_challenge: createHash('sha256').update(verifier).digest('base64url') });
   return { url: 'https://github.com/login/oauth/authorize?' + params };
@@ -57,8 +57,8 @@ export async function connect(session: Session, origin: string, input: z.infer<t
   pending.delete(session);
   const response = await fetch('https://github.com/login/oauth/access_token', {
     method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ client_id: process.env.HARNESS_PROMOTION_CLIENT_ID,
-      client_secret: process.env.HARNESS_PROMOTION_CLIENT_SECRET, redirect_uri: callback(origin),
+    body: JSON.stringify({ client_id: process.env.HARNESS_GITHUB_CLIENT_ID,
+      client_secret: process.env.HARNESS_GITHUB_CLIENT_SECRET, redirect_uri: callback(origin),
       code: input.code, code_verifier: entry.verifier }),
     redirect: 'error', signal: AbortSignal.timeout(12_000),
   }).catch(() => null);
@@ -85,7 +85,7 @@ export function callbackPage() {
       history.replaceState(null, '', location.pathname);
       async function finish() {
         if (!params.get('code') || !params.get('state')) return 'GitHub 授权已取消。';
-        const result = await fetch('${apiPrefix}/promotions/connect', { method: 'POST',
+        const result = await fetch('${apiPrefix}/releases/connect', { method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({code: params.get('code'), state: params.get('state')}) });
         if (result.ok) { location.replace('/admin#releases/merges'); return '验证成功。'; }

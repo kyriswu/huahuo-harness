@@ -25,4 +25,4 @@ test Environment 限制为 main，并通过 Secrets 保存 ALIYUN_ACCESS_KEY_ID 
 
 两个仓库都使用 Huahuo Harness GitHub App。安装范围限定为 huahuo-server 和 huahuo-agent，代码、拉取请求和部署读写，Actions 和检查只读。变更权限后需重新连接 GitHub。审批前若主线变化、检查失败、Owner 授权失效或等待超过 25 分钟，Harness 会停止自动审批。审批请求结果不明确时只显示待核对状态。
 
-发布记录存放在 `HARNESS_DB_PATH` 旁的 `.promotions.sqlite`。Owner 连接有效期最多 30 分钟，90 秒内的一次性确认绑定仓库、PR、提交和操作类型。授权只保留在内存中。若 Harness 在审批前重启，需到 GitHub 核对待审批运行。GitHub App 的用户回调沿用现有 `/api/harness/v1/promotions/callback`。
+发布记录存放在 `HARNESS_DB_PATH` 旁的 `.promotions.sqlite`。Owner 连接有效期最多 30 分钟，90 秒内的一次性确认绑定仓库、PR、提交和操作类型。授权只保留在内存中。若 Harness 在审批前重启，需到 GitHub 核对待审批运行。部署前在 Huahuo Harness GitHub App 添加 `https://harness.hzkeyouxiang.cn/api/harness/v1/releases/callback`。部署后验证 Owner 登录及历史记录，再移除旧回调。发布工作流优先使用 `HARNESS_GITHUB_CLIENT_ID` 和 `HARNESS_GITHUB_CLIENT_SECRET`，兼容原有 GitHub 配置。
