@@ -10,17 +10,19 @@ test Environment 限制为 main，并通过 Secrets 保存 ALIYUN_ACCESS_KEY_ID 
 
 桌面内部预览包继续使用 desktop/scripts/build-macos.sh，测试环境现有 desktop-releases 初始化镜像提供已发布的安装包。
 
-## huahuo-server 版本发布
+## Server 和 Agent 发布
 
 登录测试 Harness 后，从全局左侧菜单的「发布管理」直接打开以下页面。窄屏从页首「菜单」进入。
 
 | 页面 | 团队操作 |
 | --- | --- |
-| 主线合并 | 仅列出 huahuo-server 已通过 CI 且可合并的 main PR，显示作者、分支、差异和 CI。Owner 核对后确认合并。 |
+| 主线合并 | 分别列出 huahuo-server 和 huahuo-agent 已通过 CI 且可合并的 main PR。Owner 核对作者、分支、差异和 CI 后选择「仅合并」或「合并并发布」。 |
 | 操作记录 | 查看团队的版本记录、历史申请和合并结果。 |
 
 每位开发者使用自己的本机 AI 和 GitHub 身份。按 Server 仓库的 `.agents/skills/huahuo-release/SKILL.md` 验证候选并在 PR 中提供证据。测试由普通 test PR 触发，主线 PR 直接使用原分支。登记版本、额外申请、测试环境的当前提交均不作为主线合并条件。
 
-Harness 只对本仓库当前可合并的 PR 提供确认。提交时重新核对 Owner 身份、原分支、主线基准、PR 对应的 Server CI 和 GitHub 分支规则。生产审批独立。
+「仅合并」保留 GitHub 上的手动审批。「合并并发布」只需要 Owner 在 Harness 确认一次。合并后，Harness 核对合并提交的两个父提交，等待同一提交的 main CI 和自动触发的发布检查通过，再以 Owner 身份批准该次运行的 production 环境。GitHub 继续执行原有部署流程。操作记录会提供发布链接和最终状态。
 
-发布记录存放在 `HARNESS_DB_PATH` 旁的 `.promotions.sqlite`。Owner 连接有效期最多 30 分钟，90 秒内的一次性确认绑定已核对的 PR。数据库只保存版本、证据和操作记录。GitHub App 的用户回调沿用现有 `/api/harness/v1/promotions/callback`。
+两个仓库都使用 Huahuo Harness GitHub App。安装范围限定为 huahuo-server 和 huahuo-agent，代码、拉取请求和部署读写，Actions 和检查只读。变更权限后需重新连接 GitHub。审批前若主线变化、检查失败、Owner 授权失效或等待超过 25 分钟，Harness 会停止自动审批。审批请求结果不明确时只显示待核对状态。
+
+发布记录存放在 `HARNESS_DB_PATH` 旁的 `.promotions.sqlite`。Owner 连接有效期最多 30 分钟，90 秒内的一次性确认绑定仓库、PR、提交和操作类型。授权只保留在内存中。若 Harness 在审批前重启，需到 GitHub 核对待审批运行。GitHub App 的用户回调沿用现有 `/api/harness/v1/promotions/callback`。
