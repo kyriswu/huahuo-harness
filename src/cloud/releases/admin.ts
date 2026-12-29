@@ -98,7 +98,7 @@ export const releaseScript = String.raw`
       el('dialog-title').textContent = names[project] + (publish ? ' · 合并并发布' : ' · 仅合并');
       el('dialog-content').textContent = '#' + number + '  ' + item.title +
         '\n' + item.author + ' · ' + item.ref + ' ' + short(head) + ' → main ' + short(main) +
-        (publish ? '\n合并后运行 main CI，通过后以你的身份批准这次正式部署。' : '\n合并后运行 main CI，正式部署等待你另行审批。');
+        (publish ? '\n合并后运行 main CI，通过后以你的身份批准这次正式部署。' : '\n合并后运行 main CI 并生成摘要。');
       el('dialog-error').textContent = '';
       el('confirm').disabled = true;
       el('cancel').disabled = false;

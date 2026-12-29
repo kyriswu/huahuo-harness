@@ -45,7 +45,9 @@ export type Reader = (path: string) => Promise<unknown>;
 const runList = z.object({ workflow_runs: z.array(workflow) });
 const invalid = () => new TaskError(409, '候选版本或校验记录已变化，请刷新后重新核对。');
 
-export async function github(path: string, token?: string, payload?: { sha: string; merge_method: 'merge' } | { environment_ids: number[]; state: 'approved'; comment: string }) {
+type MergeRequest = { sha: string; merge_method: 'merge'; commit_title?: string; commit_message: string };
+
+export async function github(path: string, token?: string, payload?: MergeRequest | { environment_ids: number[]; state: 'approved'; comment: string }) {
   const response = await fetch('https://api.github.com' + path, {
     method: !payload ? 'GET' : 'sha' in payload ? 'PUT' : 'POST', redirect: 'error', signal: AbortSignal.timeout(12_000),
     headers: { 'User-Agent': 'Huahuo-Harness', Accept: 'application/vnd.github+json',
@@ -76,8 +78,16 @@ export async function verifyOwner(token: string, project: Project = 'server') {
 
 // GitHub checks the exact head again at merge time.
 export async function mergePull(token: string, target: Selection) {
-  const result = await github(root(target.project ?? 'server') + '/pulls/' + number.parse(target.number) + '/merge', token,
-    { sha: sha.parse(target.head), merge_method: 'merge' });
+  const id = number.parse(target.number);
+  const request: MergeRequest = {
+    sha: sha.parse(target.head), merge_method: 'merge', commit_message: 'Huahuo Harness · 仅合并',
+  };
+  // Bind the explicit publish choice to the reviewed parents, independent of the PR title and body.
+  if (target.publish) {
+    request.commit_title = 'Huahuo Harness · 合并并发布 #' + id;
+    request.commit_message = 'main ' + sha.parse(target.main) + '\nhead ' + request.sha;
+  }
+  const result = await github(root(target.project ?? 'server') + '/pulls/' + id + '/merge', token, request);
   return z.object({ merged: z.literal(true), sha }).parse(result).sha;
 }
 

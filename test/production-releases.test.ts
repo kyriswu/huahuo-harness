@@ -96,7 +96,10 @@ for (const project of ['server', 'agent'] as const) {
       }
       if (options.method === 'PUT') {
         assert.equal(url, root + '/pulls/81/merge');
-        assert.deepEqual(JSON.parse(options.body as string), { sha: head, merge_method: 'merge' });
+        assert.deepEqual(JSON.parse(options.body as string), {
+          sha: head, merge_method: 'merge', commit_title: 'Huahuo Harness · 合并并发布 #81',
+          commit_message: 'main ' + main + '\nhead ' + head,
+        });
         calls.push('merge');
         f.afterMerge();
         return Response.json({ merged: true, sha: merged });

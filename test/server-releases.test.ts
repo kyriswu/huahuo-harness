@@ -119,7 +119,7 @@ test('OAuth session binding, live checks and one-shot owner confirmation with a 
     const path=url.slice(('https://api.github.com'+serverPath).length);
     if(options.method==='PUT'){
       assert.equal(path,'/pulls/533/merge');
-      assert.deepEqual(JSON.parse(options.body as string),{sha:head,merge_method:'merge'});
+      assert.deepEqual(JSON.parse(options.body as string),{sha:head,merge_method:'merge',commit_message:'Huahuo Harness · 仅合并'});
       assert.equal(new Headers(options.headers).get('authorization'),'Bearer '+token);
       writes++;return Response.json({merged:true,sha:main});
     }
