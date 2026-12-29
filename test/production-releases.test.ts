@@ -8,8 +8,10 @@ import { ReleaseDesk } from '../src/cloud/releases/service.js';
 import { authorize, connect } from '../src/cloud/releases/auth.js';
 import { owner, projects, type Project } from '../src/cloud/releases/github.js';
 import { productionCandidate, publishMerge } from '../src/cloud/releases/deployment.js';
+import { publishPreview } from '../src/cloud/releases/preview.js';
 
 const main = '1'.repeat(40), head = '2'.repeat(40), merged = '3'.repeat(40);
+const deployed = '4'.repeat(40);
 const token = 'fixture-only-owner-token';
 const origin = 'https://harness.example';
 const step = (name: string) => ({ name, conclusion: 'success' });
@@ -21,6 +23,7 @@ function fixture(project: Project) {
   const branch = 'feature/example';
   const pr = {
     number: item.number, title: 'Ready to ship', changed_files: 1, state: 'open', draft: false,
+    merge_commit_sha: merged,
     mergeable: true, mergeable_state: 'clean', auto_merge: null, user: owner,
     head: { ref: branch, repo, sha: head }, base: { ref: 'main', repo, sha: main },
   };
@@ -48,7 +51,28 @@ function fixture(project: Project) {
     reviewers: [{ type: 'User', reviewer: owner }],
   };
   const jobs = (items: ReturnType<typeof job>[]) => ({ total_count: items.length, jobs: items });
+  const past = { ...run(4, target.release, 'workflow_run', deployed), head_branch: 'main' };
+  const deployment = { id: 10, sha: deployed, ref: 'main', environment: 'production',
+    performed_via_github_app: { slug: 'github-actions' } };
+  const status = { state: 'success', environment: 'production',
+    log_url: 'https://github.com/' + target.name + '/actions/runs/4/job/50' };
+  const plan = { version: 1, baseRevision: deployed, services: [project === 'agent' ? 'agent' : 'worker'],
+    compatibility: { api: true }, database: { migrations: [] }, smoke: project === 'agent' ? 'health' : 'authenticated' };
+  const planFile = (value: object) => {
+    const data = Buffer.from(JSON.stringify(value));
+    return { path: 'scripts/release/plan.json', type: 'file', encoding: 'base64', size: data.length, content: data.toString('base64') };
+  };
+  const comparison = { status: 'ahead', merge_base_commit: { sha: deployed },
+    files: [{ filename: 'docs/notes.md', status: 'modified' }, { filename: 'scripts/release/plan.json', status: 'modified' },
+      { filename: project === 'agent' ? 'src/mastra/agents/weather-agent.ts' : 'src/entrypoints/worker.ts', status: 'removed' }] };
   const resources: Record<string, unknown> = {
+    '/deployments?environment=production&per_page=10': [{ ...deployment, id: 11, sha: main }, deployment],
+    '/deployments/11/statuses?per_page=100': [{ ...status, state: 'error' }, { ...status, state: 'waiting' }],
+    '/deployments/10/statuses?per_page=100': [status],
+    '/actions/runs/4': past,
+    '/actions/runs/4/attempts/1/jobs?per_page=100': jobs([{ ...job(4, target.deploy), head_sha: deployed }]),
+    ['/contents/scripts/release/plan.json?ref=' + merged]: planFile(plan),
+    ['/compare/' + deployed + '...' + merged]: comparison,
     '/git/ref/heads/main': ref('main', main), ['/git/ref/heads/' + branch]: ref(branch, head),
     '/pulls?base=main&state=open&per_page=100': [pr], '/pulls/81': pr,
     ['/actions/workflows/' + target.ci + '/runs?event=pull_request&head_sha=' + head + '&per_page=100']: { workflow_runs: [prCI] },
@@ -64,7 +88,7 @@ function fixture(project: Project) {
     resources['/git/ref/heads/main'] = ref('main', merged);
     resources['/pulls?base=main&state=open&per_page=100'] = [];
   }
-  return { item, repo, ci, release, prepare, deploy, approval, resources, afterMerge,
+  return { item, repo, ci, release, prepare, deploy, approval, resources, afterMerge, comparison, plan, planFile, status,
     read: async (path: string) => resources[path] };
 }
 
@@ -129,10 +153,16 @@ for (const project of ['server', 'agent'] as const) {
       assert.equal(result.proposals[0].project, id);
     }
     const only = await desk.prepare(m, { ...f.item, publish: false });
+    assert.equal(only.preview, undefined);
     const check = async () => {};
     await assert.rejects(desk.merge(m, { ...f.item, ...only }, check));
     assert.deepEqual(calls, []);
-    const confirmed = { ...f.item, ...await desk.prepare(m, f.item) };
+    const { confirmation, preview } = await desk.prepare(m, f.item);
+    assert.deepEqual(preview, {
+      last: deployed.slice(0, 8), run: 4, warning: false, plan: '基准一致 · 0 项迁移',
+      changes: project === 'agent' ? 'Agent · 1 个文件 · 删除 weather-agent.ts' : 'Worker · 1 个文件 · 删除 worker.ts',
+    });
+    const confirmed = { ...f.item, confirmation };
     assert.deepEqual(await desk.merge(m, confirmed, check), { sha: merged, publishing: true });
     await assert.rejects(desk.merge(m, confirmed, check));
     await tick();
@@ -144,6 +174,26 @@ for (const project of ['server', 'agent'] as const) {
     assert.ok(!JSON.stringify(events).includes(token));
   });
 }
+
+test('preview excludes release controls and warns about a stale plan or incomplete evidence', async () => {
+  const f = fixture('server');
+  const preview = () => publishPreview(f.read, { ...f.item, merge: merged });
+  f.comparison.files = ['scripts/release/version-candidate.mjs', 'scripts/release/version-promotion.mjs',
+    'src/release/plan.ts', 'tests/unit/release-plan.test.ts'].map(filename => ({ filename, status: 'removed' }));
+  const path = '/contents/scripts/release/plan.json?ref=' + merged;
+  f.resources[path] = f.planFile({ ...f.plan, baseRevision: main });
+  assert.deepEqual(await preview(), { last: deployed.slice(0, 8), run: 4, changes: '无待发业务变更',
+    plan: '基准已过期 · ' + main.slice(0, 8), warning: true });
+
+  f.resources[path] = f.planFile({ ...f.plan, services: ['api-server'] });
+  f.comparison.files.push({ filename: 'src/entrypoints/worker.ts', status: 'modified' });
+  assert.equal((await preview()).plan, '清单缺少 Worker');
+  f.comparison.files = Array(300).fill({ filename: 'src/entrypoints/worker.ts', status: 'modified' });
+  assert.equal((await preview()).changes, '差异待核对');
+  f.resources['/deployments/11/statuses?per_page=100'] = [{ ...f.status, state: 'failure' }];
+  assert.equal((await preview()).last, '未核实');
+  assert.equal((await preview()).warning, true);
+});
 
 test('wait for main CI and reject mismatched commits, changed workflows and stale approvals', async t => {
   const f = fixture('agent');

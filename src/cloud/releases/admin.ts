@@ -17,6 +17,11 @@ export const releasePanel = String.raw`
   </div>
   <dialog id="rel-dialog" aria-labelledby="rel-dialog-title">
     <h2 id="rel-dialog-title"></h2><p id="rel-dialog-content"></p>
+    <dl id="rel-preview" aria-live="polite" hidden>
+      <dt>上次上线</dt><dd id="rel-last"></dd>
+      <dt>累计变更</dt><dd id="rel-changes"></dd>
+      <dt>发布清单</dt><dd id="rel-plan"></dd>
+    </dl>
     <p id="rel-dialog-error" role="alert"></p>
     <div class="rel-actions"><button type="button" class="button" id="rel-cancel">取消</button>
       <button type="button" class="button primary" id="rel-confirm">确认</button></div>
@@ -48,6 +53,9 @@ export const releaseStyles = String.raw`
   #rel-notice:empty, #rel-dialog-error:empty, #rel-candidates:empty { display:none; }
   #rel-dialog { width:min(460px,94vw); padding:24px; border:1px solid var(--border); border-radius:var(--radius); }
   #rel-dialog-content { white-space:pre-line; line-height:1.8; margin-block:12px; overflow-wrap:anywhere; }
+  #rel-preview { padding-block:12px; border-block:1px solid var(--line); gap:8px 14px; }
+  #rel-preview dd { min-width:0; overflow-wrap:anywhere; }
+  #rel-preview .warning { color:var(--accent-deep); font-weight:600; }
   #rel-dialog .rel-actions { justify-content:flex-end; margin-top:18px; }
   #rel-dialog::backdrop { background:#211e1b66; }
   @media(max-width:580px) {
@@ -100,14 +108,24 @@ export const releaseScript = String.raw`
         '\n' + item.author + ' · ' + item.ref + ' ' + short(head) + ' → main ' + short(main) +
         (publish ? '\n合并后运行 main CI，通过后以你的身份批准这次正式部署。' : '\n合并后运行 main CI 并生成摘要。');
       el('dialog-error').textContent = '';
+      el('preview').hidden = true;
       el('confirm').disabled = true;
       el('cancel').disabled = false;
       el('confirm').textContent = '核对中…';
       const task = { target };
       action = task;
       dialog.showModal();
-      call('/prepare', target).then(({ confirmation }) => {
+      call('/prepare', target).then(({ confirmation, preview }) => {
         if (action !== task) return;
+        if (publish) {
+          el('last').replaceChildren(preview.run
+            ? link('actions/runs/' + preview.run, preview.last, project)
+            : preview.last);
+          el('changes').textContent = preview.changes;
+          el('plan').textContent = preview.plan;
+          el('plan').classList.toggle('warning', preview.warning);
+          el('preview').hidden = false;
+        }
         task.confirmation = confirmation;
         el('confirm').disabled = false;
         el('confirm').textContent = publish ? '确认合并并发布' : '确认合并';
