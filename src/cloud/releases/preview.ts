@@ -62,8 +62,9 @@ const business = (file: string) => file !== planPath && file !== 'src/release/pl
 
 async function changesSince(read: Reader, base: string, candidate: string) {
   const diff = comparison.parse(await read('/compare/' + base + '...' + candidate));
-  if (diff.merge_base_commit.sha !== base || diff.files.length >= 300) throw Error('Incomplete comparison');
-  return diff.files.filter(f => business(f.filename) || (f.previous_filename && business(f.previous_filename)));
+  if (diff.merge_base_commit.sha !== base || diff.files.length >= 300 ||
+      diff.files.some(f => f.status === 'renamed' && !f.previous_filename)) throw Error('Incomplete comparison');
+  return diff.files;
 }
 
 const names = { 'api-server': 'API', worker: 'Worker', scheduler: 'Scheduler', admin: '后台', h5: 'H5', web: 'Web', agent: 'Agent' };
@@ -71,7 +72,7 @@ type Plan = z.infer<typeof planSchema>;
 type Files = Awaited<ReturnType<typeof changesSince>>;
 
 function describeChanges(files: Files, plan?: Plan) {
-  if (!files.length) return '无待发业务变更';
+  if (!files.length) return '仅发布清单有变更';
   const deleted = files.filter(f => f.status === 'removed');
   const examples = (deleted.length ? deleted : files).slice(0, 2)
     .map(f => f.filename.split('/').pop()!.slice(0, 32)).join('、');
@@ -79,14 +80,15 @@ function describeChanges(files: Files, plan?: Plan) {
   return scope + files.length + ' 个文件 · ' + (deleted.length ? '删除 ' : '') + examples;
 }
 
-function planIssue(project: Project, base: string, plan: Plan, files?: Files) {
+function planIssue(project: Project, base: string, plan: Plan, files: Files) {
   if (!plan.baseRevision) return '缺少发布基准';
-  if (plan.baseRevision !== base) return '基准已过期 · ' + plan.baseRevision.slice(0, 8);
+  if (plan.baseRevision !== base) {
+    return files.length ? '基准已过期 · ' + plan.baseRevision.slice(0, 8) : '清单有变更，需复核';
+  }
   if (plan.services.some(role => (role === 'agent') !== (project === 'agent'))) return '服务与仓库不匹配';
   if (plan.smoke !== (project === 'server' ? 'authenticated' : 'health')) return '验收方式需复核';
   if (Object.values(plan.compatibility).includes(false) || plan.rollout?.mode === 'maintenance' ||
       plan.rollout?.pendingPrerequisites?.length) return '有待处理的发布条件';
-  if (!files) return '差异不完整，需复核';
   if (project === 'server') {
     const required = {
       'api-server': /^src\/(?:apps|entrypoints)\/api-server\.ts$/,
@@ -115,13 +117,20 @@ export async function publishPreview(read: Reader, item: Selection & { merge?: s
   const last = base.slice(0, 8);
   if (!item.merge) return { last, run: receipt.run, changes: '待核对', plan: '合并结果尚未生成', warning: true };
   await verifyMerge(read, item, item.merge);
-  const [plan, files] = await Promise.all([
+  const [plan, diff] = await Promise.all([
     readPlan(read, item.merge).catch(() => undefined),
     changesSince(read, base, item.merge).catch(() => undefined),
   ]);
+  if (!diff) return { last, run: receipt.run, changes: '差异待核对', plan: '差异不完整，需复核', warning: true };
+  const files = diff.filter(f => business(f.filename) || (f.previous_filename && business(f.previous_filename)));
+  // A change to the release plan alone can request a configuration rollout.
+  if (!files.length && !diff.some(f => f.filename === planPath || f.previous_filename === planPath)) {
+    return { last, run: receipt.run, changes: '无待发业务变更',
+      plan: plan ? '本次无需业务发布' : '清单缺失或无法读取', warning: !plan };
+  }
   const issue = plan ? planIssue(project, base, plan, files) : '清单缺失或无法读取';
   return {
-    last, run: receipt.run, changes: files ? describeChanges(files, issue ? undefined : plan) : '差异待核对',
+    last, run: receipt.run, changes: describeChanges(files, issue ? undefined : plan),
     plan: issue || '基准一致 · ' + plan?.database.migrations.length + ' 项迁移',
     warning: Boolean(issue),
   };

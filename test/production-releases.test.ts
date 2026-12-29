@@ -175,21 +175,50 @@ for (const project of ['server', 'agent'] as const) {
   });
 }
 
-test('preview excludes release controls and warns about a stale plan or incomplete evidence', async () => {
+for (const project of ['server', 'agent'] as const) {
+  test(project + ' preview warns about an old baseline only for pending business changes', async () => {
+    const f = fixture(project);
+    const preview = () => publishPreview(f.read, { ...f.item, merge: merged });
+    const path = '/contents/scripts/release/plan.json?ref=' + merged;
+    const businessFile = f.comparison.files.at(-1)!;
+    const controls = project === 'server'
+      ? ['scripts/release/version-candidate.mjs', 'scripts/release/version-promotion.mjs', 'src/release/plan.ts', 'tests/unit/release-plan.test.ts']
+      : ['docs/release.md', 'scripts/release/main-release-readiness.mjs'];
+    f.comparison.files = controls.map(filename => ({ filename, status: 'modified' }));
+    for (const baseRevision of [deployed, main]) {
+      f.resources[path] = f.planFile({ ...f.plan, baseRevision });
+      assert.deepEqual(await preview(), { last: deployed.slice(0, 8), run: 4, changes: '无待发业务变更',
+        plan: '本次无需业务发布', warning: false });
+    }
+
+    f.comparison.files.push({ filename: 'scripts/release/plan.json', status: 'modified' });
+    assert.equal((await preview()).plan, '清单有变更，需复核');
+
+    const moved = { filename: 'docs/archive.md', previous_filename: businessFile.filename, status: 'renamed' };
+    f.comparison.files.push(moved);
+    const stale = await preview();
+    assert.equal(stale.plan, '基准已过期 · ' + main.slice(0, 8));
+    assert.equal(stale.warning, true);
+
+    f.comparison.files = Array(300).fill(businessFile);
+    const incomplete = await preview();
+    assert.equal(incomplete.changes, '差异待核对');
+    assert.equal(incomplete.plan, '差异不完整，需复核');
+    assert.equal(incomplete.warning, true);
+  });
+}
+
+test('preview reports a missing service or an unverified last deployment', async () => {
   const f = fixture('server');
   const preview = () => publishPreview(f.read, { ...f.item, merge: merged });
-  f.comparison.files = ['scripts/release/version-candidate.mjs', 'scripts/release/version-promotion.mjs',
-    'src/release/plan.ts', 'tests/unit/release-plan.test.ts'].map(filename => ({ filename, status: 'removed' }));
   const path = '/contents/scripts/release/plan.json?ref=' + merged;
-  f.resources[path] = f.planFile({ ...f.plan, baseRevision: main });
-  assert.deepEqual(await preview(), { last: deployed.slice(0, 8), run: 4, changes: '无待发业务变更',
-    plan: '基准已过期 · ' + main.slice(0, 8), warning: true });
-
   f.resources[path] = f.planFile({ ...f.plan, services: ['api-server'] });
-  f.comparison.files.push({ filename: 'src/entrypoints/worker.ts', status: 'modified' });
   assert.equal((await preview()).plan, '清单缺少 Worker');
-  f.comparison.files = Array(300).fill({ filename: 'src/entrypoints/worker.ts', status: 'modified' });
-  assert.equal((await preview()).changes, '差异待核对');
+  f.comparison.files = [{ filename: 'docs/archive.md', status: 'renamed' }];
+  assert.equal((await preview()).plan, '差异不完整，需复核');
+  f.comparison.files = [];
+  delete f.resources[path];
+  assert.equal((await preview()).plan, '清单缺失或无法读取');
   f.resources['/deployments/11/statuses?per_page=100'] = [{ ...f.status, state: 'failure' }];
   assert.equal((await preview()).last, '未核实');
   assert.equal((await preview()).warning, true);
