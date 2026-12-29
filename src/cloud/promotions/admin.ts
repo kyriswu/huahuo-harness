@@ -8,7 +8,6 @@ export const releasePanel = String.raw`
         <button type="button" class="button" id="rel-connect" hidden>验证 Owner 身份</button>
         <button type="button" class="button" id="rel-refresh">刷新</button></div>
     </div>
-    <div class="rel-summary" id="rel-summary"></div>
   </div>
   <p id="rel-notice" role="status"></p>
   <div id="rel-candidates"></div>
@@ -33,9 +32,11 @@ export const releaseStyles = String.raw`
   #releases .rel-muted { color:var(--muted); font-size:13px; }
   #releases a { color:var(--accent-deep); text-underline-offset:3px; }
   #releases code { font:13px var(--mono); }
-  .rel-summary, .rel-entry, .rel-item { padding:16px 20px; border-top:1px solid var(--line); }
-  .rel-summary { display:flex; align-items:center; gap:14px; flex-wrap:wrap; background:var(--recessed); }
-  .rel-summary strong { font:600 14px var(--mono); }
+  .rel-entry, .rel-item { padding:16px 20px; border-top:1px solid var(--line); }
+  .rel-project {display:grid;gap:12px;min-width:0;padding:6px 0}
+  .rel-project h2 {margin:0;font-size:20px}
+  .rel-project .rel-entry {background:var(--recessed);border-radius:var(--radius)}
+  .rel-project strong {font:600 14px var(--mono)}
   #rel-candidates { display:grid; gap:14px; min-width:0; }
   .rel-item { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; border:1px solid var(--border); }
   .rel-details { display:grid; gap:8px; min-width:0; overflow-wrap:anywhere; }
@@ -44,21 +45,22 @@ export const releaseStyles = String.raw`
   .rel-entry { align-items:baseline; overflow-wrap:anywhere; }
   .rel-entry p { width:100%; color:var(--secondary); white-space:pre-wrap; }
   #rel-notice, #rel-dialog-error { color:var(--accent-deep); }
-  #rel-notice:empty, #rel-dialog-error:empty, .rel-summary:empty, #rel-candidates:empty { display:none; }
+  #rel-notice:empty, #rel-dialog-error:empty, #rel-candidates:empty { display:none; }
   #rel-dialog { width:min(460px,94vw); padding:24px; border:1px solid var(--border); border-radius:var(--radius); }
   #rel-dialog-content { white-space:pre-line; line-height:1.8; margin-block:12px; overflow-wrap:anywhere; }
   #rel-dialog .rel-actions { justify-content:flex-end; margin-top:18px; }
   #rel-dialog::backdrop { background:#211e1b66; }
   @media(max-width:580px) {
-    #releases .panel-heading,.rel-summary,.rel-entry,.rel-item { padding:14px; }
-    .rel-summary { gap:8px; }
+    #releases .panel-heading,.rel-entry,.rel-item { padding:14px; }
     #releases .rel-actions { gap:8px; }
   }
 `;
 
 export const releaseScript = String.raw`
   const releaseView = (() => {
-    const github = 'https://github.com/kyriswu/huahuo-server/';
+    const names = {server:'Server', agent:'Agent'};
+    const github = project => 'https://github.com/kyriswu/huahuo-' + project + '/';
+    let timer;
     const el = id => byId('rel-' + id);
     const dialog = el('dialog');
     let generation = 0;
@@ -70,9 +72,9 @@ export const releaseScript = String.raw`
       if (css) node.className = css;
       return node;
     }
-    function link(path,label) {
+    function link(path,label,project) {
       const a = text('a',label);
-      a.href = github + path;
+      a.href = github(project) + path;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
       return a;
@@ -90,13 +92,13 @@ export const releaseScript = String.raw`
     }
     const short = hash => hash.slice(0,8);
     const clock = at => new Date(at).toLocaleString('zh-CN',{hour12:false});
-    function prompt(item) {
-      const { number, head, main } = item;
-      const target = { number,head,main };
-      el('dialog-title').textContent = '确认合并到 main';
+    function prompt(item, publish) {
+      const { project, number, head, main } = item;
+      const target = { project, number, head, main, publish };
+      el('dialog-title').textContent = names[project] + (publish ? ' · 合并并发布' : ' · 仅合并');
       el('dialog-content').textContent = '#' + number + '  ' + item.title +
         '\n' + item.author + ' · ' + item.ref + ' ' + short(head) + ' → main ' + short(main) +
-        '\n合并后自动运行主线 CI。';
+        (publish ? '\n合并后运行 main CI，通过后以你的身份批准这次正式部署。' : '\n合并后运行 main CI，正式部署等待你另行审批。');
       el('dialog-error').textContent = '';
       el('confirm').disabled = true;
       el('cancel').disabled = false;
@@ -108,7 +110,7 @@ export const releaseScript = String.raw`
         if (action !== task) return;
         task.confirmation = confirmation;
         el('confirm').disabled = false;
-        el('confirm').textContent = '确认合并 #' + number;
+        el('confirm').textContent = publish ? '确认合并并发布' : '确认合并';
       }).catch(error => {
         if (action === task) { el('dialog-error').textContent = error.message; el('confirm').textContent = '暂不可合并'; }
       });
@@ -126,7 +128,7 @@ export const releaseScript = String.raw`
         const result = await call('/merge', { ...task.target, confirmation:task.confirmation });
         if (action !== task) return;
         dialog.close();
-        await show('已合并至 main · ' + short(result.sha) + '。');
+        await show(names[task.target.project] + ' 已合并至 main · ' + short(result.sha) + (result.publishing ? '，等待 CI 和正式审批。' : '。'));
       } catch(error) {
         if (action !== task) return;
         el('dialog-error').textContent = error.message + ' 请关闭后刷新核对。';
@@ -135,40 +137,75 @@ export const releaseScript = String.raw`
         task.sending = false;
       }
     };
-    function candidate(item, owner) {
-      const num = item.number;
-      const title = row('rel-line', link('pull/'+num,'#'+num), text('h2', item.title));
+    function candidate(item, data) {
+      const {project, number: num} = item;
+      const title = row('rel-line', link('pull/'+num,'#'+num,project), text('h2', item.title));
       const meta = row('rel-line', text('span', item.author), text('code',item.ref+' · '+short(item.head)),
-        link('pull/'+num+'/files', item.files+' 个文件'), link('actions/runs/'+item.ci.run,'CI 已通过'));
+        link('pull/'+num+'/files', item.files+' 个文件',project), link('actions/runs/'+item.ci.run,'CI 已通过',project));
       const card = row('panel rel-item', row('rel-details', title, meta));
-      if (owner) card.append(button('合并到 main', () => prompt(item), true));
+      if (data.owner && !data.publishing.includes(project)) {
+        const actions = row('rel-actions', button('仅合并', () => prompt(item, false)));
+        if (data.allowed.includes(project)) actions.append(button('合并并发布', () => prompt(item, true), true));
+        card.append(actions);
+      }
       return card;
+    }
+    const labels = {requested:'提交申请',confirmed:'确认合并',merged:'合并成功',rejected:'GitHub 拒绝合并',
+      unknown:'合并结果待核对',waiting:'等待 main CI 和发布检查',approved:'已批准正式部署',
+      stopped:'自动审批已停止',reviewUnknown:'审批回执待核对',deployed:'正式发布成功',failed:'正式发布失败',
+      resultUnknown:'发布结果待核对'};
+    function entry(e) {
+      const project=e.project || 'server';
+      const result=row('rel-entry',text('b',e.name),text('span',names[project]+' · '+(labels[e.kind]||e.kind)),
+        e.pr?link('pull/'+e.pr,'#'+e.pr,project):text('span',e.note||''),text('time',clock(e.at)));
+      if(e.run) result.append(link('actions/runs/'+e.run,'发布记录',project));
+      if(e.pr && e.note && ['stopped','reviewUnknown','resultUnknown'].includes(e.kind)) result.append(text('p',e.note));
+      return result;
     }
     function render(data) {
       el('owner').hidden = !data.owner;
       el('connect').hidden = !data.configured;
       el('connect').textContent = data.owner ? '断开 GitHub' : '验证 Owner 身份';
-      el('check').textContent = data.checkedAt ? 'GitHub · 核对于 '+clock(data.checkedAt) : 'GitHub';
-      const main=el('summary'),list=el('candidates');
-      main.replaceChildren();list.replaceChildren();
-      if(data.problem){el('notice').textContent=data.problem;return;}
-      main.append(text('strong','main'),link('commit/'+data.main,short(data.main)));
-      for (const item of data.proposals) if (item.ready) list.append(candidate(item, data.owner));
-      if (!list.childElementCount) list.append(text('p','暂无可合并的主线 PR。','rel-muted'));
+      el('check').textContent = 'GitHub · 核对于 '+clock(Date.now());
+      const list=el('candidates');
+      list.replaceChildren();
+      let active = data.publishing.length > 0;
+      for (const project of ['server','agent']) {
+        const board=data.projects[project];
+        const section=text('section','','rel-project');
+        const header=row('rel-line',text('h2',names[project]));
+        section.append(header);
+        list.append(section);
+        if(board.problem){section.append(text('p',board.problem,'rel-muted'));continue;}
+        header.append(text('strong','main'),link('commit/'+board.main,short(board.main),project));
+        const recent = data.events.find(e => e.project === project && ['waiting','approved','stopped','reviewUnknown','deployed','failed','resultUnknown'].includes(e.kind));
+        if (recent && (recent.note === board.main || data.publishing.includes(project) ||
+            ['stopped','reviewUnknown','failed'].includes(recent.kind))) {
+          section.append(entry(recent));
+          if (recent.kind === 'approved' && Date.now() - recent.at < 105 * 60000) active = true;
+        }
+        const ready=board.proposals.filter(item=>item.ready);
+        for (const item of ready) section.append(candidate(item,data));
+        if (!ready.length) section.append(text('p','暂无可合并的主线 PR。','rel-muted'));
+        if (data.owner && !data.allowed.includes(project)) {
+          section.append(text('p','请重新连接 GitHub 并确认 '+names[project]+' 的部署读写权限。','rel-muted'));
+        }
+      }
       if (!data.configured) el('notice').textContent = 'GitHub 用户授权尚未配置，暂不可合并。';
+      if (active) timer = setTimeout(() => { if (!dialog.open) void show(); }, 15000);
     }
     function clear() {
+      clearTimeout(timer);
       ++generation;
       snapshot = action = undefined;
       if (dialog.open) dialog.close();
-      for (const id of ['events','summary','candidates','notice','check']) el(id).replaceChildren();
+      for (const id of ['events','candidates','notice','check']) el(id).replaceChildren();
       el('connect').hidden = el('owner').hidden = true;
       el('refresh').disabled = false;
     }
     async function show(message) {
       const tab=location.hash.split('/')[1] || 'merges';
       el('history').hidden=tab!=='history';el('candidates').hidden=tab!=='merges';
-      el('summary').hidden=tab!=='merges';
       clear();
       const version = generation;
       el('notice').textContent = tab==='history' ? '正在读取操作记录…' : '正在核对分支和 CI…';
@@ -180,9 +217,7 @@ export const releaseScript = String.raw`
         el('notice').textContent = message || '';
         if(tab==='history'){
           const entries=[...data.versionEvents.map(e=>({name:e.actor,kind:e.action,note:e.title,at:e.at})),...data.events].sort((a,b)=>b.at-a.at);
-          const labels={requested:'提交申请',confirmed:'确认合并',merged:'合并成功',rejected:'GitHub 拒绝合并',unknown:'合并结果待核对'};
-          el('events').replaceChildren(...entries.map(e=>row('rel-entry',text('b',e.name),text('span',labels[e.kind]||e.kind),
-            e.pr?link('pull/'+e.pr,'#'+e.pr):text('span',e.note||''),text('time',clock(e.at)))));
+          el('events').replaceChildren(...entries.map(entry));
           if(!entries.length)el('events').append(text('p','暂无操作记录。','rel-entry'));
           return;
         }

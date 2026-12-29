@@ -41,8 +41,8 @@ jobs:
         run: node --import tsx --test test/support-diagnostics.test.ts test/diagnostics-source-index.test.mjs
       - name: Verify development tasks
         run: node --import tsx --test test/dev-*.test.ts
-      - name: Verify Server promotion permissions
-        run: node --import tsx --test test/server-promotions.test.ts test/server-versions.test.ts
+      - name: Verify merge and deployment permissions
+        run: node --import tsx --test test/server-promotions.test.ts test/production-promotions.test.ts test/server-versions.test.ts
       - name: Full cloud verification
         if: github.event_name == 'workflow_dispatch' && inputs.full_tests
         run: npm test && npm run build
