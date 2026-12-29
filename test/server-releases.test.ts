@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { startAdminSession } from '../src/cloud/admin-auth.js';
 import { harnessRoutes } from '../src/cloud/routes.js';
 import { apiPrefix } from '../src/shared/protocol.js';
-import { dashboard, readPR, repository, verifyCandidate } from '../src/cloud/promotions/github.js';
+import { dashboard, readPR, repository, verifyCandidate } from '../src/cloud/releases/github.js';
 
 const origin = 'https://harness.example';
 const main = '66e54d20460798ec8933abfd785ea0e6cc9e4015', head = 'd6f5235b1e80a96edc28567594f93b75d11d3c5f';
@@ -82,7 +82,7 @@ test('test and temporary integration branches cannot be merged into main',async(
 
 async function call(path:string, headers: Record<string,string>, body?:unknown) {
   const method = body === undefined ? 'GET' : 'POST';
-  const route = harnessRoutes.find(r => r.path === apiPrefix + '/promotions' + path && r.method === method);
+  const route = harnessRoutes.find(r => r.path === apiPrefix + '/releases' + path && r.method === method);
   assert.ok(route && 'handler' in route);
   const raw = new Request(origin + route.path, { headers, method, body: JSON.stringify(body) });
   const response = await route.handler({req:{raw,param:()=>undefined}} as never,async()=>{});
@@ -90,12 +90,12 @@ async function call(path:string, headers: Record<string,string>, body?:unknown) 
   return response;
 }
 test('OAuth session binding, live checks and one-shot owner confirmation with a fake GitHub transport',async t=>{
-  const dir = mkdtempSync(join(tmpdir(),'harness-promotion-'));
+  const dir = mkdtempSync(join(tmpdir(),'harness-release-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
-  const operator = 'test-only-bearer-not-eligible-for-promotion';
+  const operator = 'test-only-bearer-not-eligible-for-release';
   Object.assign(process.env,{ HARNESS_DB_PATH:join(dir,'test.sqlite'), HUAHUO_AUTH_URL:origin, HUAHUO_AUTH_PUBLIC_ORIGIN:origin,
     HARNESS_ADMIN_ORIGIN:origin, HUAHUO_AUTH_ENVIRONMENT:'test', HUAHUO_AUTH_CLIENT_SECRET:'test-only-auth-client-secret-0123456789',
-    HARNESS_OPERATOR_TOKEN:operator, HARNESS_PROMOTION_CLIENT_ID:'fixture-client', HARNESS_PROMOTION_CLIENT_SECRET:'fixture-secret' });
+    HARNESS_OPERATOR_TOKEN:operator, HARNESS_GITHUB_CLIENT_ID:'fixture-client', HARNESS_GITHUB_CLIENT_SECRET:'fixture-secret' });
   function member(openId?: string, tenantKey='one'){
     const cookie = startAdminSession(new Request(origin),new URL(origin),'name',openId?{openId,tenantKey}:undefined);
     return {...auth,cookie:cookie.split(';')[0]};
@@ -132,11 +132,13 @@ test('OAuth session binding, live checks and one-shot owner confirmation with a 
   assert.equal((await call('/merge',alice,{...target,confirmation:'a'.repeat(43)})).status,403);
   assert.equal((await (await call('',bob)).json()).events.length,0);
   const callback = await call('/callback',{});
+  assert.match(await callback.text(), /\/releases\/connect/);
   assert.match(callback.headers.get('content-security-policy')!,/frame-ancestors 'none'/);
   assert.equal(callback.headers.get('cache-control'),'no-store');
   async function oauth(user:typeof alice) {
     const url = new URL((await (await call('/authorize',user,{})).json()).url);
     assert.equal(url.origin,'https://github.com');
+    assert.equal(url.searchParams.get('redirect_uri'), origin + apiPrefix + '/releases/callback');
     assert.equal(url.searchParams.get('code_challenge_method'),'S256');
     challenge=url.searchParams.get('code_challenge')!;
     return { code:'fixture-code',state:url.searchParams.get('state') };

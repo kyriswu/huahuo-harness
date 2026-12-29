@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate as tick } from 'node:timers/promises';
 import { test } from 'node:test';
-import { Promotions } from '../src/cloud/promotions/service.js';
-import { authorize, connect } from '../src/cloud/promotions/auth.js';
-import { owner, projects, type Project } from '../src/cloud/promotions/github.js';
-import { productionCandidate, publishMerge } from '../src/cloud/promotions/deployment.js';
+import { ReleaseDesk } from '../src/cloud/releases/service.js';
+import { authorize, connect } from '../src/cloud/releases/auth.js';
+import { owner, projects, type Project } from '../src/cloud/releases/github.js';
+import { productionCandidate, publishMerge } from '../src/cloud/releases/deployment.js';
 
 const main = '1'.repeat(40), head = '2'.repeat(40), merged = '3'.repeat(40);
 const token = 'fixture-only-owner-token';
@@ -72,15 +72,15 @@ for (const project of ['server', 'agent'] as const) {
   test(project + ' owner confirms once, then the correct production deployment is reviewed once', async t => {
     const dir = mkdtempSync(join(tmpdir(), 'harness-release-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const desk = new Promotions(join(dir, 'promotions.sqlite'));
+    const desk = new ReleaseDesk(join(dir, 'promotions.sqlite'));
     const m = { session: { expires: Date.now() + 60000, subject: { tenantKey: 'team', openId: project } },
       name: 'Owner', actor: 'one', tenant: 'team', origin };
     const f = fixture(project);
     const other = fixture(project === 'server' ? 'agent' : 'server');
     const calls: string[] = [];
     const root = 'https://api.github.com/repos/' + f.repo.full_name;
-    process.env.HARNESS_PROMOTION_CLIENT_ID = 'fixture-id';
-    process.env.HARNESS_PROMOTION_CLIENT_SECRET = 'fixture-secret';
+    process.env.HARNESS_GITHUB_CLIENT_ID = 'fixture-id';
+    process.env.HARNESS_GITHUB_CLIENT_SECRET = 'fixture-secret';
     t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
       if (url === 'https://github.com/login/oauth/access_token') return Response.json({ access_token: token });
       assert.equal(new Headers(options.headers).get('authorization'), 'Bearer ' + token);

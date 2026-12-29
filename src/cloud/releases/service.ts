@@ -28,7 +28,7 @@ export function teamMember(request: Request, settings?: FeishuLoginConfig) {
 }
 type Member = ReturnType<typeof teamMember>;
 type Board = Awaited<ReturnType<typeof dashboard>>;
-export class Promotions {
+export class ReleaseDesk {
   private db: DatabaseSync;
   readonly versions: Versions;
   private publicRead = new Map<string, { until:number; value:Promise<Board> }>();
