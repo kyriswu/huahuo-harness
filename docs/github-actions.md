@@ -21,7 +21,7 @@ test Environment 限制为 main，并通过 Secrets 保存 ALIYUN_ACCESS_KEY_ID 
 
 每位开发者使用自己的本机 AI 和 GitHub 身份。按 Server 仓库的 `.agents/skills/huahuo-release/SKILL.md` 验证候选并在 PR 中提供证据。测试由普通 test PR 触发，主线 PR 直接使用原分支。登记版本、额外申请、测试环境的当前提交均不作为主线合并条件。
 
-「仅合并」保留 GitHub 上的手动审批。「合并并发布」只需要 Owner 在 Harness 确认一次。合并后，Harness 核对合并提交的两个父提交，等待同一提交的 main CI 和自动触发的发布检查通过，再以 Owner 身份批准该次运行的 production 环境。GitHub 继续执行原有部署流程。操作记录会提供发布链接和最终状态。
+「仅合并」会运行 main CI 并生成摘要。「合并并发布」的确认框显示上次成功上线的提交和运行链接、到本次合并结果的累计业务变更，以及发布清单提示。基准或差异无法核实时显示待核对。Owner 在 Harness 确认一次。合并后，Harness 核对合并提交的两个父提交，等待同一提交的 main CI 和自动触发的发布检查通过，再以 Owner 身份批准该次运行的 production 环境。GitHub 继续执行原有部署流程。操作记录会提供发布链接和最终状态。
 
 两个仓库都使用 Huahuo Harness GitHub App。安装范围限定为 huahuo-server 和 huahuo-agent，代码、拉取请求和部署读写，Actions 和检查只读。变更权限后需重新连接 GitHub。审批前若主线变化、检查失败、Owner 授权失效或等待超过 25 分钟，Harness 会停止自动审批。审批请求结果不明确时只显示待核对状态。
 

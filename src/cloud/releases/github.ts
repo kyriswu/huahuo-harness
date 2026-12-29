@@ -27,7 +27,7 @@ export type Selection = z.infer<typeof selection>;
 const pull = z.object({
   number, title: z.string(), state: z.literal('open'), draft: z.literal(false), auto_merge: z.null(),
   head: ref, base: ref, user: z.object({ login: z.string(), id: number }), changed_files: number,
-  mergeable: z.boolean().nullable(), mergeable_state: z.string(),
+  mergeable: z.boolean().nullable(), mergeable_state: z.string(), merge_commit_sha: sha.nullish(),
 });
 type Pull = z.infer<typeof pull>;
 export const workflow = z.object({
@@ -151,6 +151,7 @@ export async function readPR(read: Reader, id: number, main: string, project: Pr
   if (current !== pr.head.sha) throw invalid();
   return {
     project, number: id, head: pr.head.sha, main, title: pr.title, files: pr.changed_files,
+    merge: pr.merge_commit_sha,
     ref: pr.head.ref, author: pr.user.login, ci, mergeability: pr.mergeable_state,
     // GitHub reports blocked even for green PRs under the owner-only update rule.
     // The merge endpoint enforces all rules with the authenticated owner's token.

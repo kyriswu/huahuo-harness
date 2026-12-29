@@ -11,6 +11,7 @@ import { Versions, type Scope, type Key } from './versions.js';
 import { dashboard, deploymentAccess, refSha, mergePull, reader, selection, verifyCandidate, verifyOwner,
   type Project, type Selection } from './github.js';
 import { publishMerge, releaseResult } from './deployment.js';
+import { publishPreview } from './preview.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export const mergeSchema = selection.extend({ confirmation: z.string().regex(/^[a-zA-Z0-9_-]{43}$/) });
@@ -108,10 +109,12 @@ export class ReleaseDesk {
     if (item.publish && !(await deploymentAccess(token)).includes(project)) {
       throw new TaskError(403, '请重新连接 GitHub，确认该仓库的部署读写授权。');
     }
-    const candidate = await verifyCandidate(reader(token, project), item);
+    const read = reader(token, project);
+    const candidate = await verifyCandidate(read, item);
+    const preview = item.publish ? await publishPreview(read, candidate) : undefined;
     // Recheck the actual session after the network operations.
     if (token !== requireOwner(m.session)) throw new TaskError(403, '请重新验证 GitHub 账号。');
-    return { token, proof: JSON.stringify([candidate, item.publish === true]) };
+    return { token, preview, proof: JSON.stringify([candidate, item.publish === true, preview]) };
   }
   async reconcile(m:Member,key:Key) {
     const token=requireOwner(m.session);
@@ -130,10 +133,10 @@ export class ReleaseDesk {
     return {state:pr.state};
   }
   async prepare(m: Member, item: Selection) {
-    const { proof } = await this.inspect(m, item);
+    const { proof, preview } = await this.inspect(m, item);
     const key = randomBytes(32).toString('base64url');
     this.confirmations.set(m.session, { key, proof, expires: Date.now() + 90_000 });
-    return { confirmation: key };
+    return { confirmation: key, preview };
   }
   async merge(m: Member, input: z.infer<typeof mergeSchema>, recheckSession: () => Promise<void>) {
     requireOwner(m.session);
