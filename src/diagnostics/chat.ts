@@ -29,7 +29,7 @@ export interface LogChat {
   answer(input: Chat, signal: AbortSignal): Promise<Response>;
 }
 const unknown = '现有记录里查不到。';
-const questions = /[?？]|(?:请问|请(?:再|先)?(?:提供|补充|确认|选择|告诉|上传|描述|检查|核对)|(?:可以|能否|是否方便).{0,12}(?:发给我|告诉我|提供一下|补充一下)|(?:能不能|可不可以).{0,10}(?:给我|提供|发来)|(?:吗|呢|么)[。！\s]*$|\b(?:could you|can you|would you|please (?:send|provide|confirm|upload|tell|share)|let me know)\b)/i;
+const questions = /[?？](?=\s*$)|(?:请问|请(?:再|先)?(?:提供|补充|确认|选择|告诉|上传|描述|检查|核对)|(?:可以|能否|是否方便).{0,12}(?:发给我|告诉我|提供一下|补充一下)|(?:能不能|可不可以).{0,10}(?:给我|提供|发来)|(?:吗|呢|么)[。！\s]*$|\b(?:could you|can you|would you|please (?:send|provide|confirm|upload|tell|share)|let me know)\b)/i;
 export async function reply(input: Chat, model: LogChat | undefined, signal: AbortSignal) {
   if (!input.facts.length) return { answer: unknown };
   if (!model) return { answer: '暂时查不到，日志问答服务当前不可用。' };
@@ -58,7 +58,7 @@ export function configuredChat(env = process.env): LogChat | undefined {
     '没找到就回答“查不到”。能看到现象但不知原因就说具体现象和“具体原因不清楚”。缺乏证据时不要猜，不要把无匹配当作事件没发生。',
     '不要向对方提问、索要资料、要求选择或建议下一步，不要拆成客服和开发视角。用户主动询问怎么处理时可以基于证据回答。',
     '用记录所示时区；不同来源时间先换算。区分行数、合并的事件次数以及检索词命中数。摘录非全集时不要把摘录的数量当成总数。',
-    '直接回答，避免报告模板；有事实答案时 evidence 给出处下标，没有事实答案则 evidence 为空。',
+    '查找和引用字段时保留原值，直接回答，避免报告模板；有事实答案时 evidence 给出处下标，没有事实答案则 evidence 为空。',
   ].join('\n'));
   const searcher = make('huahuo-log-search', [
     'Extract literal search terms for an entire log file from the latest question; use history only to resolve references.',
